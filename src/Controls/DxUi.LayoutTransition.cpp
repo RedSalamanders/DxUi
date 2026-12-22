@@ -113,8 +113,14 @@ void LayoutTransitionRecorder::NoteSettle(const MotionValue& motion) noexcept
 
 void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options) noexcept
 {
-    _appearScaleFrom = options.appearScaleFrom;
-    if (! policy.Allows(MotionClass::Spatial))
+    const bool moves = policy.Allows(MotionClass::Spatial);
+    // W5.14: a size lands where places do. A fade that began or went on at the item's size keeps it: a change under full motion
+    // grows its items only once no such fade is in flight, so no size jumps back.
+    const bool fadesAtSize = _appearScaleFrom == 1.0f && std::any_of(_moving.begin(), _moving.end(), [this](const Moving& moving) noexcept {
+        return ! moving.appear.IsAtRest() && _changeUs < moving.appear.SettleUs();
+    });
+    _appearScaleFrom       = moves && ! fadesAtSize ? options.appearScaleFrom : 1.0f;
+    if (! policy.Allows(MotionClass::Fade))
     {
         _moving.clear();
         _ghosts.clear();
@@ -188,7 +194,13 @@ void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const La
             ++order;
     }
 
-    // Ghosts: the earlier ones that still fade and did not come back, then every item shown before and not after.
+    // Ghosts: the earlier ones that still fade and did not come back, then every item shown before and not after. None where
+    // places land: the items that take their place are there already, over the picture an adopter draws of them.
+    if (! moves)
+    {
+        _ghosts.clear();
+        _before.clear();
+    }
     std::sort(_after.begin(), _after.end(), byId);
     const auto shownAfter = [this](uint64_t id) noexcept
     {
@@ -507,11 +519,30 @@ MotionWake LayoutTransitionRecorder::NextWake(uint64_t nowUs) const noexcept
     return MotionWake{MotionWake::Kind::Frame, 0u};
 }
 
+void LayoutTransitionRecorder::LandMovements() noexcept
+{
+    _appearScaleFrom = 1.0f;
+    _ghosts.clear();
+    _bandCount    = 0u;
+    _bandSettleUs = 0u;
+    _itemSettleUs = 0u;
+    for (Moving& moving : _moving)
+    {
+        moving.x.Snap(0.0f);
+        moving.y.Snap(0.0f);
+        NoteSettle(moving.appear);
+    }
+    std::erase_if(_moving, [](const Moving& moving) noexcept { return moving.appear.IsAtRest(); });
+    _settleUs = _itemSettleUs;
+}
+
 bool LayoutTransitionRecorder::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
     if (IsAtRest())
         return false;
-    if (! policy.Allows(MotionClass::Spatial) || nowUs >= _settleUs)
+    if (! policy.Allows(MotionClass::Spatial))
+        LandMovements();
+    if (! policy.Allows(MotionClass::Fade) || nowUs >= _settleUs)
     {
         Land();
         return false;

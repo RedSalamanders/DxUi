@@ -2829,6 +2829,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestLayoutTransitionRetargetKeepsPlaceAndVelocity);
     DXUI_RUN_TEST(TestLayoutTransitionStaggerDelaysLaterItems);
     DXUI_RUN_TEST(TestLayoutTransitionReducedMotionLandsAtOnce);
+    DXUI_RUN_TEST(TestLayoutTransitionReduceKeepsOnlyTheFadeOfAnItemThatAppears);
     DXUI_RUN_TEST(TestLayoutTransitionBuffersAreReused);
     DXUI_RUN_TEST(TestLayoutTransitionBandsMoveAndMergeContinuously);
     DXUI_RUN_TEST(TestLayoutTransitionBandsSettleWithinHalfAPixel);

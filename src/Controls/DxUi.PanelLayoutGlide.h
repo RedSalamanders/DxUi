@@ -18,6 +18,10 @@
 //   as the recorder's ghost of a new id, drawn below the children where the child was drawn and faded out on curve.fade. The
 //   pictures' pixel bytes together stay within the page snapshot budget (kPageSnapshotBudgetBytes): a picture that would exceed
 //   it is not made and the child disappears at once. A picture is released when its fade ends or the glide lands.
+// - Reduced motion: under MotionMode::Remove nothing glides. Under MotionMode::Reduce a child added fades in at its final place
+//   and size, the others are at theirs at once, and a child removed is gone at once: its picture lies under the children, so
+//   the ones that take its place would cover its fade. None is made, and one held when the theme turns to Reduce goes at the
+//   next tick or pass.
 #include "DxUi.Internal.h"
 #include "DxUi.LayoutTransition.h"
 #include "DxUi.PageTransition.h"

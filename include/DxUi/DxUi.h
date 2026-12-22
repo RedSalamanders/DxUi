@@ -5820,8 +5820,9 @@ public:
     // of itself, made in that call, which the next ApplyLayout fades out where the child was drawn while the others glide; it
     // takes no input and is not in UI Automation, and the child may be destroyed at once. Where no picture can be made (before
     // the first glide, a picture over 16 MiB of the panel's pictures, a transform that is not a translation) the child
-    // disappears at once. Under reduced motion every change is drawn at once and asks for no frame. Turning it off lands a glide
-    // in flight.
+    // disappears at once. Under MotionMode::Remove every change is drawn at once and asks for no frame; under MotionMode::Reduce
+    // a child added fades in at its final place and size, the others are at theirs at once, and a child taken out is gone at
+    // once. Turning it off lands a glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 

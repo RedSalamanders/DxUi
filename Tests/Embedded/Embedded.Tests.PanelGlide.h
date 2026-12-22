@@ -2317,6 +2317,561 @@ inline void TestPanelGlideLandingsRepaintTheirPlaces(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.5 test 34: a landing's next frame is asked and repaints every place the glide drew");
 }
 
+// ---- 35 to 42. The Reduce form of reduced motion (W5.14) ------------------------------------------------------------------------
+// ThemePalette::reducedMotionForm set to Reduce keeps what fades in place and lands what moves: a child added to a panel that
+// glides fades in at its final place and size, the others are at their places in the frame of the change, and a child taken out
+// is gone at once: its picture lies under the children, so the ones that take its place would hide its fade.
+template <typename View> void SetMotionForm(View& view, DxUi::MotionMode mode)
+{
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion      = mode != DxUi::MotionMode::Full;
+    theme.reducedMotionForm  = mode == DxUi::MotionMode::Reduce ? DxUi::MotionMode::Reduce : DxUi::MotionMode::Remove;
+    view.view.Controls().SetTheme(theme);
+}
+
+// How the glide draws a child now: at its layout, opaque and at its size when it does not glide.
+struct DrawnChild
+{
+    bool glides   = false;
+    float opacity = 1.0f;
+    float dx      = 0.0f;
+    float dy      = 0.0f;
+    float scale   = 1.0f;
+    [[nodiscard]] bool InPlace() const noexcept
+    {
+        return dx == 0.0f && dy == 0.0f && scale == 1.0f;
+    }
+};
+[[nodiscard]] inline DrawnChild DrawnNow(const DxUi::Control& child)
+{
+    DxUi::RenderEffectsAccess::Sample sample{};
+    if (! DxUi::PaintExtentAccess::LayoutGlideSample(child, sample))
+        return {};
+    return DrawnChild{true, sample.opacity, sample.matrix._31, sample.matrix._32, sample.matrix._11};
+}
+// Whether every child but the last (the one a test added) is drawn at its layout.
+template <typename View> [[nodiscard]] bool OthersInPlace(const View& view)
+{
+    for (size_t child = 0u; child + 1u < view.children.size(); ++child)
+        if (DrawnNow(*view.children[child]).glides)
+            return false;
+    return true;
+}
+
+constexpr uint32_t kAmber = 0xFFE0C020u;
+
+// The change of these tests: a child is added at the panel's end and the first one grows, so the ones between move.
+inline void AddAndGrow(StackView& view)
+{
+    DxUi::Control* const added = view.stack->AddChild<DxUi::ColorSwatch>(kAmber);
+    view.stack->SetChildExtent(added, 40.0f);
+    view.children.push_back(added);
+    view.Grow();
+}
+inline void AddAndGrow(FlexRig& rig)
+{
+    DxUi::Control* const added = rig.flex->AddChild<DxUi::ColorSwatch>(kAmber);
+    Hr(rig.flex->SetChildOptions(added, FlexFixed(40.0f, 40.0f)), "W5.14 flex child options");
+    rig.children.push_back(added);
+    rig.Widen(60.0f);
+}
+inline void AddAndGrow(FormRig& rig)
+{
+    DxUi::FormField* const added = rig.form->AddField(L"added", L"Added");
+    Check(added != nullptr && added->AddEditor<DxUi::TextField>(L"") != nullptr, "W5.14 form field with an editor");
+    Hr(added->SetEditorPreferredSize(D2D1::SizeF(180.0f, 32.0f)), "W5.14 form editor size");
+    rig.children.push_back(added);
+    rig.Grow();
+}
+
+// ---- 35. A child added fades in at its place; the others are at theirs from the first frame --------------------------------------
+template <typename View> void AddUnderReduce(const char* kind, View& view, std::vector<std::string>& failures)
+{
+    SetMotionForm(view, DxUi::MotionMode::Reduce);
+    view.Frame();
+    view.Settle();
+    AddAndGrow(view);
+    view.Frame();
+    const DxUi::Control& added = *view.children.back();
+    const DrawnChild first     = DrawnNow(added);
+    const bool asked           = view.TickRequested();
+    bool others                = OthersInPlace(view);
+    bool inPlace               = first.InPlace();
+    bool steppedDown           = false;
+    float last                 = first.opacity;
+    float middle               = 0.0f;
+    size_t frames              = 0u;
+    for (; frames < 300u && view.TickRequested(); ++frames)
+    {
+        view.Advance(16u);
+        const DrawnChild now = DrawnNow(added);
+        others               = others && OthersInPlace(view);
+        inPlace              = inPlace && now.InPlace();
+        steppedDown          = steppedDown || now.opacity < last;
+        last                 = now.opacity;
+        if (now.opacity > 0.2f && now.opacity < 0.8f)
+            middle = now.opacity;
+    }
+    const DrawnChild settled = DrawnNow(added);
+    size_t askedAfter        = 0u;
+    for (size_t frame = 0u; frame < 5u; ++frame)
+    {
+        view.Advance(16u);
+        askedAfter += view.TickRequested() ? 1u : 0u;
+    }
+    std::cout << "W5.14 test 35 (" << kind << "): first frame opacity " << first.opacity << ", tick asked " << asked << "; opacity " << middle
+              << " on the way; in place and at its size " << inPlace << ", the others in place " << others << "; settled after " << frames
+              << " frames, ticks asked after it " << askedAfter << "\n";
+    if (! first.glides || first.opacity > 0.01f || ! asked)
+        failures.push_back(std::format("{}: the added child does not start transparent", kind));
+    if (middle == 0.0f || steppedDown)
+        failures.push_back(std::format("{}: the added child does not fade in", kind));
+    if (! inPlace || ! others)
+        failures.push_back(std::format("{}: a place or a size moves", kind));
+    // curve.fade lasts 140 ms: nine frames of 16 ms, and one more where the first tick comes at the change's own instant.
+    if (settled.glides || frames > 11u || askedAfter != 0u)
+        failures.push_back(std::format("{}: frames are asked after the fade landed", kind));
+}
+inline void TestReduceAddedChildFadesInPlace(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    {
+        StackView view(gpu, true);
+        AddUnderReduce("StackPanel", view, failures);
+    }
+    {
+        FlexRig rig(gpu, true, 280.0f);
+        AddUnderReduce("FlexPanel", rig, failures);
+    }
+    {
+        FormRig rig(gpu, true, 1u, 2u);
+        AddUnderReduce("FormPanel", rig, failures);
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 35: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 35: under Reduce an added child fades in at its place and size, and nothing else moves");
+}
+
+// ---- 36. The picture, the hit test and UI Automation half way through the fade ---------------------------------------------------
+// Half way, every sample pixel of the added child's settled look, its edges included, is mixed with the background by the fade's
+// opacity: a child drawn at another size or place would leave its edges bare. It is found at its final place from the change on.
+inline void TestReduceAddedChildIsDrawnAndFoundInPlace(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    SetMotionForm(view, DxUi::MotionMode::Reduce);
+    view.Frame();
+    AccessibilityBuildCost::Client client(view.view, 0x5C2B04u, view.width, view.height);
+    static_cast<void>(client.Publish());
+    AddAndGrow(view);
+    view.Frame();
+    DxUi::Control& added    = *view.children.back();
+    const D2D1_RECT_F place = added.GetBounds();
+    const float centre      = (place.top + place.bottom) * 0.5f;
+    size_t found            = 0u;
+    const auto find         = [&]
+    {
+        static_cast<void>(client.Publish());
+        wil::com_ptr_nothrow<IRawElementProviderFragment> hit;
+        Hr(client.Provider()->ElementProviderFromPoint(120.0, centre, hit.put()), "W5.14 test 36: UIA element from point");
+        UiaRect bounds{};
+        if (hit)
+            Hr(hit->get_BoundingRectangle(&bounds), "W5.14 test 36: UIA bounding rectangle");
+        const bool uia = hit && std::fabs(bounds.top - static_cast<double>(place.top)) <= 0.5 &&
+                         std::fabs(bounds.height - static_cast<double>(place.bottom - place.top)) <= 0.5;
+        found += uia && view.view.Controls().DebugHitTestControl(D2D1::Point2F(120.0f, centre)) == &added ? 1u : 0u;
+    };
+    find();
+    for (size_t frame = 0u; frame < 11u && DrawnNow(added).opacity < 0.3f; ++frame)
+        view.Advance(16u);
+    find();
+    const float opacity                = DrawnNow(added).opacity;
+    const std::vector<uint8_t> halfWay = view.Pixels();
+    view.Settle();
+    const std::vector<uint8_t> settled = view.Pixels();
+    const uint32_t background          = view.PixelAt(settled, 300.0f, 300.0f);
+    size_t samples = 0u, mixed = 0u;
+    for (float y = place.top + 0.5f; y < place.bottom; y += 1.0f)
+        for (float x = place.left + 0.5f; x < place.right; x += 1.0f)
+        {
+            const uint32_t end = view.PixelAt(settled, x, y);
+            if (Near(end, background))
+                continue;
+            ++samples;
+            const uint32_t now = view.PixelAt(halfWay, x, y);
+            bool close         = true;
+            for (const uint32_t shift : {0u, 8u, 16u})
+            {
+                const auto from     = static_cast<float>((background >> shift) & 0xFFu);
+                const auto to       = static_cast<float>((end >> shift) & 0xFFu);
+                const auto measured = static_cast<float>((now >> shift) & 0xFFu);
+                close               = close && std::fabs(measured - (from + (to - from) * opacity)) <= 3.0f;
+            }
+            mixed += close ? 1u : 0u;
+        }
+    std::cout << "W5.14 test 36: at opacity " << opacity << ", " << mixed << " of " << samples
+              << " sample pixels are the settled ones at that opacity; found at its place " << found << " of 2 times\n";
+    Check(opacity >= 0.3f && opacity < 0.95f && samples > 1000u && mixed == samples, "W5.14 test 36: half way the added child is drawn at its place and size");
+    Check(found == 2u, "W5.14 test 36: the added child is hit and found by UI Automation at its final place during the fade");
+}
+
+// ---- 37. A child taken out is gone at once ---------------------------------------------------------------------------------------
+template <typename View> void RemoveUnderReduce(const char* kind, View& view, DxUi::Panel& panel, std::vector<std::string>& failures)
+{
+    SetMotionForm(view, DxUi::MotionMode::Reduce);
+    view.Frame();
+    view.Settle();
+    TakeOut(panel, view.children[0]).reset();
+    const uint64_t bytes = PictureBytes(panel);
+    view.children.erase(view.children.begin());
+    if constexpr (requires { view.Layout(); })
+        view.Layout();
+    else
+        view.stack->ApplyLayout();
+    const bool asked  = view.TickRequested();
+    const bool glides = AnyChildGlides(panel);
+    view.Frame();
+    const std::vector<uint8_t> next = view.Pixels();
+    for (size_t frame = 0u; frame < 12u; ++frame)
+        view.Advance(16u);
+    const bool same = next == view.Pixels();
+    std::cout << "W5.14 test 37 (" << kind << "): picture " << bytes << " bytes, tick asked " << asked << ", a child glides " << glides
+              << "; the frame of the change " << (same ? "is" : "is NOT") << " the settled frame\n";
+    if (bytes != 0u || asked || glides || ! same)
+        failures.push_back(std::format("{}: a removal does not land at once", kind));
+}
+inline void TestReduceRemovedChildIsGoneAtOnce(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    {
+        StackView view(gpu, true);
+        RemoveUnderReduce("StackPanel", view, *view.stack, failures);
+    }
+    {
+        FlexRig rig(gpu, true);
+        RemoveUnderReduce("FlexPanel", rig, *rig.flex, failures);
+    }
+    {
+        FormRig rig(gpu, true);
+        RemoveUnderReduce("FormPanel", rig, *rig.form, failures);
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 37: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 37: under Reduce a child taken out is gone in the frame of the change, with no picture and no frame asked");
+}
+
+// ---- 38. The theme turns in mid-motion --------------------------------------------------------------------------------------------
+inline void TestReduceThemeTurnsInMidMotion(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto require = [&failures](bool ok, const char* what)
+    {
+        if (! ok)
+            failures.emplace_back(what);
+    };
+    // A child added, one grown and one taken out under `from`, three frames in.
+    const auto start = [](StackView& view, DxUi::MotionMode from)
+    {
+        SetMotionForm(view, from);
+        view.Frame();
+        view.Settle();
+        TakeOut(*view.stack, view.children[2]).reset();
+        view.children.pop_back();
+        AddAndGrow(view);
+        view.Frame();
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            view.Advance(16u);
+    };
+    const auto report = [](const char* what, const DrawnChild& before, const DrawnChild& after, const StackView& view)
+    {
+        std::cout << "W5.14 test 38 (" << what << "): the added child's opacity " << before.opacity << " then " << after.opacity << ", scale " << before.scale
+                  << " then " << after.scale << "; the others in place " << OthersInPlace(view) << ", pictures " << PictureBytes(*view.stack)
+                  << " bytes, tick asked " << view.TickRequested() << "\n";
+    };
+    {
+        StackView view(gpu, true);
+        start(view, DxUi::MotionMode::Full);
+        const DxUi::Control& added = *view.children.back();
+        const DrawnChild before    = DrawnNow(added);
+        require(before.scale < 1.0f && ! OthersInPlace(view) && PictureBytes(*view.stack) != 0u, "Full to Reduce: nothing was in motion before the turn");
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Advance(16u);
+        const DrawnChild after = DrawnNow(added);
+        report("Full to Reduce", before, after, view);
+        require(OthersInPlace(view) && after.InPlace(), "Full to Reduce: a place or a size still moves a tick after the turn");
+        require(PictureBytes(*view.stack) == 0u, "Full to Reduce: the removed child's picture stays");
+        require(after.glides && after.opacity > before.opacity && after.opacity < 1.0f, "Full to Reduce: the fade in flight does not go on");
+        bool inPlace        = true;
+        const size_t frames = [&]
+        {
+            size_t count = 0u;
+            for (; count < 300u && view.TickRequested(); ++count)
+            {
+                view.Advance(16u);
+                inPlace = inPlace && DrawnNow(added).InPlace() && OthersInPlace(view);
+            }
+            return count;
+        }();
+        require(inPlace && frames <= 8u, "Full to Reduce: the glide goes on after the fade's end");
+    }
+    {
+        // The picture made under Full, the turn before the pass that would fade it out.
+        StackView view(gpu, true);
+        TakeOut(*view.stack, view.children[0]).reset();
+        const uint64_t made = PictureBytes(*view.stack);
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.stack->ApplyLayout();
+        const uint64_t held = PictureBytes(*view.stack);
+        std::cout << "W5.14 test 38 (Full to Reduce between a removal and its pass): picture " << made << " then " << held << " bytes, tick asked "
+                  << view.TickRequested() << "\n";
+        require(made != 0u && held == 0u && ! AnyChildGlides(*view.stack), "Full to Reduce between a removal and its pass: the removal does not land");
+    }
+    {
+        StackView view(gpu, true);
+        start(view, DxUi::MotionMode::Reduce);
+        const DxUi::Control& added = *view.children.back();
+        const DrawnChild before    = DrawnNow(added);
+        SetMotionForm(view, DxUi::MotionMode::Remove);
+        view.Advance(16u);
+        const DrawnChild after = DrawnNow(added);
+        report("Reduce to Remove", before, after, view);
+        require(before.glides && ! after.glides && OthersInPlace(view) && ! view.TickRequested(), "Reduce to Remove: the fade does not land at the next tick");
+    }
+    {
+        StackView view(gpu, true);
+        start(view, DxUi::MotionMode::Reduce);
+        const DxUi::Control& added = *view.children.back();
+        const DrawnChild before    = DrawnNow(added);
+        SetMotionForm(view, DxUi::MotionMode::Full);
+        view.Advance(16u);
+        const DrawnChild after = DrawnNow(added);
+        report("Reduce to Full", before, after, view);
+        require(before.glides && after.glides && after.opacity > before.opacity && after.InPlace() && OthersInPlace(view),
+                "Reduce to Full: the fade in flight changes or something starts to move");
+        // A change under Full while that fade is in flight: the child goes on fading at its size, and the others glide.
+        view.Grow(100.0f);
+        const DrawnChild second = DrawnNow(added);
+        std::cout << "W5.14 test 38 (Reduce to Full, a second change): the added child's opacity " << second.opacity << ", scale " << second.scale
+                  << "; the others in place " << OthersInPlace(view) << "\n";
+        require(second.scale == 1.0f && second.opacity == after.opacity && ! OthersInPlace(view), "Reduce to Full: a size jumps at the next change");
+        view.Settle();
+    }
+    {
+        StackView view(gpu, true);
+        start(view, DxUi::MotionMode::Remove);
+        const DrawnChild before = DrawnNow(*view.children.back());
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Advance(16u);
+        const DrawnChild after = DrawnNow(*view.children.back());
+        report("Remove to Reduce", before, after, view);
+        require(! before.glides && ! after.glides && OthersInPlace(view) && ! view.TickRequested(), "Remove to Reduce: something starts");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 38: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 38: a turn of the theme lands what the new form lands at the next tick and lets the rest go on");
+}
+
+// ---- 39. Everything that lands a glide lands the fade ------------------------------------------------------------------------------
+inline void TestReduceFadeLandsWithItsPanel(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    std::vector<GlideCause> causes = GlideCauses<DxUi::StackPanel>();
+    std::erase_if(causes, [](const GlideCause& cause) { return ! cause.lands; });
+    std::unique_ptr<DxUi::Control> taken;
+    causes.push_back({"out of its host",
+                      [&taken](DxUi::EmbeddedHost& view, DxUi::Panel& panel, uint64_t&)
+    { taken = TakeOut(*static_cast<DxUi::Panel*>(view.Controls().GetRoot()), &panel); }});
+    causes.push_back(
+        {"flow direction changed", [](DxUi::EmbeddedHost&, DxUi::Panel& panel, uint64_t&) { panel.SetFlowDirection(DxUi::FlowDirection::RightToLeft); }});
+    causes.push_back({"DPI changed", [](DxUi::EmbeddedHost&, DxUi::Panel&, uint64_t&) {}});
+    for (const GlideCause& cause : causes)
+    {
+        StackView view(gpu, true);
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Frame();
+        view.Settle();
+        AddAndGrow(view);
+        view.Frame();
+        for (size_t frame = 0u; frame < 3u; ++frame)
+            view.Advance(16u);
+        const DrawnChild before = DrawnNow(*view.children.back());
+        cause.run(view.view, *view.stack, view.clockMs);
+        const bool scale = std::string_view(cause.what) == "DPI changed";
+        if (scale)
+        {
+            view.dpi    = 120.0f;
+            view.width  = 400u;
+            view.height = 400u;
+        }
+        const bool asked = scale || view.view.NeedsPreparation();
+        view.Frame();
+        const std::vector<uint8_t> next = view.Pixels();
+        view.Advance(16u);
+        const bool again = view.TickRequested();
+        view.view.MarkDirty();
+        view.Frame();
+        const bool same = next == view.Pixels();
+        std::cout << "W5.14 test 39 (" << cause.what << "): opacity at the cause " << before.opacity << ", a frame asked " << asked << ", it "
+                  << (same ? "is" : "is NOT") << " the settled whole frame; a tick asked a frame later " << again << "\n";
+        if (! before.glides || ! (before.opacity < 1.0f) || ! asked || ! same || again)
+            failures.push_back(std::format("{}: the fade does not land at once", cause.what));
+        taken.reset();
+    }
+    {
+        // A view that is hidden holds no picture to land here: the fade follows the clock and is over when the view shows again.
+        StackView view(gpu, true);
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Frame();
+        view.Settle();
+        AddAndGrow(view);
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+        const bool fading = DrawnNow(*view.children.back()).glides;
+        view.view.SetVisible(false);
+        view.clockMs += 500u;
+        view.view.SetVisible(true);
+        view.Advance(16u);
+        const DrawnChild shown = DrawnNow(*view.children.back());
+        std::cout << "W5.14 test 39 (the view hidden for 500 ms): fading before " << fading << ", after " << shown.glides << ", a tick asked "
+                  << view.TickRequested() << "\n";
+        if (! fading || shown.glides || view.TickRequested())
+            failures.push_back("the view hidden: the fade is not over when it shows again");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 39: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 39: what lands a glide lands an added child's fade under Reduce, and its next frame shows it");
+}
+
+// ---- 40. Region frames equal whole frames -------------------------------------------------------------------------------------------
+// The fade under Reduce, and a glide with a picture under Full that turns to Reduce at its fifth frame.
+inline void TestReduceRegionFramesMatchWholeFrames(GraphicsFixture& gpu)
+{
+    const auto whole = [](auto&& operation)
+    {
+        const bool regions = DxUi::Detail::PaintRegionsEnabled();
+        DxUi::Detail::SetFreshPreparationForTest(true);
+        DxUi::Detail::SetPaintRegionsEnabledForTest(false);
+        operation();
+        DxUi::Detail::SetPaintRegionsEnabledForTest(regions);
+        DxUi::Detail::SetFreshPreparationForTest(false);
+    };
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 120.0f})
+        for (const bool turns : {false, true})
+        {
+            StackView regions(gpu, true, dpi);
+            std::optional<StackView> full;
+            whole([&] { full.emplace(gpu, true, dpi); });
+            const auto change = [turns](StackView& view)
+            {
+                if (turns)
+                {
+                    TakeOut(*view.stack, view.children[2]).reset();
+                    view.children.pop_back();
+                }
+                else
+                {
+                    SetMotionForm(view, DxUi::MotionMode::Reduce);
+                    view.Frame();
+                }
+                AddAndGrow(view);
+                view.Frame();
+            };
+            change(regions);
+            whole([&] { change(*full); });
+            size_t frames = 0u, differing = 0u, fading = 0u;
+            for (; frames < 200u; ++frames)
+            {
+                const bool moving = regions.TickRequested();
+                if (turns && frames == 4u)
+                {
+                    SetMotionForm(regions, DxUi::MotionMode::Reduce);
+                    whole([&] { SetMotionForm(*full, DxUi::MotionMode::Reduce); });
+                }
+                regions.Advance(16u);
+                whole([&] { full->Advance(16u); });
+                fading += DrawnNow(*regions.children.back()).glides ? 1u : 0u;
+                if (regions.Pixels() != full->Pixels())
+                {
+                    ++differing;
+                    failures.push_back(std::format("{} DPI, turn {}, frame {}: the region frame differs from the whole frame", dpi, turns, frames));
+                }
+                if (! moving && ! regions.TickRequested())
+                    break;
+            }
+            std::cout << "W5.14 test 40 (" << dpi << " DPI, turn " << turns << "): " << frames << " frames compared, " << fading << " of the fade, "
+                      << differing << " differ\n";
+            if (fading < 5u)
+                failures.push_back(std::format("{} DPI, turn {}: no fade was compared", dpi, turns));
+        }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 40: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 40: under Reduce region frames equal whole frames, during the fade and across a turn");
+}
+
+// ---- 41. No frame of the fade allocates -----------------------------------------------------------------------------------------------
+// The added child has a colour the view already drew: a new one makes the host's two brushes for it at the child's first paint, the
+// second frame (a transparent child is not painted), whatever fades it.
+inline void TestReduceFadeAllocatesNothingPerFrame(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    SetMotionForm(view, DxUi::MotionMode::Reduce);
+    view.Frame();
+    view.Settle();
+    DxUi::Control* const added = view.stack->AddChild<DxUi::ColorSwatch>(kBlue);
+    view.stack->SetChildExtent(added, 40.0f);
+    view.children.push_back(added);
+    view.Grow();
+    view.Frame();
+    size_t frames = 0u, frameAllocations = 0u;
+    while (view.TickRequested() && frames < 300u)
+    {
+        TreeDataPathTests::AllocationStacks stacks;
+        const bool counting                   = std::exchange(countAllocations, true);
+        const bool wasLive                    = std::exchange(countLiveBytes, true);
+        const auto wasObserver                = std::exchange(liveBlockObserver, &TreeDataPathTests::CaptureAllocationStack);
+        TreeDataPathTests::g_allocationStacks = &stacks;
+        const size_t before                   = allocations;
+        view.Advance(16u);
+        const size_t made                     = allocations - before;
+        TreeDataPathTests::g_allocationStacks = nullptr;
+        liveBlockObserver                     = wasObserver;
+        countLiveBytes                        = wasLive;
+        countAllocations                      = counting;
+        if (made != 0u)
+            static_cast<void>(TreeDataPathTests::PrintAllocationStacks(stacks));
+        frameAllocations += made;
+        ++frames;
+    }
+    std::cout << "W5.14 test 41: " << frames << " frames of the fade, " << frameAllocations << " allocations\n";
+    Check(frames > 5u && frameAllocations == 0u, "W5.14 test 41: no frame of the fade under Reduce allocates");
+}
+
+// ---- 42. The application retires the panel inside a repaint request of the fade ---------------------------------------------------
+// Test 33 under Reduce: what it proves is seen under the sanitizer.
+inline void TestReduceFadeLetsTheApplicationRetireThePanel(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    const auto make = [&gpu](DxUi::EmbeddedCallbacks callbacks) { return std::make_unique<StackView>(gpu, true, 96.0f, false, StackView::Scene{}, callbacks); };
+    const auto start = [](StackView& view)
+    {
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Frame();
+        view.Settle();
+        AddAndGrow(view);
+        view.Frame();
+        view.Advance(16u);
+        view.Advance(16u);
+    };
+    for (const GlideCause& cause : GlideCauses<DxUi::StackPanel>())
+        RetirePanelAt("StackPanel under Reduce", cause, make, start, failures);
+    const auto pass = [](DxUi::EmbeddedHost&, DxUi::Panel& panel, uint64_t&) { static_cast<DxUi::StackPanel&>(panel).ApplyLayout(); };
+    RetirePanelAt("StackPanel under Reduce", GlideCause{"a pass during the fade", pass, false}, make, start, failures);
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 42: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 42: the application retires the panel inside any request of the fade and the view goes on");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -2352,6 +2907,14 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackRemovedChildrenAcrossADeviceChange", &TestStackRemovedChildrenAcrossADeviceChange},
     {L"TestPanelGlideLandingsLetTheApplicationRetireThePanel", &TestPanelGlideLandingsLetTheApplicationRetireThePanel},
     {L"TestPanelGlideLandingsRepaintTheirPlaces", &TestPanelGlideLandingsRepaintTheirPlaces},
+    {L"TestReduceAddedChildFadesInPlace", &TestReduceAddedChildFadesInPlace},
+    {L"TestReduceAddedChildIsDrawnAndFoundInPlace", &TestReduceAddedChildIsDrawnAndFoundInPlace},
+    {L"TestReduceRemovedChildIsGoneAtOnce", &TestReduceRemovedChildIsGoneAtOnce},
+    {L"TestReduceThemeTurnsInMidMotion", &TestReduceThemeTurnsInMidMotion},
+    {L"TestReduceFadeLandsWithItsPanel", &TestReduceFadeLandsWithItsPanel},
+    {L"TestReduceRegionFramesMatchWholeFrames", &TestReduceRegionFramesMatchWholeFrames},
+    {L"TestReduceFadeAllocatesNothingPerFrame", &TestReduceFadeAllocatesNothingPerFrame},
+    {L"TestReduceFadeLetsTheApplicationRetireThePanel", &TestReduceFadeLetsTheApplicationRetireThePanel},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

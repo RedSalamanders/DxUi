@@ -1449,7 +1449,7 @@ struct PaintExtentAccess final
     // CommitLayoutGlide after (`completed`: the pass laid out every child; a pass that stopped lands). Begin returns false and
     // releases the block when the glide is off (`enabled`), or the panel is hidden or in no host; else it allocates the block on
     // first use, lands what moves unless this pass glides (not the first pass; the panel's size, the pixel scale, the flow
-    // direction and the density those of the last pass; motion not reduced), and records the visible children's places
+    // direction and the density those of the last pass; motion not removed), and records the visible children's places
     // before. Commit records them after and starts the motions, adds where they are drawn to the paint region and asks the
     // panel's frames.
     static bool BeginLayoutGlide(Panel& panel, bool enabled) noexcept;
@@ -1462,7 +1462,7 @@ struct PaintExtentAccess final
     static void LandLayoutGlideIfResized(Panel& panel) noexcept;
     // Panel::Tick: the frame on screen's drawn places and the new ones join the region; returns whether it still moves.
     static bool TickLayoutGlide(Panel& panel, ControlHost& host, uint64_t nowTickMs) noexcept;
-    // The glide Panel paints from now: null at rest, under reduced motion, or without a block.
+    // The glide Panel paints from now: null at rest, under MotionMode::Remove, or without a block.
     [[nodiscard]] static const LayoutGlide* PaintedLayoutGlide(const ControlHost& host, const Panel& panel) noexcept;
     // Tests: the bytes the block holds (its size and its buffers' capacity), 0 without one; and the drawn sample of a child.
     [[nodiscard]] static size_t LayoutGlideBytes(const Panel& panel) noexcept;

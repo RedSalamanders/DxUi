@@ -1042,7 +1042,16 @@ drawing no overshoot (the `Tree`) did not show; a band alone keeps its spring to
 distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):
 at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the token's 0.001 DIP, and a 5,600 DIP band
 after 884 ms instead of 1,334 ms.
-Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
+Under the `Remove` form of reduced motion every change lands at once and asks for no frame. Under the `Reduce` form
+(`ThemePalette::reducedMotionForm`) what moves in space lands and the fade of an item that appears plays: every item is at
+its layout from the change on and every band lands; an item that appears fades in at its final place and size, with no
+growth; an item that leaves is gone at once, with no ghost, because the items that take its place are there already and an
+adopter draws ghosts beneath them. Frames are asked until the last fade lands, then none. A stagger is a delay, not a
+movement: it holds a fade back under `Reduce` too, and an item whose move landed keeps its step in the order. When the theme
+turns to `Reduce` in mid-motion, the next tick or change lands the translations, the bands, the ghosts and the scale, and
+the fades in flight go on from their opacity; a turn to `Remove` lands those too; a turn from `Reduce` to full motion or
+from `Remove` to `Reduce` changes nothing in flight and starts nothing, and a fade begun at the item's size ends at it.
+The `Tree`'s expand and collapse use the band
 form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
 glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the `Grid`
 glides its rows after a data change with a record of its own ("Grid rows" below), and the `Tree` its rows after a
@@ -1066,10 +1075,14 @@ device pixels, so a child that only translates is drawn as its unmoved pixels. T
 children's drawn places, and each frame repaints the moving children's drawn places before and after it, never more; a
 child drawn away from its bounds is repainted there when only that place is invalid. The glide lands, every child at
 its layout at once, once no child is drawn away from its layout by a device pixel nor moves half a pixel in a frame.
+Under `Reduce` a child added fades in at its final place and size, the others are at their places in the frame of the
+change, and a child removed is gone in that frame: no picture of it is made, since the pictures are drawn below the
+children, so the ones that take its place would cover its fade, and one held at the theme's turn is released at the next
+tick or pass.
 Nothing glides at the first layout, when the panel's own size, the DPI, the flow direction or the density changed since
-the last pass, under reduced motion, while the panel is hidden, or outside a host; a glide in flight lands at a
+the last pass, under `Remove`, while the panel is hidden, or outside a host; a glide in flight lands at a
 layout change that does not animate, when the panel is hidden, leaves or changes its host, at a DPI change, when its own
-size changes, under reduced motion and when the setter turns it off (which also frees the block). A landing adds the
+size changes, under `Remove` and when the setter turns it off (which also frees the block). A landing adds the
 drawn places to the repaint and asks for no frame, since its cause asks for one after it; only the setter, whose change
 repaints nothing, asks for the frame, last. So an application that destroys the panel inside the glide's own request (an
 embedded host's `requestPreparation`), at a landing or at the pass that starts a glide, leaves nothing of it in use.

@@ -29,9 +29,15 @@
 //   inserted ones, never drawn). The merged band starts at the change's index and its motion is their sum (the sum of two
 //   springs of one token is that spring from the summed state). Any other earlier band stays a band of its own, so after every
 //   change each item is drawn at the place, with the velocity and the fades it had just before it.
-// - Reduced motion: the motion contract has one level on this base ("remove", ThemePalette::reducedMotion): every change lands
-//   at once and nothing asks for a frame. W5.14 adds "reduce" (a cross-fade only); this recorder has no spatial motion to keep
-//   there and will land its offsets and keep only the fades.
+// - Reduced motion: under MotionMode::Remove every change lands at once and nothing asks for a frame. Under MotionMode::Reduce
+//   what moves in space lands and the fade of an item that appears plays: every item is at its layout from the change on (no
+//   translation, no band), an item that appears fades in at its place with its scale at 1, and frames are asked until the last
+//   of these fades lands. An item that leaves is gone at once and keeps no ghost: the items that take its place are there
+//   already, over the picture an adopter draws of it, so its fade would show under them or not at all. A stagger is a delay,
+//   not a movement: it holds a fade back, and an item whose move landed keeps its step in the order. When the theme turns to
+//   Reduce, the next Advance (or change) lands the translations, the bands, the ghosts and the scale; the fades in flight go on
+//   from their opacity. A turn away from Reduce starts nothing, and a fade begun at the item's size ends at it: a change under
+//   full motion grows its items again once no such fade is in flight.
 // - Time is the host's animation clock in microseconds; every call is made on the owning thread.
 #include "Support/Motion.h"
 
@@ -159,7 +165,7 @@ public:
     // An item the adopter shows after the change, at its new layout rectangle, in the adopter's order (the stagger order).
     void RecordAfter(uint64_t id, const LayoutRect& layout) noexcept;
     // Starts the motions: a moved item glides from its before place to its layout, an item only after appears, an item only
-    // before becomes a ghost. Under reduced motion every item lands at once and no ghost is kept.
+    // before becomes a ghost. Under reduced motion: "Reduced motion" above.
     void CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options = {}) noexcept;
     // Where item `id` is drawn at nowUs relative to its layout rectangle; at rest for an item that does not move.
     [[nodiscard]] LayoutItemVisual ItemVisual(uint64_t id, uint64_t nowUs) const noexcept;
@@ -204,7 +210,8 @@ public:
     }
     // The next frame while anything moves; nothing at rest.
     [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
-    // Lands everything once nowUs reaches the settle instant (or at once under reduced motion); returns whether it still moves.
+    // Lands everything once nowUs reaches the settle instant (at once, what the reduced-motion form lands); returns whether
+    // anything still moves or fades.
     bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
     // At rest at once; the buffers keep their storage.
     void Land() noexcept;
@@ -251,6 +258,8 @@ private:
     [[nodiscard]] const Moving* FindMoving(uint64_t id) const noexcept;
     [[nodiscard]] const LayoutGhost* FindGhost(uint64_t id) const noexcept;
     void NoteSettle(const MotionValue& motion) noexcept;
+    // Every translation, band, ghost and scale lands; the fades of the items that appear stay in flight.
+    void LandMovements() noexcept;
     void RemoveBand(size_t index) noexcept;
     // M3: lands every band that has reached its rest at nowUs (its offset crossed 0 from where it started, or it settled):
     // an adopter that draws no overshoot shows it at rest, so a later change neither sums nor shows that overshoot. With
@@ -269,8 +278,8 @@ private:
     uint64_t _changeUs     = 0u;
     uint64_t _itemSettleUs = 0u;
     uint64_t _bandSettleUs = 0u;
-    uint64_t _settleUs     = 0u; // the later of the two
-    float _appearScaleFrom = 0.92f;
+    uint64_t _settleUs     = 0u;    // the later of the two
+    float _appearScaleFrom = 0.92f; // 1 while the fades in flight began, or went on, where sizes land
 };
 } // namespace DxUi::Detail
 
