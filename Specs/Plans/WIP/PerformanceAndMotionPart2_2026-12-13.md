@@ -1475,8 +1475,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
       a connected and a plain change: no flight, no offset, no tick asked after the change, and the first frame
       differs from the old page and equals the new page at rest (0 pixels, against a view with motion whose
       transition ran to its end).
-    - [ ] Reduced motion "reduce" is a cross-fade only: it needs `W5.14`'s `Reduce` mode. Today
-      `TestReduceCrossFadesAndRemoveLands` proves the cross-fade through a diagnostics seam only.
+    - [x] Reduced motion "reduce" is a cross-fade only: done with `W5.14`'s `Reduce` form (its slice 4).
+      `TestReduceCrossFadesAndRemoveLands` selects the form through the theme, and the gallery holds a tile of it
+      (`a414310fe`).
     - [x] The harness gallery capture at frozen progress 0.5: made in part 1 by `gallery.ps1` (tile
       `pagehost-transition`, five themes at 100, 150 and 200%, under
       `Measurements/PerformanceAndMotion_2026-11-13/W5.6/gallery-tiles/`). Looked at on 18 December 2026 (150%,
@@ -3335,8 +3336,19 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           `MenuExitLifetime`). Sanitizer: the same eight pass whole; `EditorControls` stopped at the 300 s limit of
           `TestRichCodeBlockVisibleRangeOfTheLargestLayouts`, so the tests after it in that suite were not reached.
           Owed: the three suites whole in Release; `EditorControls` under the sanitizer with a longer limit; every
-          configuration again on the tip that holds the later corrections (the next round); the gallery tile for
-          `Reduce` (a worker is on it since 22 December 2026).
+          configuration again on the tip that holds the later corrections (the next round).
+        - [x] The gallery tile for `Reduce` (`a414310fe`, 22 December 2026, built by a worker): "PageHost / Transition
+          (Reduce)", after the full-motion tile, captured in a host of its own whose THEME selects the form (the page
+          transition mode seam is not set while it runs), with a check that both pages are part faded at one place and
+          nothing flies. Seen failing first under the default form ("tile starts its cross-fade"). The worker froze it
+          at half the transition's time, where `curve.fade` has all but ended (the leaving page at 8%, a trace); the
+          conductor moved the instant to 28% of the time, where that curve is half way, and looked at the tile at 150%
+          in Light and High Contrast: both pages at one place, each half there, no offset. The worker's runs: the
+          existing tile identical in five themes at 100%; `Rendering` whole in Debug and Release; under the sanitizer
+          the suite stopped once at the 300 s limit of `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet`,
+          which passes alone (three workers were building: the next round runs it again). The conductor's run of the
+          two gallery tests in Debug passes on the tip. The tiles after it move by one place in the sheets (the
+          republished gallery will show it).
         - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
           forms, and the guide does not present `reducedMotionForm` yet.
