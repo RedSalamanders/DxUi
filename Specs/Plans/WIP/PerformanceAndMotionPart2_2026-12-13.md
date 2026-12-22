@@ -3777,11 +3777,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             (`0056c6ed9`), 22 December 2026: `Control`, `NewControls`, `Accessibility` and `WindowHost` pass whole;
             `Animation` passes whole at its second run (248 tests): at the first,
             `TestControlMotionCatalogOnWindowHostLight3of4` stopped at its 300 s limit before the row "Expander reveal
-            with content", nothing having failed; the same binaries ran it alone three times in 54 to 72 s, and it took
-            54 s in the second whole run. The cause is not established (each frame of that test waits on the swap
-            chain's frame latency; whether the display was on at that time is not known): to watch in the round on the
-            merged tip. The control motion (86 rows, 246 runs, 0 failed), unseen motion and animation request groups of
-            `Embedded` pass; its quick checks pass. Release and the sanitizer are owed to the round on the merged tip.
+            with content", nothing having failed; the same binaries ran it alone fifteen times in 53 to 83 s (three at
+            once, twelve an hour later, four workers building beside), and it took 54 s in the second whole run. The
+            stalled run's log holds none of the lines the frame wait prints when a credit is late, so it was not one
+            blocked wait; the watchdog keeps no stack. The cause is not established (each frame of that test waits on
+            the swap chain's frame latency; whether the display was on at that time is not known): to watch in the
+            round on the merged tip. The control motion (86 rows, 246 runs, 0 failed), unseen motion and animation
+            request groups of `Embedded` pass; its quick checks pass. Release and the sanitizer are owed to the round
+            on the merged tip.
           - [ ] Left by the follow-up, low: clauses not shown able to fail (the two new blocks of a checked change at a
             turn to `Remove` hold on the base: guards; "ink that leaves is gone at once" had no mutant; the touch
             halo's size in High Contrast, where the level itself lands; the High Contrast ring is read as a rectangle,
