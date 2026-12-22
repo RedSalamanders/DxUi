@@ -3038,10 +3038,16 @@ the corrections.
           running when the theme turns to `Reduce` plays to its end, where `Remove` lands it at the next tick. The
           fragment and the public `PropertyMotion` comment say otherwise. Being corrected: a policy built from a theme
           takes the `Remove` form until the controls follow the form, with tests on both hosts that fail first.
-        - [ ] Fault, new: the scan allows a function by name and never compares the number of its reads: the reviewer
-          added two reads to `Grid::Tick` and got 0 findings, removed one and got 0 too. Being corrected: a count per
-          allowed function, compared exactly, so the list can only shrink; a function template gets its own name;
-          `reducedMotionForm` becomes an identifier of the scan; the shape of the list's file is checked.
+        - [x] Fault, new, corrected (`7516215ff`): the scan allowed a function by name and never compared the number of
+          its reads: the reviewer added two reads to `Grid::Tick` and got 0 findings, removed one and got 0 too. Each
+          allowed function now has a count, compared exactly: more reads is a finding, fewer says that the list is
+          stale, so the list can only shrink (43 entries, 60 reads, 0 findings on the tip). A read inside a function
+          template gets that function's name; `reducedMotionForm` and a read through a qualified name are hits; the
+          shape of the list's file is checked when it is read. Eight new controls in the tooling test, each failing on
+          the old code (18 of 26) and passing after (26 of 26, run by the conductor on the merged tip too); the worker
+          ran the whole tooling list once. Still wrong in the naming, by the worker: an operator function goes to the
+          function before it, a return type with parentheses inside its angle brackets gives the wrong word, a member
+          defined inside its class goes to the class.
         - [ ] Owed before any pull request, with the normative texts of this item: the documentation of the public
           addition (`docs/upgrade.md` for the additive surface and the structure that grew, the consumer fixture of the
           API revision, `docs/controls.md` for the `PropertyMotion` sentence, the theme and the controls
