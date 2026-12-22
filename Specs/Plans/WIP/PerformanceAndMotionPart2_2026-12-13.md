@@ -3380,14 +3380,22 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           sizes on fade tokens, the transforms, the clips, the marks, the chevrons, the glides and the scrolls land);
           no field that reports motion after it landed and no fade that goes unreported; no new read after a call into
           the application. The conductor checked each medium finding below against the code.
-          - [ ] Medium: the `Slider` loses its hover and press colour under `Reduce`. One level carries the thumb's
-            diameter and the chrome disc's colour; named a movement for the size, it lands the colour too, where a
-            `Button` beside it fades. The catalog rows expect that landing.
-          - [ ] Medium: the checked colours of the `Toggle` (track and knob), the `Checkbox` (indicator) and the
-            `RadioButton` (circle) land under `Reduce`, because they ride the field that moves the knob or the dot, on
-            `spring.control`. On the `Checkbox` that field carries colours only. By the rule (what counts is what
-            moves, not the field nor its token) they are colours in place. Put to the developer (below), and built on
-            the conductor's recommendation as a commit of its own, which is not taken if the answer is to land.
+          - [x] Medium, corrected (`0a78d3f08`, below): the `Slider` lost its hover and press colour under `Reduce`.
+            One level carries the thumb's diameter and the chrome disc's colour; named a movement for the size, it
+            landed the colour too, where a `Button` beside it fades. The level now starts and advances as a fade, and
+            the thumb's diameter and the touch halo's size read the level at rest; in High Contrast, where one colour
+            is drawn at every level, the level is a movement and lands with no tick.
+          - [ ] Medium, built on the conductor's recommendation while the question to the developer is open
+            (`9d52b8c3c`, below; reverted if the answer is to land): the checked colours of the `Toggle` (track and
+            knob), the `Checkbox` (indicator) and the `RadioButton` (circle) landed under `Reduce`, because they ride
+            the field that moves the knob or the dot, on `spring.control`. A checked change made under `Reduce` now
+            runs on `spring.micro`, the washes' token, and while it runs on that token the knob's place and the dot's
+            size are painted at their end, whatever the theme becomes meanwhile; the marks land as before. What a theme
+            turn does to a `Toggle`'s checked change in flight: from full motion to `Reduce`, the next tick lands the
+            knob and its colours together (the change began as a movement); from `Reduce` to full motion the fade goes
+            on with the knob at its end, a change reversed in mid-fade fades back, and the change after a landing
+            travels as usual; from `Reduce` to `Remove` the next tick lands the colours; from `Remove` to `Reduce`
+            nothing starts.
           - [ ] Medium, corrected in a first form on 22 December 2026 (`d143a5adc`), which an independent review found
             incomplete (below): in a panel whose layout transition is on, an inserted child's fade and a removed
             child's fade landed with the glides, against the recorder's own header. Now under `Reduce` a child added to
@@ -3446,30 +3454,81 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - [ ] Open, a choice of the conductor told to the developer: a removed child that nothing covers (the last
               one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true cross-fade for
               every removal needs the pictures drawn above the children.
-          - [ ] Medium, texts: the new fragment says that the controls keep their hover, press and focus fades (false
-            of the `Slider`) and that `SetOpacity` fades whatever it is given (false of `PropertyMotion::Immediate`);
-            the design system's sentence and the comment on `ThemePalette::reducedMotionForm` say that colours and
-            opacities keep their fades, false of the three points above.
-          - [ ] Low: one frame differs under `Remove`. When a theme turns from full motion to `Remove` while a wash is
-            in flight and a paint runs before the next tick, the three sizes are drawn at their end with the colours
-            part way; the next tick lands all. The three corrections must apply under `Reduce` only.
-          - [ ] Low, tests: the three sizes have no test that can fail (the `Toggle` test reads the knob's travel, not
-            its diameter); the transform, clip and wheel tests, the `Tree` block and two cases of the `Grid` rows glide
-            pass on the code before the change (guards, shown able to fail only by the worker's mutation); the `Slider`
-            clause of the theme turn test was not seen failing; the test that the change removed also checked `Remove`
-            itself for a hover in flight (the value after the theme is set, the kind of wake, nothing asked after the
-            landing), which its replacement does not.
+          - [x] Medium, texts, corrected (`0a78d3f08`, `9d52b8c3c`, and `373e0a34d` for the panels' clause): the
+            fragment names the `Slider`'s thumb among the fades and says that `SetOpacity` fades under each
+            `PropertyMotion` but `Immediate`; the design system's sentence and the comment on
+            `ThemePalette::reducedMotionForm` name the sizes that land beside a fade, the checked colours and what a
+            panel's children do.
+          - [ ] Low, corrected as the review asked (`0a78d3f08`), which the review of that commit found worse: one
+            frame differed under `Remove` (after a turn from full motion to `Remove` in mid-wash, a paint before the
+            next tick drew the three sizes at their end with the colours part way). The corrections were narrowed to
+            `Reduce`; now, after a turn from `Reduce` to `Remove` in mid-wash, that frame draws the sizes BACK part way
+            (a hovered `Toggle`'s knob 14, part way, 14; the `Slider`'s thumb 20, part way, 20) and the tick lands
+            them. Decided by the conductor: a size one frame ahead of its colour is a landing one frame early, a size
+            that leaves its end is a step back; the rule becomes "wherever the policy refuses movements, a size carried
+            by a wash is at its end", under `Reduce` and under `Remove`. To build (the follow-up below).
+          - [ ] Low, tests, done in part (`0a78d3f08`, `9d52b8c3c`): the painted sizes are read
+            (`TestWashSizesLandWhileColorsFadeUnderReduce`: the knob, the dot, the text offset, the thumb), the
+            `Remove` half of the removed test is back (`TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove`), and
+            the `Slider` clause of the theme turn test is rewritten to the rule and was seen failing. Still guards,
+            shown able to fail only by a mutation: the transform, clip and wheel tests, the `Tree` block and two cases
+            of the `Grid` rows glide.
           - Low, a suspicion the review did not confirm, the same under full motion: the `Grid`'s previous sort column
             keeps its glyph's room until the fade lands, so its title may take its room at the end of the fade. Not
             looked at further.
           - Not read by the review: the bodies of four changed test files, `ProgressBar::Tick` and
             `ThroughputGraph::Tick` line by line, High Contrast beyond the landing rules.
-        - [ ] Two correction workers took the review's points on 22 December 2026. The one on the panels' fades handed
-          back (above). The other, on the `Slider`, the frame under `Remove`, the tests and the texts, then the checked
-          colours as a second commit, is still at work. The design system's sentence and the fragment of the fades get
-          the panels' clause once it is in: under `Reduce` a child added to a `StackPanel`, `FlexPanel` or `FormPanel`
-          whose layout transition is on fades in at its final place and size, the others are at their places at once,
-          and a removed child is gone at once.
+        - [ ] The `Slider` and the checked colours (`0a78d3f08`, `9d52b8c3c`, 22 December 2026): the second correction
+          worker's two commits. The second is on the branch while the question to the developer is open.
+          - [x] Catalog under `Reduce` (86 rows, 246 runs, 0 failed), as fade / land / loops rest / land by rule: Light
+            72 / 10 / 2 / 2 (65 / 17 before the two commits, 68 / 14 after the first); Dark 68 / 10 / 2 / 0; High
+            Contrast 43 / 13 / 2 / 22 (39 / 17 before; the first commit changes nothing there, where the `Slider`'s
+            level lands).
+          - [x] Seen failing first (logs read by the conductor): the new tests and rows fail on the source before each
+            commit (6 failed checks each time; 6 catalog runs fail before the first commit, 12 before the second), and
+            each correction removed in turn makes its clause fail. The worker's runs: `Animation`, `Control`,
+            `NewControls` and `Accessibility` whole and the control motion, unseen motion and animation request groups
+            in Debug on the base and after each commit; `Animation`, `Control` and the three groups in Release, and the
+            seven new or changed tests under the sanitizer, on the last.
+          - [x] The conductor's integration (22 December 2026): the two commits are picked onto the panels' fade with
+            no conflict, and the panels' clause of the three texts is replaced (`373e0a34d`). Its own Debug build of
+            that tip passes `Animation`, `Control`, `NewControls` and `Accessibility` whole and the control motion
+            (catalog: 0 failed of 246 runs), unseen motion, animation request, page transitions, panel glide and render
+            effects groups of `Embedded`; its quick checks pass.
+          - [x] Independent review of the two commits (22 December 2026, by reading): no blocker, no high. Found right:
+            while the theme stays `Reduce` no size or place is painted between two states (the thumb's diameter, the
+            halo, the knob's place and diameter, the dot, the text offset, the dash and the mark; a change reversed in
+            mid-fade, a hover during a press fade, a touch press and its release, a control disabled or hidden in
+            mid-fade, the `Slider`'s value moved by keys); hit testing, the paint overhang, the focus ring and UI
+            Automation do not read the moving sizes; under full motion a checked change takes `spring.micro` only while
+            a `Reduce` fade of that field is in flight, and a landed field is never misread; each fade asks its frames
+            and stops, and is reported under the token it runs on; no new read after a call into the application.
+            - [ ] Medium, new, from the narrowing to `Reduce`: the sizes step back for one frame at a turn from
+              `Reduce` to `Remove` (the point above, with the conductor's decision).
+            - [ ] Medium, tests: none reads the touch halo's size nor any size of a `Slider` press under `Reduce` (the
+              catalog reads starts, tokens, landings and ticks, never a rectangle); the scene that reads the `Slider`'s
+              wash gives the accent, its hover and its pressed colour the same white, so an inner thumb whose colour
+              landed would not fail.
+            - [ ] Medium, texts not touched (with slice 8, below): the component pages of the design system and its
+              sentence on the tokens of fades.
+            - [ ] Low, to measure: under `Reduce` a `Checkbox` mark is at its full size from the first frame while its
+              colour and the box's cross (dark on white to white on the accent in a light theme), so the mark may dim
+              in mid-fade. If the contrast falls, a mark, a dot or a dash that appears is painted in its final colour
+              and only what was there before fades.
+            - Low, known and kept: after a turn from `Reduce` back to full motion during a wash, the sizes go back to
+              part way for the rest of that wash (the Button family did before; the `Slider` does now, its thumb from
+              20 back toward 14); under `Reduce` a released touch halo is gone at once (its size is read at rest and
+              the chrome disc covers its fading alpha) while a pressed one fades in; a mouse hover within the wash of a
+              touch can step the thumb's colour (full motion has the same step).
+            - [ ] Low, tests: several clauses hold on the code before (the hover test under `Remove` whole, two blocks
+              of the checked change's theme turn test: guards); a mark and a dot that leave are not read in their first
+              frame; the `Checkbox` dash has no painted test under `Reduce`.
+          - [ ] A follow-up worker takes these points in three commits (the sizes' rule; the mark that appears, after
+            its measurement; the `Slider`'s tests): its brief is written, and it starts when a worker ends. The High
+            Contrast change comes after it (the same functions).
+        - [x] Two correction workers took the review's points on 22 December 2026 and both handed back: the panels'
+          fades (above) and the `Slider` with the checked colours (just above). The design system's sentence, the
+          fragment of the fades and the comment on `reducedMotionForm` hold the panels' clause since `373e0a34d`.
         - [x] The conductor's own Release build of the tip (`fa03b4a90`), 22 December 2026: it links with no internal
           compiler error without the marking, and `Animation`, `Grid`, `Tree`, `ComboBox`, `Control` (2 capability
           skips) and `NewControls` pass whole.
@@ -3487,6 +3546,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           (`docs/upgrade.md`), two sentences;
         - the public header (`include/DxUi/DxUi.h`), beside the motion tokens: "Under reduced motion every token lands
           at once";
+        - the design system: its component pages (`Toggle`, `Checkbox`, `RadioButton`, `Slider`, `Button`: "Reduced
+          motion lands every change at once and asks for no tick"), and its sentence "under the `Reduce` form fades
+          keep their token", false of a checked change (from `spring.control` to `spring.micro`);
         - the theme specification: the `MotionPolicy` sentence ("resolves immediately to the target when reduced motion
           is enabled") and "Under reduced motion a retarget lands at once";
         - the controls specification: every "under reduced motion" said of a colour or an opacity fade (thirteen places
@@ -3504,7 +3566,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         `Checkbox` and a `RadioButton` fade while the knob, the dot and the marks land at once (the conductor's
         recommendation: a colour in place fades, whatever field carries it), or land with them? Example: a `Toggle`
         turned on shows its knob at the right at once and its track going from grey to the accent colour over about a
-        tenth of a second, as its hover wash does. Built on the recommendation as a commit of its own.
+        tenth of a second, as its hover wash does. Built on the recommendation as a commit of its own (`9d52b8c3c`),
+        which is on the branch while the question is open and is reverted if the answer is to land.
       - A panel's removed child is gone at once under `Reduce`, while an added child fades in (slices 5 and 6, above):
         the panel draws the removed child's picture below the children, so those that take its place cover its fade.
         Told to the developer on 22 December 2026, with the one case that would show a fade (a last child).
