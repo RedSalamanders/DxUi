@@ -2158,18 +2158,20 @@ and the tab drag picture. Two items that edit the same source file do not run at
   measures. Read as the load, not shown. Run again in the next round (`3d54cb0fe`, the same day, three workers
   building meanwhile): the test passes and `Embedded` passes whole in Release, as in Debug. If the test fails
   again, it is made to wait for a sample instead of a fixed time.
-- [ ] The tooling check `Tools/tests/Test-CountedCreation.ps1` fails on `main` itself (`d913ddae3`), so on
-  this branch too (the conductor's run, 20 December 2026: 5 of 6 pass): three raw DirectWrite creations in
-  `src/Controls/DxUi.RichPageFlow.h` (`CreateTextFormat` at line 68, `CreateTextLayout` at lines 85 and 95),
-  where every counted resource is to be created through the helpers of `src/Support/CountedCreation.h`. The
-  file came with the manuscript typesetting change (pull request 416) and is the same here as on `main`; this
-  plan does not touch it. `Tools/tests/Invoke-ToolingTests.ps1` runs the check, so the full `validate.ps1`
-  cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
-  corrected here: put to the developer as a task of its own. The conductor's run of every tooling test on
-  `3d54cb0fe` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
-  two that fail. On `90d1512e7`, on `d4d109dfc`, on `cc8a3d46a` and on `205e47584` (21 December 2026) the
-  whole list ran to its last script and this check is the only one that fails (the setter check passes, 13
-  of 13).
+- [x] The tooling check `Tools/tests/Test-CountedCreation.ps1` failed on `main` itself (`d913ddae3`), so on this branch
+  too (the conductor's run, 20 December 2026: 5 of 6 pass): three raw DirectWrite creations in
+  `src/Controls/DxUi.RichPageFlow.h` (`CreateTextFormat` at line 68, `CreateTextLayout` at lines 85 and 95), where
+  every counted resource is to be created through the helpers of `src/Support/CountedCreation.h`. The file came with
+  the manuscript typesetting change (pull request 416) and is the same here as on `main`; this plan does not touch it.
+  `Tools/tests/Invoke-ToolingTests.ps1` runs the check, so the full `validate.ps1` cannot pass on this branch until it
+  is corrected. Found by a worker and confirmed by the conductor. Not corrected here: put to the developer as a task of
+  its own. The conductor's run of every tooling test on `3d54cb0fe` (20 December 2026): this check and the `Expander`'s
+  setter check, corrected since, are the only two that fail. On `90d1512e7`, on `d4d109dfc`, on `cc8a3d46a` and on
+  `205e47584` (21 December 2026) the whole list ran to its last script and this check is the only one that fails (the
+  setter check passes, 13 of 13). Corrected on this branch on 22 December 2026 with the audit corrections (`d03bedb9e`,
+  "Count the paper header's DirectWrite creations"; the red-team audit remediation records it): the three creations go
+  through the counted helpers, and the check passes 6 of 6 on `e801cef50` (the conductor's run). This entry stayed open
+  by mistake until then. `main` itself still has the fault until this branch merges.
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`a199d4e30`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
