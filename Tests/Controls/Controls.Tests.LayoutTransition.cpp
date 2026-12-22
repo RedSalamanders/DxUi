@@ -221,6 +221,24 @@ void TestLayoutTransitionReduceKeepsOnlyTheFadeOfAnItemThatAppears()
         Require(recorder.ItemVisual(3u, kStartUs + Ms(1000)).scale < 1.0f, "once the fade landed an item grows in again");
     }
     {
+        // Full to Reduce with no Advance before the next change: an item that moves at a velocity is at its new layout.
+        LayoutTransitionRecorder recorder;
+        change(recorder, kStartUs, kAnimate);
+        const uint64_t at = kStartUs + Ms(48);
+        const auto before = recorder.ItemVisual(3u, at);
+        Require(recorder.ItemVisual(1u, at).velocityY != 0.0f, "an item moves when the theme turns");
+        recorder.BeginChange(at);
+        recorder.RecordBefore(1u, Row(56.0f));
+        recorder.RecordBefore(3u, Row(0.0f));
+        recorder.RecordAfter(1u, Row(84.0f));
+        recorder.RecordAfter(3u, Row(0.0f));
+        recorder.CommitChange(kReduce);
+        const auto moved = recorder.ItemVisual(1u, at);
+        const auto after = recorder.ItemVisual(3u, at);
+        Require(moved.dy == 0.0f && moved.velocityY == 0.0f && recorder.Ghosts().empty(), "a change under Reduce lands what moved at a velocity");
+        Require(after.opacity == before.opacity && after.scale == 1.0f && recorder.SettleUs() == fadeEndUs, "that change leaves the fade its end");
+    }
+    {
         LayoutTransitionRecorder recorder;
         change(recorder, kStartUs, kReduce);
         Require(! recorder.Advance(kStartUs + Ms(16), kReduced) && recorder.IsAtRest(), "the turn from Reduce to Remove lands the fade");

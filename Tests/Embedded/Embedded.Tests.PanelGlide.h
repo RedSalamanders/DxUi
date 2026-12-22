@@ -2385,6 +2385,7 @@ inline void AddAndGrow(FormRig& rig)
 }
 
 // ---- 35. A child added fades in at its place; the others are at theirs from the first frame --------------------------------------
+// "The others in place" is a guard: they were already before the fade was kept.
 template <typename View> void AddUnderReduce(const char* kind, View& view, std::vector<std::string>& failures)
 {
     SetMotionForm(view, DxUi::MotionMode::Reduce);
@@ -2476,7 +2477,9 @@ inline void TestReduceAddedChildIsDrawnAndFoundInPlace(GraphicsFixture& gpu)
         UiaRect bounds{};
         if (hit)
             Hr(hit->get_BoundingRectangle(&bounds), "W5.14 test 36: UIA bounding rectangle");
-        const bool uia = hit && std::fabs(bounds.top - static_cast<double>(place.top)) <= 0.5 &&
+        const bool uia = hit && std::fabs(bounds.left - static_cast<double>(place.left)) <= 0.5 &&
+                         std::fabs(bounds.width - static_cast<double>(place.right - place.left)) <= 0.5 &&
+                         std::fabs(bounds.top - static_cast<double>(place.top)) <= 0.5 &&
                          std::fabs(bounds.height - static_cast<double>(place.bottom - place.top)) <= 0.5;
         found += uia && view.view.Controls().DebugHitTestControl(D2D1::Point2F(120.0f, centre)) == &added ? 1u : 0u;
     };
@@ -2515,6 +2518,7 @@ inline void TestReduceAddedChildIsDrawnAndFoundInPlace(GraphicsFixture& gpu)
 }
 
 // ---- 37. A child taken out is gone at once ---------------------------------------------------------------------------------------
+// The whole test is a guard: a removal landed at once already before the fade was kept.
 template <typename View> void RemoveUnderReduce(const char* kind, View& view, DxUi::Panel& panel, std::vector<std::string>& failures)
 {
     SetMotionForm(view, DxUi::MotionMode::Reduce);
@@ -2614,7 +2618,7 @@ inline void TestReduceThemeTurnsInMidMotion(GraphicsFixture& gpu)
         require(inPlace && frames <= 8u, "Full to Reduce: the glide goes on after the fade's end");
     }
     {
-        // The picture made under Full, the turn before the pass that would fade it out.
+        // The picture made under Full, the turn before the pass that would fade it out. A guard: it landed before the fade was kept.
         StackView view(gpu, true);
         TakeOut(*view.stack, view.children[0]).reset();
         const uint64_t made = PictureBytes(*view.stack);
@@ -2656,6 +2660,7 @@ inline void TestReduceThemeTurnsInMidMotion(GraphicsFixture& gpu)
         view.Settle();
     }
     {
+        // A guard: nothing started before the fade was kept.
         StackView view(gpu, true);
         start(view, DxUi::MotionMode::Remove);
         const DrawnChild before = DrawnNow(*view.children.back());
@@ -2671,6 +2676,8 @@ inline void TestReduceThemeTurnsInMidMotion(GraphicsFixture& gpu)
 }
 
 // ---- 39. Everything that lands a glide lands the fade ------------------------------------------------------------------------------
+// Where the cause takes the panel off the screen its next frame shows nothing of a fade that would go on: there the glide's block is
+// read (released with the fade), and a panel hidden is shown again before the fade's end. A replaced root destroys the panel.
 inline void TestReduceFadeLandsWithItsPanel(GraphicsFixture& gpu)
 {
     std::vector<std::string> failures;
@@ -2693,26 +2700,50 @@ inline void TestReduceFadeLandsWithItsPanel(GraphicsFixture& gpu)
         view.Frame();
         for (size_t frame = 0u; frame < 3u; ++frame)
             view.Advance(16u);
-        const DrawnChild before = DrawnNow(*view.children.back());
+        const DrawnChild before           = DrawnNow(*view.children.back());
+        const std::weak_ptr<int> lifetime = DxUi::GetControlLifetimeToken(*view.stack);
         cause.run(view.view, *view.stack, view.clockMs);
-        const bool scale = std::string_view(cause.what) == "DPI changed";
+        const std::string_view what = cause.what;
+        const bool hidden           = what == "hidden" || what == "an ancestor hidden";
+        const bool destroyed        = what == "the root replaced";
+        bool landed                 = lifetime.expired() == destroyed;
+        if (hidden || what == "out of its host")
+            landed = landed && DxUi::PaintExtentAccess::LayoutGlideBytes(*view.stack) == 0u;
+        const bool scale = what == "DPI changed";
         if (scale)
         {
             view.dpi    = 120.0f;
             view.width  = 400u;
             view.height = 400u;
         }
-        const bool asked = scale || view.view.NeedsPreparation();
+        // The new DPI comes with the frame itself (Prepare), so nothing has to ask for that frame.
+        const bool asked  = view.view.NeedsPreparation();
+        const bool served = asked || scale;
         view.Frame();
+        if (! hidden && ! destroyed && what != "out of its host")
+            landed = landed && ! AnyChildGlides(*view.stack);
         const std::vector<uint8_t> next = view.Pixels();
         view.Advance(16u);
         const bool again = view.TickRequested();
         view.view.MarkDirty();
         view.Frame();
         const bool same = next == view.Pixels();
-        std::cout << "W5.14 test 39 (" << cause.what << "): opacity at the cause " << before.opacity << ", a frame asked " << asked << ", it "
-                  << (same ? "is" : "is NOT") << " the settled whole frame; a tick asked a frame later " << again << "\n";
-        if (! before.glides || ! (before.opacity < 1.0f) || ! asked || ! same || again)
+        if (hidden)
+        {
+            view.stack->SetVisible(true);
+            view.view.Controls().GetRoot()->SetVisible(true);
+            landed = landed && ! AnyChildGlides(*view.stack);
+            view.Frame();
+            const std::vector<uint8_t> shown = view.Pixels();
+            view.clockMs += 500u;
+            static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            view.view.MarkDirty();
+            view.Frame();
+            landed = landed && shown == view.Pixels();
+        }
+        std::cout << "W5.14 test 39 (" << cause.what << "): opacity at the cause " << before.opacity << ", the fade landed " << landed << ", a frame asked "
+                  << asked << ", it " << (same ? "is" : "is NOT") << " the settled whole frame; a tick asked a frame later " << again << "\n";
+        if (! before.glides || ! (before.opacity < 1.0f) || ! landed || ! served || ! same || again)
             failures.push_back(std::format("{}: the fade does not land at once", cause.what));
         taken.reset();
     }
