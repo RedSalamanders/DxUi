@@ -4016,7 +4016,14 @@ private:
     void ReorderTab(size_t fromIndex, size_t toIndex) noexcept;
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     // W5.9: the drop of a reorder drag: one ReorderTab, one SyncLayout and one onTabReordered(fromIndex, final index).
-    void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept;
+    // A move by key is the same drop with `glide`: its tabs glide from their places, where a drag's already stand in theirs.
+    void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool glide) noexcept;
+    // Ctrl+Shift+Left or Right: the selected tab to the place of the nearest visible tab after (`later`) or before it.
+    void MoveSelectedTabByKey(ControlHost& host, bool later) noexcept;
+    // Sizes the glide and takes each resting tab's place, before a move by key changes the model.
+    void HoldReorderGlidePlaces() noexcept;
+    // The selected tab's rectangle as drawn: its place at rest moved by its glide (in whole device pixels when `pixelScale`).
+    [[nodiscard]] D2D1_RECT_F GetSelectedTabDrawnRect(float pixelScale) const noexcept;
     // W5.9: repaints the header strip alone (with its attach fill and focus-ring reach), declared, never the page.
     void InvalidateHeaderBand(ControlHost& host) noexcept;
     // W5.9: the auto-scroll of a reorder drag whose pointer rests at `x`: the signed change of the header scroll offset per
@@ -4031,7 +4038,8 @@ private:
     void ReserveReorderGlide() noexcept;
     // Glides every visible tab but the dragged one from its place at rest with `dragged` in slot `fromTarget` to its place with
     // `toDragged` in slot `toTarget` (no `toDragged`: the order of the model, a cancelled drag); the dragged tab goes at once.
-    void GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget) noexcept;
+    // `held`: a resting tab starts from the place its field holds (a move by key), not from its place with `dragged` in `fromTarget`.
+    void GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget, bool held = false) noexcept;
     // Lands every tab at its place at rest at once and drops the glide state: a change of the tabs, the control or the DPI.
     void LandReorderGlide() noexcept;
     // After a drag ended: drops the glide state when no tab moves, and asks the tick that releases the motion block.

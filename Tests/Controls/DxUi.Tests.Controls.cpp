@@ -1592,6 +1592,211 @@ void TestTabControlDragCancelsKeepTheOrder()
     Require(failed.empty(), "W5.9: every cancel cause ends the drag with the order unchanged, no callback and the original order shown");
 }
 
+// Ctrl+Shift+Left and Right move the selected tab one place while reordering is enabled.
+constexpr UINT kTabMoveKeys = MK_CONTROL | MK_SHIFT;
+
+// One press is one drop: one reorder, the same header layouts and UI Automation mutations as a drag's release, one callback
+// with (from, to), the moved tab still selected; Left and Right follow the strip, so right-to-left mirrors them.
+void TestTabControlKeyboardReorderMovesTheSelectedTab()
+{
+    using namespace DxUi;
+    using DxUi::Detail::WorkCounterScope;
+    for (const FlowDirection flow : {FlowDirection::LeftToRight, FlowDirection::RightToLeft})
+    {
+        const bool rtl   = flow == FlowDirection::RightToLeft;
+        const UINT later = rtl ? VK_LEFT : VK_RIGHT;
+        const UINT back  = rtl ? VK_RIGHT : VK_LEFT;
+        // The drag's drop of Alpha to the second place, as the measure of what one move does.
+        TabDragFixture dragged(flow);
+        dragged.Start(0u);
+        Require(dragged.tabs->OnMouseMove(dragged.host, dragged.At(dragged.Mid(1u) + (rtl ? -2.0f : 2.0f)), 0u), "keyboard reorder: the drag passes Bravo");
+        const uint64_t dropBuilds = dragged.tabs->DebugGetHeaderLayoutBuildCount();
+        const WorkCounterScope dropScope;
+        static_cast<void>(dragged.tabs->OnMouseUp(dragged.host, dragged.At(dragged.Mid(1u)), false, 0u));
+        const auto dropWork        = dropScope.Delta().accessibility;
+        const uint64_t dropLayouts = dragged.tabs->DebugGetHeaderLayoutBuildCount() - dropBuilds;
+
+        TabDragFixture keyed(flow);
+        const uint64_t keyBuilds = keyed.tabs->DebugGetHeaderLayoutBuildCount();
+        const WorkCounterScope keyScope;
+        Require(keyed.tabs->OnKeyDown(keyed.host, later, kTabMoveKeys), "keyboard reorder: the chord is handled");
+        const auto keyWork = keyScope.Delta().accessibility;
+        Require(keyed.Model() == L"Bravo,Alpha,Charlie,Delta" && keyed.Model() == dragged.Model() && keyed.Shown() == L"Bravo,Alpha,Charlie,Delta",
+                "keyboard reorder: the selected tab moves one place toward the strip's end, as the drop does");
+        Require(keyed.tabs->GetSelectedIndex() == 1u && keyed.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}},
+                "keyboard reorder: the moved tab stays selected and one callback carries the starting and final index");
+        Require(keyed.tabs->DebugGetHeaderLayoutBuildCount() - keyBuilds == dropLayouts, "keyboard reorder: one move lays the header out as one drop does");
+        Require(keyWork.mutations == dropWork.mutations && keyWork.recordsMarked == dropWork.recordsMarked && keyWork.mutations >= 1u,
+                "keyboard reorder: one move publishes to UI Automation what one drop does");
+
+        Require(keyed.tabs->OnKeyDown(keyed.host, back, kTabMoveKeys) && keyed.Model() == L"Alpha,Bravo,Charlie,Delta" && keyed.tabs->GetSelectedIndex() == 0u,
+                "keyboard reorder: the opposite arrow moves it back");
+        // An auto-repeated key: each press moves one more place.
+        keyed.moves.clear();
+        for (int press = 0; press < 3; ++press)
+            Require(keyed.tabs->OnKeyDown(keyed.host, later, kTabMoveKeys), "keyboard reorder: a repeated press is handled");
+        Require(keyed.Model() == L"Bravo,Charlie,Delta,Alpha" && keyed.tabs->GetSelectedIndex() == 3u &&
+                    keyed.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}, {1u, 2u}, {2u, 3u}},
+                "keyboard reorder: three presses move three places with three callbacks");
+    }
+}
+
+// Hidden tabs are passed over; at the strip's ends, and with one visible tab, the chord is handled and does nothing; with a
+// long strip the moved tab is brought into view.
+void TestTabControlKeyboardReorderSkipsHiddenTabsAndStopsAtTheEnds()
+{
+    using namespace DxUi;
+    using DxUi::Detail::WorkCounterScope;
+    TabDragFixture fixture(FlowDirection::LeftToRight, 640.0f, 1u);
+    auto* const tabs      = fixture.tabs;
+    const uint64_t builds = tabs->DebugGetHeaderLayoutBuildCount();
+    const WorkCounterScope atStart;
+    Require(tabs->OnKeyDown(fixture.host, VK_LEFT, kTabMoveKeys), "keyboard reorder: the chord at the strip's start is handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta" && tabs->GetSelectedIndex() == 0u &&
+                tabs->DebugGetHeaderLayoutBuildCount() == builds && atStart.Delta().accessibility.mutations == 0u,
+            "keyboard reorder: at the strip's start nothing moves, wraps, is laid out or published");
+    Require(tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.ShownModel() == L"Charlie,Alpha,Delta" && tabs->GetSelectedIndex() == 2u &&
+                fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 2u}},
+            "keyboard reorder: a hidden neighbour is passed over");
+    tabs->SetSelectedIndex(3u);
+    fixture.moves.clear();
+    Require(tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.moves.empty() && tabs->GetSelectedIndex() == 3u,
+            "keyboard reorder: the chord at the strip's end is handled, moves nothing and selects no other tab");
+    for (size_t index = 0u; index < 3u; ++index)
+        tabs->SetTabVisible(index, false);
+    Require(tabs->OnKeyDown(fixture.host, VK_LEFT, kTabMoveKeys) && tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.moves.empty(),
+            "keyboard reorder: with one visible tab nothing moves");
+
+    TabDragFixture narrow(FlowDirection::LeftToRight, 200.0f);
+    Require(narrow.tabs->DebugHasOverflowButtons(), "keyboard reorder: the narrow strip overflows");
+    for (int press = 0; press < 3; ++press)
+        Require(narrow.tabs->OnKeyDown(narrow.host, VK_RIGHT, kTabMoveKeys), "keyboard reorder: the narrow strip's chord is handled");
+    const D2D1_RECT_F moved = narrow.tabs->DebugGetTabRect(3u);
+    Require(narrow.tabs->DebugGetHeaderScrollOffsetDip() > 0.0f && moved.right <= narrow.tabs->DebugGetBackButtonRect().left + 200.0f &&
+                moved.left < narrow.tabs->DebugGetForwardButtonRect().left,
+            "keyboard reorder: the moved tab is brought into view");
+}
+
+// Only Ctrl and Shift without Alt, and only while reordering is enabled: every other combination, and the chord with
+// reordering off, selects as an arrow key does.
+void TestTabControlKeyboardReorderNeedsTheChordAndReorderingEnabled()
+{
+    using namespace DxUi;
+    const auto selects = [](UINT modifiers, bool enabled, const char* message)
+    {
+        TabDragFixture fixture;
+        fixture.tabs->SetSelectedIndex(1u);
+        fixture.tabs->SetTabReorderingEnabled(enabled);
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, modifiers) && fixture.tabs->GetSelectedIndex() == 2u && fixture.moves.empty() &&
+                    fixture.Model() == L"Alpha,Bravo,Charlie,Delta",
+                message);
+    };
+    selects(kTabMoveKeys, false, "keyboard reorder: with reordering off the chord selects the neighbour as before");
+    selects(MK_CONTROL, true, "keyboard reorder: Ctrl+Right selects");
+    selects(MK_SHIFT, true, "keyboard reorder: Shift+Right selects");
+    selects(kTabMoveKeys | kModifierAlt, true, "keyboard reorder: Ctrl+Shift+Alt+Right selects");
+    selects(0u, true, "keyboard reorder: a plain arrow selects");
+
+    TabDragFixture fixture;
+    Require(fixture.tabs->OnKeyDown(fixture.host, VK_END, kTabMoveKeys) && fixture.tabs->GetSelectedIndex() == 3u &&
+                fixture.tabs->OnKeyDown(fixture.host, VK_HOME, kTabMoveKeys) && fixture.tabs->GetSelectedIndex() == 0u && fixture.moves.empty(),
+            "keyboard reorder: Home and End with Ctrl and Shift select as before");
+}
+
+// While a drag shows its preview the chord is handled and does nothing, and the drag still drops. A press that has not yet
+// started a drag ends at a move by key: its index would name another tab.
+void TestTabControlKeyboardReorderLeavesADragAlone()
+{
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    fixture.Start(0u);
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(1u) + 2.0f), 0u), "keyboard reorder: the drag passes Bravo");
+    Require(tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys), "keyboard reorder: the chord during a drag is handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta" && fixture.Shown() == L"Bravo,Alpha,Charlie,Delta" &&
+                tabs->GetSelectedIndex() == 0u,
+            "keyboard reorder: during a drag the chord reorders and selects nothing");
+    static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(1u)), false, 0u));
+    Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}}, "keyboard reorder: the drag still drops");
+
+    TabDragFixture pressed;
+    Require(pressed.tabs->OnMouseDown(pressed.host, pressed.At(pressed.Mid(0u)), false, 0u), "keyboard reorder: a press on Alpha");
+    Require(pressed.tabs->OnKeyDown(pressed.host, VK_RIGHT, kTabMoveKeys) && pressed.moves.size() == 1u, "keyboard reorder: the chord moves a pressed tab");
+    static_cast<void>(pressed.tabs->OnMouseMove(pressed.host, pressed.At(pressed.Mid(3u) + 2.0f), MK_LBUTTON));
+    static_cast<void>(pressed.tabs->OnMouseUp(pressed.host, pressed.At(pressed.Mid(3u) + 2.0f), false, 0u));
+    Require(pressed.moves.size() == 1u && pressed.Model() == L"Bravo,Alpha,Charlie,Delta", "keyboard reorder: the press ended with the move");
+}
+
+// The reorder callback is application code: it may destroy the control, remove the moved tab, turn reordering off or move
+// the tab again from inside itself.
+void TestTabControlKeyboardReorderCallbackMayChangeTheTabs()
+{
+    using namespace DxUi;
+    {
+        TabDragFixture fixture;
+        size_t calls = 0u;
+        fixture.tabs->SetOnTabReordered([&](size_t, size_t)
+        {
+            ++calls;
+            fixture.taken = static_cast<Panel*>(fixture.host.GetRoot())->TakeChild(0u);
+            fixture.taken.reset();
+            fixture.tabs = nullptr;
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && ! fixture.tabs,
+                "keyboard reorder: the callback destroys the control");
+    }
+    {
+        TabDragFixture fixture;
+        size_t calls = 0u;
+        fixture.tabs->SetOnTabReordered([&](size_t, size_t to)
+        {
+            ++calls;
+            fixture.tabs->RemoveTab(to);
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && fixture.Model() == L"Bravo,Charlie,Delta",
+                "keyboard reorder: the callback removes the moved tab");
+    }
+    {
+        TabDragFixture fixture;
+        size_t calls = 0u;
+        fixture.tabs->SetOnTabReordered([&](size_t, size_t)
+        {
+            ++calls;
+            fixture.tabs->SetTabReorderingEnabled(false);
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && fixture.Model() == L"Bravo,Alpha,Charlie,Delta" &&
+                    fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && fixture.tabs->GetSelectedIndex() == 2u,
+                "keyboard reorder: the callback turns reordering off: the move stands and the next chord selects");
+    }
+    {
+        TabDragFixture fixture;
+        std::vector<std::pair<size_t, size_t>> calls;
+        fixture.tabs->SetOnTabReordered([&](size_t from, size_t to)
+        {
+            calls.emplace_back(from, to);
+            if (calls.size() == 1u)
+                static_cast<void>(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys));
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == std::vector<std::pair<size_t, size_t>>{{0u, 1u}, {1u, 2u}} &&
+                    fixture.Model() == L"Bravo,Charlie,Alpha,Delta" && fixture.tabs->GetSelectedIndex() == 2u,
+                "keyboard reorder: a move from inside the callback is a move of its own");
+    }
+}
+
+// Through the window host: the chord arrives as an ordinary key press with Ctrl and Shift down.
+void TestTabControlKeyboardReorderThroughTheWindowHost()
+{
+    using namespace DxUi;
+    TabDragFixture fixture;
+    fixture.host.SetFocusControl(fixture.tabs);
+    bool handled = false;
+    for (const WPARAM key : {WPARAM{VK_CONTROL}, WPARAM{VK_SHIFT}, WPARAM{VK_RIGHT}})
+        static_cast<void>(fixture.host.HandleMessage(nullptr, WM_KEYDOWN, key, 0, handled));
+    for (const WPARAM key : {WPARAM{VK_RIGHT}, WPARAM{VK_SHIFT}, WPARAM{VK_CONTROL}})
+        static_cast<void>(fixture.host.HandleMessage(nullptr, WM_KEYUP, key, 0, handled));
+    Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}} && fixture.host.GetFocusControl() == fixture.tabs,
+            "keyboard reorder: the host's key press moves the selected tab and keeps the focus");
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -4394,6 +4599,12 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlDragFramesAreQuiet);
     DXUI_RUN_TEST(TestTabControlDragAutoScrollsAnOverflowingStrip);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderMovesTheSelectedTab);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderSkipsHiddenTabsAndStopsAtTheEnds);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderNeedsTheChordAndReorderingEnabled);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesADragAlone);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderCallbackMayChangeTheTabs);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderThroughTheWindowHost);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);
     DXUI_RUN_TEST(TestMenuBarActivationCanReplaceRootSafely);

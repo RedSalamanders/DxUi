@@ -786,6 +786,63 @@ inline void TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs(GraphicsFixt
     Check(retired == kTicks && scrolled >= kTicks - 1u, "tab reorder auto-scroll: the application retires the TabControl inside a scrolling tick");
 }
 
+// ---- 11. A move by key (Ctrl+Shift+Left and Right) ------------------------------------------------------------------------------
+// Alpha, selected, moves past Bravo by key: both glide from where they stood, the selected chrome with its tab; under either
+// form of reduced motion both are at their places at once and no tick is asked.
+inline void TestTabReorderGlideKeyMoveGlidesAndLands(GraphicsFixture& gpu)
+{
+    constexpr UINT kKeys = MK_CONTROL | MK_SHIFT;
+    TabView view(gpu);
+    Check(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, kKeys), "tab reorder glide key move: the chord is handled");
+    const float bravoEnd = view.Rest(0u);
+    const float alphaEnd = view.Rest(1u);
+    Check(view.tabs->GetTabTitle(0u) == L"Bravo" && view.Drawn(0u) == view.rest[1].left && view.Drawn(1u) == view.rest[0].left && alphaEnd != view.rest[0].left,
+          "tab reorder glide key move: both tabs are drawn where they stood");
+    Check(view.tabs->DebugGetSelectionIndicatorRect().left == view.Drawn(1u), "tab reorder glide key move: the selected chrome is with its tab");
+    view.Advance(16u);
+    view.Advance(32u);
+    Check(view.Drawn(1u) > view.rest[0].left && view.Drawn(1u) < alphaEnd && view.Drawn(0u) > bravoEnd && view.Drawn(0u) < view.rest[1].left,
+          "tab reorder glide key move: both glide");
+    Check(std::abs(view.tabs->DebugGetSelectionIndicatorRect().left - view.Drawn(1u)) <= 0.5f, "tab reorder glide key move: the chrome glides with its tab");
+    // A second press in flight goes on from where the tabs are drawn.
+    const float passed = view.Drawn(0u);
+    Check(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, kKeys) && view.tabs->GetTabTitle(2u) == L"Alpha" && std::abs(view.Drawn(0u) - passed) <= 0.01f,
+          "tab reorder glide key move: a press during the glide steps no tab");
+    Check(view.Settle() < 300u && view.Drawn(0u) == view.Rest(0u) && view.Drawn(2u) == view.Rest(2u) && ! view.tabs->DebugHoldsReorderGlide(),
+          "tab reorder glide key move: every tab lands and the glide state goes");
+
+    for (const DxUi::MotionMode form : {DxUi::MotionMode::Remove, DxUi::MotionMode::Reduce})
+    {
+        TabView reduced(gpu);
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = true;
+        theme.reducedMotionForm  = form;
+        reduced.Host().SetTheme(theme);
+        reduced.Frame();
+        reduced.Settle();
+        Check(reduced.tabs->OnKeyDown(reduced.Host(), VK_RIGHT, kKeys) && reduced.Drawn(0u) == reduced.Rest(0u) && reduced.Drawn(1u) == reduced.Rest(1u) &&
+                  reduced.tabs->GetTabTitle(1u) == L"Alpha" && ! reduced.tabs->DebugHoldsReorderGlide() && ! reduced.TickRequested(),
+              "tab reorder glide key move reduced motion: at once, no tick asked");
+    }
+}
+
+// The application destroys the TabControl inside the request a move by key makes for its glide's frames.
+inline void TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)
+{
+    TabDropper dropper;
+    TabView view(gpu, 96.0f, false, false, SIZE_MAX, dropper.Callbacks());
+    dropper.view = &view;
+    size_t calls = 0u;
+    view.tabs->SetOnTabReordered([&](size_t, size_t) { ++calls; });
+    DxUi::TabControl* const tabs = view.tabs;
+    dropper.armed                = true;
+    const bool handled           = tabs->OnKeyDown(view.Host(), VK_RIGHT, MK_CONTROL | MK_SHIFT);
+    dropper.armed                = false;
+    view.Frame();
+    Check(handled && dropper.dropped && calls == 0u && view.Settle() < 300u,
+          "tab reorder glide key move: the application retires the TabControl inside the glide's request");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -798,6 +855,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
     {L"TestTabReorderGlideCausesRepaintTheWholeControl", &TestTabReorderGlideCausesRepaintTheWholeControl},
     {L"TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs", &TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideKeyMoveGlidesAndLands", &TestTabReorderGlideKeyMoveGlidesAndLands},
+    {L"TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs", &TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
