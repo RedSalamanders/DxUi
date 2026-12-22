@@ -3054,6 +3054,18 @@ public:
             case PictureHolder::Tree: static_cast<void>(_tree->RequestExpandedState(0u, false)); break;
         }
     }
+    // The change Start makes, with no seam: the TabControl's next page or the PageHost's.
+    void ChangePage()
+    {
+        if (_tabs)
+            _tabs->SetSelectedIndex(1u);
+        else
+            _pageHost->SetPage(MakeTransitionPage(L"Second page"));
+    }
+    [[nodiscard]] DxUi::PageHost* Pages() const noexcept
+    {
+        return _pageHost;
+    }
     [[nodiscard]] uint64_t Bytes() const noexcept
     {
         switch (_holder)
@@ -3171,6 +3183,55 @@ void TestVideoMemoryUnseenWindowLandsTransitionPictures()
                 failures += ok ? 0 : 1;
             });
     Require(failures == 0, "a window hidden, minimized or with its presentation off lands its motions' pictures and holds none while unseen");
+}
+
+// A page change made while the window is hidden, minimized or has its presentation off lands at once: nothing is started, held or
+// asked, the page that left a PageHost is gone when SetPage returns, and the first frame shown again is the new page at rest.
+void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const UnseenWay& way : UnseenWays())
+        for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost})
+            OnCleanThread([&]
+            {
+                PictureScene scene(holder);
+                scene.Settle();
+                way.unseen(scene);
+                scene.Window().PumpMessages();
+                DxUi::PageHost* const pages     = scene.Pages();
+                const std::weak_ptr<int> leaves = pages ? DxUi::GetControlLifetimeToken(*pages->GetPage()) : std::weak_ptr<int>{};
+                scene.ChangePage();
+                const bool active    = pages && pages->HasActiveTransition();
+                const bool gone      = ! pages || leaves.expired();
+                const uint64_t bytes = scene.Bytes();
+                const bool asks      = scene.Host().DebugHasActiveAnimationSubscription();
+                way.seen(scene);
+                scene.Window().PumpMessages();
+                const bool plays                 = pages && pages->HasActiveTransition();
+                const std::vector<uint8_t> shown = scene.WholeFrame();
+                scene.Settle();
+                const std::vector<uint8_t> rest = scene.WholeFrame();
+                // The rows of the page area: a TabControl's strip (32 DIP of the window's 320 pixels, at up to 175%) has its own motion.
+                const size_t first   = pages ? 0u : shown.size() / 5u;
+                const bool sameFrame = ! shown.empty() && shown.size() == rest.size() &&
+                                       std::equal(shown.begin() + static_cast<ptrdiff_t>(first), shown.end(), rest.begin() + static_cast<ptrdiff_t>(first));
+                const bool ok        = ! active && gone && bytes == 0u && ! asks && ! plays && sameFrame;
+                std::cout << std::format("  [PAGE CHANGE] {:<16} {:<12}: transition {}, page that left {}, {} B held, frames asked {}; shown again: transition "
+                                         "{}, its first frame {} the page at rest{}\n",
+                                         way.name,
+                                         HolderName(holder),
+                                         active,
+                                         gone ? "gone" : "held",
+                                         bytes,
+                                         asks,
+                                         plays,
+                                         sameFrame ? "is" : "is NOT",
+                                         ok ? "" : "  FAIL");
+                failures += ok ? 0 : 1;
+            });
+    Require(failures == 0, "a page changed in a window that is hidden, minimized or has its presentation off lands at once and holds nothing");
 }
 
 // A picture held below an Expander whose collapse is in flight when the window goes unseen: the content left the logical tree at the

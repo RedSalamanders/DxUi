@@ -2137,11 +2137,13 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
 
     ControlHost* const host = GetHost();
-    // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h).
-    const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove;
+    // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h), unless the PageHost
+    // is not shown: nothing would tick or paint the transition, which would keep the page that leaves until the next show.
+    const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove &&
+                         ! PageTransitionAccess::IsNotShown(*host, *this);
     if (! animate)
     {
-        // W5.4 slice two: a page change on a host under "remove" (reduced motion) lands at once: one landing, no start.
+        // W5.4 slice two: a page change that does not animate lands at once: one landing, no start.
         const bool landsAtOnce = host && _currentPage && page;
         if (_outgoingPage)
         {
@@ -2189,7 +2191,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
             Detail::NoteMotion(*this,
                                nullptr,
                                nullptr,
-                               Detail::MotionToken::CurvePage,
+                               Detail::PageChangeToken(Detail::ResolvePageTransitionMode(*landedOn)),
                                Detail::AnimationClockUs(landedOn->GetAnimationTickMs()),
                                true,
                                Detail::MotionFieldKind::Value);
@@ -10996,13 +10998,13 @@ TabControl::PageChange TabControl::PreparePageChange(std::optional<size_t> index
     const D2D1_RECT_F area  = GetContentRect();
     if (! host || ! leaving || ! arriving || leaving == arriving || ! (area.right > area.left) || ! (area.bottom > area.top))
         return PageChange::None;
-    // At once, with no picture (W5.6's Remove form and the shared rules): under Remove, a tab control not yet painted, hidden or
-    // disabled, a window that is not seen or a control outside the view, a page that was not shown, a last paint whose
-    // transform was not a translation, no device context.
+    // At once, with no picture (W5.6's Remove form and the shared rules): under Remove, a tab control not yet painted, disabled or
+    // not shown (itself, an ancestor, its view or its window hidden) or outside the view, a page that was not shown, a last
+    // paint whose transform was not a translation, no device context.
     ID2D1DeviceContext* const dc = host->GetDeviceContext();
-    if (! IsEnabled() || ! IsVisible() || ! PaintExtentAccess::HasPainted(*this) ||
-        Detail::ResolvePageTransitionMode(*host) == Detail::PageTransitionMode::Remove || host->GetAnimationSuspendReasons() != 0u ||
-        ! MotionScheduleAccess::IsSeen(*host, *this) || ! leaving->IsVisible() || ! std::isfinite(_paintOrigin.x) || ! std::isfinite(_paintOrigin.y) || ! dc)
+    if (! IsEnabled() || PageTransitionAccess::IsNotShown(*host, *this) || ! PaintExtentAccess::HasPainted(*this) ||
+        Detail::ResolvePageTransitionMode(*host) == Detail::PageTransitionMode::Remove || ! MotionScheduleAccess::IsSeen(*host, *this) ||
+        ! leaving->IsVisible() || ! std::isfinite(_paintOrigin.x) || ! std::isfinite(_paintOrigin.y) || ! dc)
         return PageChange::Lands;
     // The picture of what the page area shows now: the page that leaves, over a fade it interrupts at that fade's progress.
     const bool interrupts = _motion && ! _motion->page.IsAtRest() && _motion->pageShot.bitmap;

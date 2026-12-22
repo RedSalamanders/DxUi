@@ -1119,6 +1119,12 @@ void PageTransitionAccess::DrawSnapshot(
     Impl::DrawSnapshotBody(dc, bitmap, destDip, opacity, clip);
 }
 
+bool PageTransitionAccess::IsNotShown(const ControlHost& host, const Control& control) noexcept
+{
+    // The control's own visibility is read apart: the walk of its ancestors leaves a root out.
+    return ! control.IsVisible() || ! host.IsControlTickable(control) || host._embeddedViewHidden || host.GetAnimationSuspendReasons() != 0u;
+}
+
 uint64_t PageTransitionAccess::SnapshotBytes(const PageHost& pageHost) noexcept
 {
     const PageTransitionState* const state = pageHost._transitionState.get();

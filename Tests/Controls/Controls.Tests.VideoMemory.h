@@ -30,5 +30,6 @@ void TestVideoMemoryOwedTrimGivenWhenTheLastChainCloses();
 void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware();
 // W10.1: a window hidden or minimized in the middle of a motion that shows a picture lands it and holds no picture.
 void TestVideoMemoryUnseenWindowLandsTransitionPictures();
+void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce();
 void TestVideoMemoryUnseenWindowLandsPicturesInACollapsingExpander();
 void TestVideoMemoryUnseenLandingSurvivesApplicationCode();

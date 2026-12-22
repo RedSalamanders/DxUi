@@ -9262,7 +9262,9 @@ private:
     void PublishPreparedContent() noexcept;
     void CancelPreparedContent() noexcept;
     void CancelPreparedVisualContent(Control* subtree = nullptr) noexcept;
-    bool _embedded                              = false;
+    bool _embedded           = false;
+    bool _embeddedViewHidden = false;   // the EmbeddedHost's view is hidden (EmbeddedHost::SetVisible)
+    friend struct PageTransitionAccess; // library-internal: whether a page change is made while not shown; not API
     void* _embeddedContext                      = nullptr;
     void (*_embeddedInvalidate)(void*) noexcept = nullptr;
     friend void ShutdownAllWindowHostsForProcessExit() noexcept;

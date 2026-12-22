@@ -1677,36 +1677,60 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
                 "over the budget: the page lands at once");
         require(! asks(fade), "over the budget: no tick is asked");
     }
-    // Hidden, or not painted yet: at once, with no picture and no tick.
-    for (const bool hidden : {true, false})
+    // Not shown (itself, an ancestor or its view hidden) under both forms, or not painted yet: at once, with no picture and no tick.
+    enum class How : uint8_t
+    {
+        Hidden,
+        AncestorHidden,
+        ViewHidden,
+        NotPainted,
+    };
+    struct Case
+    {
+        How how;
+        bool reduced;
+    };
+    for (const auto [how, reduced] : {Case{How::Hidden, true},
+                                      Case{How::Hidden, false},
+                                      Case{How::AncestorHidden, true},
+                                      Case{How::AncestorHidden, false},
+                                      Case{How::ViewHidden, true},
+                                      Case{How::ViewHidden, false},
+                                      Case{How::NotPainted, true}})
     {
         PageFadeScene fade;
         BuildPageFade(fade, gpu);
         auto& view = ControlMotionCatalog::View(fade.scene);
-        setTheme(view.Controls(), true);
+        setTheme(view.Controls(), reduced);
         PageFadeFrames(fade, 10u);
-        DxUi::TabControl* tabs = fade.tabs;
-        if (hidden)
+        // Under a panel that can be hidden (a host paints its root whatever its visibility).
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* const panel = root->AddChild<DxUi::Panel>();
+        auto* const tabs  = panel->AddChild<DxUi::TabControl>();
+        for (int index = 0; index < 2; ++index)
+            tabs->AddTab<DxUi::Panel>(L"Tab")->AddChild<DxUi::Button>(L"Page")->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+        panel->SetBounds(D2D1::RectF(0.0f, 0.0f, fade.controlWidth, fade.controlHeight));
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, fade.controlWidth, fade.controlHeight));
+        view.Controls().SetRoot(std::move(root));
+        if (how != How::NotPainted)
+            PageFadeFrames(fade, 10u);
+        if (how == How::Hidden)
             tabs->SetVisible(false);
-        else
-        {
-            auto root = std::make_unique<DxUi::Panel>();
-            tabs      = root->AddChild<DxUi::TabControl>();
-            for (int index = 0; index < 2; ++index)
-                tabs->AddTab<DxUi::Panel>(L"Tab")->AddChild<DxUi::Button>(L"Page")->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
-            tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, fade.controlWidth, fade.controlHeight));
-            view.Controls().SetRoot(std::move(root));
-        }
+        else if (how == How::AncestorHidden)
+            panel->SetVisible(false);
+        else if (how == How::ViewHidden)
+            view.SetVisible(false);
+        const MotionToken token = reduced ? MotionToken::CurveFade : MotionToken::CurvePage;
         probe.Clear();
         const uint64_t made = DxUi::Detail::Work().memory.pageSnapshotBytes;
         tabs->SetSelectedIndex(1u);
-        std::cout << "  TabControl " << (hidden ? "hidden: " : "not painted yet: ") << DxUi::PageTransitionAccess::TabPagePictureBytes(*tabs) << " bytes, asks "
-                  << asks(fade) << '\n';
+        std::cout << "  TabControl not shown (" << static_cast<int>(how) << (reduced ? ", Reduce): " : ", full): ")
+                  << DxUi::PageTransitionAccess::TabPagePictureBytes(*tabs) << " bytes, asks " << asks(fade) << '\n';
         require(DxUi::PageTransitionAccess::TabPagePictureBytes(*tabs) == 0u && DxUi::Detail::Work().memory.pageSnapshotBytes == made &&
-                    StartsUnder(probe, *tabs, MotionToken::CurveFade) == 0u && StartsUnder(probe, *tabs, MotionToken::CurveFade, true) == 1u,
-                "hidden or not painted yet: the page lands at once, with no picture");
-        if (hidden) // a new root asks for its own discovery tick
-            require(! asks(fade), "hidden: no tick is asked");
+                    StartsUnder(probe, *tabs, token) == 0u && StartsUnder(probe, *tabs, token, true) == 1u && tabs->GetSelectedIndex() == 1u,
+                "not shown or not painted yet: the page lands at once, with no picture");
+        if (how != How::NotPainted) // a new root asks for its own discovery tick
+            require(! asks(fade), "not shown: no tick is asked");
     }
     {
         // The strip's movements land at once while the page fades.

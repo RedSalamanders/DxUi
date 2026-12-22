@@ -878,8 +878,12 @@ the flight ends where the target is drawn at rest.
   the paint that makes its composite (a resize, a DPI or flow direction change there lands the transition; the retired
   page is never drawn at its old bounds). A `PageHost` hidden during a transition (itself or an ancestor) lands it at
   once: its outgoing page is detached and its snapshots and their context are released, so a hidden `PageHost` holds
-  nothing of a transition, and shown again it shows its page at rest. A native window hidden or minimised in mid-flight,
-  or whose presentation is turned off, lands the transition the same way at its unseen release (W10.1,
+  nothing of a transition, and shown again it shows its page at rest. A page change made while the `PageHost` is not shown
+  (itself or an ancestor hidden, its embedded view hidden, its native window hidden, minimised or with its presentation or
+  redraw turned off) lands at once under every form of motion: the page that leaves is detached and destroyed inside
+  `SetPage`, one landing is recorded, no snapshot is made and no tick is asked, and shown again it shows its page at rest. A
+  native window hidden or minimised in mid-flight, or whose presentation is turned off, lands the transition the same way
+  at its unseen release (W10.1,
   [Rendering_Win32Host.md, "Video memory"](../Rendering/Rendering_Win32Host.md#video-memory)): no snapshot is held while it
   is unseen, and shown again it shows the page at rest. A window only occluded, or hidden only through an ancestor, sends its
   controls no notification: the snapshots are held until the window paints again; that frame draws the transition at the
@@ -944,8 +948,9 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
   rectangle alone (a declared ink rectangle, `AdvanceAnimatedInk`): the tab strip and the controls beside the
   `TabControl` are not repainted by the fade.
 - **At once, with no picture.** The page changes as before, with one landing recorded and nothing asked, under the `Remove`
-  form of reduced motion (the default form), before the control's first paint, with no host, on a hidden or disabled control, in a
-  window that is hidden or minimised, for a control outside the view, when no page leaves or none arrives, when the content
+  form of reduced motion (the default form), before the control's first paint, with no host, on a hidden or disabled control,
+  below a hidden ancestor, in an embedded view that is hidden, in a window that is hidden or minimised or whose presentation
+  or redraw is turned off, for a control outside the view, when no page leaves or none arrives, when the content
   rectangle is empty, when the last paint's transform was not a translation, and when the picture does not fit the budget
   (`Detail::PageSnapshotBudget()`, 16 MiB; a 1280x720 content area is 3.4 MiB at 100%, 10.3 MiB at 175%) or cannot be made.
   A page that is hidden is never painted live.

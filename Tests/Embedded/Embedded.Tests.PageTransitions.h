@@ -1095,8 +1095,9 @@ inline void TestReduceCrossFadesInHighContrast(GraphicsFixture& gpu)
     std::cout << "PASS W5.14 High Contrast cross-fades in place under Reduce\n";
 }
 
-// A PageHost that is not seen, disabled or not painted yet, under Reduce. Not seen: nothing is asked, ticked or pictured until it
-// is shown. Disabled, or given its second page before any paint: it cross-fades as any other.
+// A PageHost that is not shown (itself or an ancestor hidden, or its view), under Reduce and under full motion: the page changes at
+// once, the page that left is gone when SetPage returns, and nothing is started, held or asked. Disabled, or given its second page
+// before any paint, under Reduce: it cross-fades as any other.
 inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
 {
     enum class How : uint8_t
@@ -1107,10 +1108,34 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
         Disabled,
         NotPainted,
     };
-    for (const How how : {How::Hidden, How::AncestorHidden, How::ViewHidden, How::Disabled, How::NotPainted})
+    struct Case
+    {
+        How how;
+        bool reduced;
+    };
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  " << what << '\n';
+            held = false;
+        }
+    };
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
+    for (const auto [how, reduced] : {Case{How::Hidden, true},
+                                      Case{How::Hidden, false},
+                                      Case{How::AncestorHidden, true},
+                                      Case{How::AncestorHidden, false},
+                                      Case{How::ViewHidden, true},
+                                      Case{How::ViewHidden, false},
+                                      Case{How::Disabled, true},
+                                      Case{How::NotPainted, true}})
     {
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
-        SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+        SetMotionTheme(view, reduced, DxUi::MotionMode::Reduce);
         // A PageHost of its own under a panel that can be hidden (a host paints its root whatever its visibility).
         auto* const panel = view.root->AddChild<DxUi::Panel>();
         panel->SetBounds(view.bounds);
@@ -1134,22 +1159,32 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
         const bool unseen = how != How::Disabled && how != How::NotPainted;
         if (unseen)
         {
+            const std::vector<uint8_t> before = view.Pixels();
             show(false);
             view.Advance(16u);
+            const std::weak_ptr<int> leaving = DxUi::GetControlLifetimeToken(*view.pages->GetPage());
+            probe.Clear();
             const DxUi::Detail::WorkCounterScope scope;
             view.Change(1u, true);
+            std::cout << "W5.6 not shown " << static_cast<int>(how) << (reduced ? " Reduce" : " full") << ": active " << view.pages->HasActiveTransition()
+                      << ", the page that left " << (leaving.expired() ? "gone" : "held") << ", " << probe.CountFor(*view.pages) << " starts, "
+                      << probe.CountFor(*view.pages, true) << " landings\n";
+            require(! view.pages->HasActiveTransition() && leaving.expired(), "W5.6 not shown: the page changes at once and the page that left is gone");
+            require(probe.CountFor(*view.pages) == 0u && probe.CountFor(*view.pages, true) == 1u, "W5.6 not shown: one landing is recorded and no start");
+            require(view.State().snapshotBytes == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*view.pages), "W5.6 not shown: nothing is held");
             for (size_t frame = 0u; frame < 20u; ++frame)
             {
-                Check(! AsksForATick(view), "W5.14 not seen: no tick is asked");
+                require(! AsksForATick(view), "W5.6 not shown: no tick is asked");
                 view.Advance(16u);
             }
-            std::cout << "W5.14 not seen " << static_cast<int>(how) << ": active " << view.pages->HasActiveTransition() << " after 320 ms, "
-                      << scope.Delta().frame.tickCalls << " ticks, " << scope.Delta().memory.pageSnapshotBytes << " bytes made\n";
-            Check(scope.Delta().frame.tickCalls == 0u && scope.Delta().memory.pageSnapshotBytes == 0u && view.State().snapshotBytes == 0u,
-                  "W5.14 not seen: nothing is ticked and no picture is made");
+            require(scope.Delta().frame.tickCalls == 0u && scope.Delta().memory.pageSnapshotBytes == 0u,
+                    "W5.6 not shown: nothing is ticked and no picture is made");
             show(true);
-            for (size_t frame = 0u; frame < 12u; ++frame)
+            const std::vector<uint8_t> shown = view.Pixels();
+            require(! view.pages->HasActiveTransition(), "W5.6 not shown: shown again, no transition plays");
+            for (size_t frame = 0u; frame < 100u; ++frame)
                 view.Advance(16u);
+            require(shown != before && shown == view.Pixels(), "W5.6 not shown: the first frame shown again is the new page at rest");
         }
         else
         {
@@ -1163,7 +1198,8 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
         Check(! view.pages->HasActiveTransition() && view.State().snapshotBytes == 0u && ! AsksForATick(view),
               "W5.14 not seen: once shown and landed, no picture is held and no tick is asked");
     }
-    std::cout << "PASS W5.14 a page change that is not seen, or on a disabled or unpainted PageHost, under Reduce\n";
+    Check(held, "W5.6 not shown: a page change lands at once, holds and asks nothing, and shows its page at rest");
+    std::cout << "PASS W5.14 a page change that is not shown, or on a disabled or unpainted PageHost\n";
 }
 // A page over the snapshot budget under Reduce: both pages are painted live, no picture is made.
 inline void TestReduceOverTheSnapshotBudget(GraphicsFixture& gpu)

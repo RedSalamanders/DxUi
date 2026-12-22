@@ -393,6 +393,7 @@ void EmbeddedHost::Detach() noexcept
     PaintTreeAccess::AdvanceAttachmentEpoch(_host);
     _host.Detach();
     _host._embedded              = false;
+    _host._embeddedViewHidden    = false;
     _host._embeddedPublishedWake = {};
     _host._embeddedNowTickMs     = nullptr;
     _host._embeddedClockContext  = nullptr;
@@ -561,6 +562,7 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
     const auto attachmentIsCurrent    = [&]() noexcept { return _state.get() == attachedState && _attachmentRevision == attachmentRevision && ! _detaching; };
     const auto operationIsCurrent     = [&]() noexcept { return attachmentIsCurrent() && _operationRevision == operationRevision; };
     attachedState->visible            = visible;
+    _host._embeddedViewHidden         = ! visible;
     if (! visible)
     {
         if (attachedState->wakeSchedule == State::WakeSchedule::RecoveryPending)
