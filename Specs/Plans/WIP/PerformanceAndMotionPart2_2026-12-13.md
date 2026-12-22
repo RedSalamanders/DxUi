@@ -3139,8 +3139,17 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
           forms, and the guide does not present `reducedMotionForm` yet.
-      - [ ] Slices 5, 7 and 8, and the rest of slice 6 (what the `Grid` and the `Tree` show under `Reduce`): not
-        started. Slice 6 waits for the two rows glides' corrections.
+      - [ ] Slice 5 with the rest of slice 6 (the controls, the `Grid` and the `Tree` keep their colour and opacity
+        fades under `Reduce`, movements land, loops rest): a worker is on it since 22 December 2026, in two commits.
+        The first names the class of motion at each place that decides whether a motion lands (the two landing rules
+        take a class; the direct questions to the policy ask for a class; the render effects are judged by what they
+        move, not by the token the caller names) and changes no behaviour. The second makes `Detail::ThemeMotionPolicy`
+        read the form, with the control motion catalog run under `Reduce` in the three themes and a theme that turns
+        between the forms in mid-motion. Slice 6 no longer waits: the corrections of the two rows glides are in.
+      - [ ] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
+        own: it holds under every form, full motion included.
+      - [ ] Slices 7 and 8: not started. Slice 8 also owes the per-control sentences on reduced motion in the controls
+        specification and the guide, which the change above makes inexact for `Reduce`; that worker lists them.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
