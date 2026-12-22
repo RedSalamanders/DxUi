@@ -68,6 +68,7 @@ struct PageInHand final
     const PageHost* owner; // compared, never read
     Control* page;         // null while the record names no page
     std::weak_ptr<int> lifetime;
+    bool left = false; // the PageHost left its host, or joined one, since the record was made (it may be back)
     PageInHand* outer;
 };
 

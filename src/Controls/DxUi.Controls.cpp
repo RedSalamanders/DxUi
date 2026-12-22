@@ -2163,15 +2163,18 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
 
     // In hand only now: the attach follows a PageHost taken out during it by itself, with the whole subtree. Detached inside its own
     // attach, the page would be on no host while the attach goes on to put its other children on the host that was left.
+    // A PageHost taken out until now has the page with it.
     incoming.page     = page.get();
     incoming.lifetime = incomingLifetime;
+    incoming.left     = false;
 
     ControlHost* const host = GetHost();
     // Asked after each step that runs application code (a page's detach, a page's destructor, a focus or capture callback): whether
-    // the call goes on. A PageHost that left its host there, even if it came back, has detached the page that arrives: the page is
-    // refused and the PageHost stays as its own detach left it.
-    const auto goesOn = [this, &ownerLifetime, &rolesUnchanged, &page, &incomingLifetime, host]() noexcept
-    { return ! ownerLifetime.expired() && rolesUnchanged() && (! page || (! incomingLifetime.expired() && GetHost() == host && page->_host == host)); };
+    // the call goes on. A PageHost that left its host there, even if it came back, has detached the page that arrives, and attached
+    // again the page that leaves, which must not be destroyed on that host: the call ends, also one that brings no page, and the
+    // PageHost stays as its own detach left it.
+    const auto goesOn = [&ownerLifetime, &rolesUnchanged, &page, &incomingLifetime, &incoming, host]() noexcept
+    { return ! ownerLifetime.expired() && rolesUnchanged() && ! incoming.left && (! page || (! incomingLifetime.expired() && page->_host == host)); };
     // A page whose class keeps the host from it is refused before anything of the PageHost's own pages is touched.
     if (page && ! goesOn())
         return;
@@ -2654,9 +2657,12 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
     Control::PropagateHost(host);
     // The pages only a running call holds stay behind: this PageHost's own pages may join the next host, these do not. The page's
     // own host is not asked: a page this walk was called from has left the host itself while children of it are still there.
-    for (const Detail::PageInHand* held = leaves ? Detail::g_pagesInHand : nullptr; held; held = held->outer) [[unlikely]]
+    for (Detail::PageInHand* held = leaves ? Detail::g_pagesInHand : nullptr; held; held = held->outer) [[unlikely]]
     {
-        if (held->owner == this && held->page && ! held->lifetime.expired())
+        if (held->owner != this)
+            continue;
+        held->left = true;
+        if (held->page && ! held->lifetime.expired())
             held->page->PropagateHost(nullptr);
     }
     if (ownerLifetime.expired())

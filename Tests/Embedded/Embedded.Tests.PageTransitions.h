@@ -1573,6 +1573,65 @@ inline void TestPageThatRefusesTheHostChangesNothing(GraphicsFixture& gpu, bool 
     std::cout << "PASS W5.6 a page that refuses the host changes nothing" << (animates ? ", with motion" : "") << '\n';
 }
 
+enum class ClearedHow : uint8_t
+{
+    BackInTheHost, // the PageHost is back in its host before the page's code returns
+    LeftOut,       // it stays out
+};
+
+// SetPage(nullptr) whose page takes the PageHost out of its host as it is detached: the page stays, as it does at a change to
+// another page. Back in the host, the page stands on it again with a focus and requests of its own: destroyed there without its
+// detach, it would leave the host pointing to it (a use after free, seen under the address sanitizer).
+inline void TestClearingAPageHostThatLeftItsHost(GraphicsFixture& gpu, ClearedHow how, bool childActs)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    DxUi::PageHost* const pages = view.pages;
+    DxUi::ControlHost& host     = view.view.Controls();
+    auto page                   = std::make_unique<ActingPage>();
+    ActingPage* const outer     = page.get();
+    FamilyPage family(std::move(page));
+    pages->SetPage(std::move(family.page));
+    DxUi::Control* const kept = pages->GetPage();
+    static_cast<void>(MsToLanding(view));
+    std::unique_ptr<DxUi::Control> removed;
+    size_t runs       = 0u;
+    const auto action = [&]
+    {
+        ++runs;
+        removed = TakePageHostOut(view, pages);
+        if (how == ClearedHow::LeftOut)
+            return;
+        ShowPageHost(view, std::move(removed), pages);
+        host.SetFocusControl(family.first, false);
+        host.RequestAnimation(*family.first);
+    };
+    if (childActs)
+        family.acts->action = action;
+    else
+        outer->action = action;
+    pages->SetPage(nullptr);
+    if (how == ClearedHow::BackInTheHost)
+    {
+        // What the host, and an application that asks it, do next with what it holds.
+        if (childActs)
+            host.SetFocusControl(nullptr, false);
+        else if (const DxUi::Control* const focused = host.GetFocusControl())
+            Check(focused->IsFocusable(), "clearing: the control with the focus can be read");
+        view.Advance(16u);
+        view.Advance(16u);
+    }
+    Check(runs == 1u && ! family.lifetime.expired() && pages->GetPage() == kept, "clearing: a PageHost that left its host keeps its page");
+    Check(DxUi::AssignAccess::Host(*pages) == (how == ClearedHow::LeftOut ? nullptr : &host) && family.StandsOn(DxUi::AssignAccess::Host(*pages)),
+          "clearing: the page stands whole where the PageHost stands");
+    if (how == ClearedHow::LeftOut)
+        ShowPageHost(view, std::move(removed), pages);
+    pages->SetPage(nullptr);
+    Check(! pages->GetPage() && family.lifetime.expired(), "clearing: asked again, the page leaves");
+    view.Advance(16u);
+    Check(! AsksForATick(view), "clearing: nothing asks for a tick");
+    std::cout << "PASS W5.6 clearing a PageHost that left its host (" << static_cast<int>(how) << (childActs ? ", by a child)\n" : ", by the page)\n");
+}
+
 // A page that runs the application's action in its tick.
 class TickingPage final : public DxUi::Panel
 {
@@ -2910,6 +2969,10 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestRefusedChangeDestroyedAtTheEnd", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::DestroyedAtTheEnd); });
     run("TestPageThatRefusesTheHost", [&] { TestPageThatRefusesTheHostChangesNothing(gpu, false); });
     run("TestPageThatRefusesTheHostWithMotion", [&] { TestPageThatRefusesTheHostChangesNothing(gpu, true); });
+    run("TestClearingBackInTheHostByAChild", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::BackInTheHost, true); });
+    run("TestClearingBackInTheHostByThePage", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::BackInTheHost, false); });
+    run("TestClearingLeftOutByAChild", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::LeftOut, true); });
+    run("TestClearingLeftOutByThePage", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::LeftOut, false); });
     run("TestPageTickTakesThePageHostOutCurrent", [&] { TestPageTickTakesThePageHostOut(gpu, false, false); });
     run("TestPageTickTakesThePageHostOutCurrentShown", [&] { TestPageTickTakesThePageHostOut(gpu, false, true); });
     run("TestPageTickTakesThePageHostOutLeaving", [&] { TestPageTickTakesThePageHostOut(gpu, true, false); });
