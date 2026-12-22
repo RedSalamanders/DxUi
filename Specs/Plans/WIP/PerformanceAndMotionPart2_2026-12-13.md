@@ -1994,12 +1994,14 @@ source file do not run at the same time.
   code that commit changed. The suite stops at its first failure, so the rest of it did not run in Debug on
   that commit. To run again in the next round; if it fails again, to look at. The suite passed in Release in
   the same round.
-- [ ] `TestWindowHostKeyboardMessageKeepsActivationCharactersWithTheirOwner` (suite `WindowHost`) failed once in
+- [x] `TestWindowHostKeyboardMessageKeepsActivationCharactersWithTheirOwner` (suite `WindowHost`) failed once in
   Release in a worker's run of the whole suite on 21 December 2026 ("the current text owner inserts its own
   Return/Space once at the retained selection"), the second test of the suite, before any layer test. It passed
   alone and in a second whole run. Not looked at: load, or real keyboard input during the run, is suspected.
   To read in the next rounds.
-- [ ] The conductor's round of 21 December 2026 on `bac958c04` (suites `Grid`, `Accessibility`, `Animation`,
+  It passed in the proof round of 22 December 2026 on the tip `795a505be` with no worker building: `WindowHost` whole
+  in Debug, in Release and under the sanitizer.
+- [x] The conductor's round of 21 December 2026 on `bac958c04` (suites `Grid`, `Accessibility`, `Animation`,
   `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`, `Embedded`): Debug, all nine pass, so
   `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` above passed this time. Release, eight pass and
   `Rendering` FAILED once, in the retained text layouts test ("no string still on screen is released by a
@@ -2009,6 +2011,8 @@ source file do not run at the same time.
   building); the same suite passed in Release in the round before. Not looked at: load is suspected (a whole
   frame came in between), not shown. To run again on a quiet machine in the proof round; if it fails again,
   to look at. The suite stops at its first failure, so the rest of `Rendering` did not run in Release.
+  In the proof round of 22 December 2026 (tip `795a505be`, no worker building) `Rendering` passed whole in Debug and in
+  Release: the failure did not come back.
 - [ ] `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (suite `EditorControls`, Debug) ran into the 300 s
   watchdog once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
   `TestRichTextNativeFileDropInsertion` failed once there too (its child process outlived its wait) and passed
@@ -2016,7 +2020,10 @@ source file do not run at the same time.
   ran into the watchdog three more times in two other workers' runs that night, once started ALONE while other
   workers were building, and took 246 s in a run that passed: it sits too close to its limit on a loaded
   machine. If it takes more than about 100 s on a quiet one, the test is to make lighter, not the limit longer.
-- [ ] Three more tests failed once each in workers' runs of 21 December 2026 under the same load, then passed
+  In the proof round of 22 December 2026 (tip `795a505be`, no worker building, the round's thirteen suites started
+  together) `EditorControls` passed whole in Debug and in Release: the first test took 179.5 s in Debug and 81.8 s in
+  Release, and the file drop test passed in both. By the rule above the first is to make lighter: not done.
+- [x] Three more tests failed once each in workers' runs of 21 December 2026 under the same load, then passed
   alone and in a second whole run: `TestFramePacingIdleArmsNothing` (suite `WindowHost`, Debug: 1 pacer wake with
   nothing armed, the gate is 0), `TestVideoMemoryRestorePresentsAWholeFrame` (suite `WindowHost`, Release: "the
   frame presented at the restore is whole and equals the image before the minimize"), and the first
@@ -2024,11 +2031,14 @@ source file do not run at the same time.
   about 30 s where it takes about 0.3 s). None is in code those workers changed. To run again on a quiet machine
   in the proof round; the pacer wake is the one to look at first if it fails again, since its gate is an exact
   count.
-- [ ] The tooling test "public v2 boundary runner binds and canonicalizes Default"
+  All three passed in the proof round of 22 December 2026 (tip `795a505be`, no worker building): `WindowHost` and
+  `Foundation` whole in Debug and in Release, `WindowHost` under the sanitizer too.
+- [x] The tooling test "public v2 boundary runner binds and canonicalizes Default"
   (`Tools/tests/Test-PerformanceProfiling.ps1`, a fixture with a stand-in runner) failed once, in the tooling
   run of the same round (167 of 168), while two workers were building. It passed in the four rounds before on
   the same day, and no script under `Tools` changed between them. The round keeps only the result lines, so
   its message is not known. To run again with the next round's tooling; if it fails again, to look at.
+  It passed in the tooling run of the proof round of 22 December 2026 (`PerformanceProfiling`: 168 of 168).
 - [x] The focus-taking suites `Menu`, `NativeTextInput`, `MenuResources` and `MenuResourceScaling`, run on a desktop
   on 14 December 2026 on the changes of part 1: all four pass, `Menu` whole (142 tests, the two `W5.7` menu tests
   among them). The first runs of `Menu` found the popup window fault recorded below and an out-of-date picture
@@ -2770,6 +2780,23 @@ the corrections.
   glide for the `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the
   Windows includes of the public headers): to assess after the faults; none started. The shared rows glide is
   the "not factored" point already open under `W5.5`.
+- [x] The proof of the corrections on the merged tip (22 December 2026, no worker building). Round a on `795a505be`:
+  `Foundation`, `Grid`, `Accessibility`, `Animation`, `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`,
+  `ComboBox`, `TextField` and `EditorControls` pass in Debug and in Release; `Control`, `NewControls`, `WindowHost`,
+  `Tree`, `Accessibility`, `ComboBox`, `TextField`, `Grid` and `Animation` pass under the sanitizer, as do the sixteen
+  rich text tests the corrections added or changed, run on their own there; the tooling tests pass. `Embedded` stopped
+  in the three configurations at one older check of its unseen motion group, which still expected no request at all
+  from a `Tree` chevron out of view, where the correction and the two specifications now give it one tick at its
+  settle. The suite stops at its first failed check, so the rest of it had not run. The worker of that correction had
+  run its own group of `Embedded`, not the suite. The two older tests were brought to the contract (`61e35fb4a`, tests
+  only: no frame request beyond the one before the tick that finds the chevron gone, one deadline at the settle, 419 ms
+  after the change in the run, and the tick there landing it with nothing left requested). Round b on `61e35fb4a`:
+  `Embedded` passes whole in Debug, in Release and under the sanitizer. Round c on the same tip, for the suites the
+  first two did not run (`Theme`, `MenuExitLifetime`, `MultilineText`, `ReadOnly` and `Tooltip` in the three
+  configurations, `Foundation` and `Rendering` under the sanitizer too), was still running when this was written. Not
+  covered: the focus-taking suites (the `Menu` suite for the menu content's clip guard among them), the whole
+  `EditorControls` suite under the sanitizer (its slow test outlives the watchdog there), and the full validation,
+  which runs before a push.
 - The verdicts in full (lines, reach, the correction proposed for each) are the conductor's working files, not
   in the repository. Corrections: one worker per source file, each with its test first; those in the control
   files come before the reduced-motion policy's slices 3 to 6, which edit the same files.
