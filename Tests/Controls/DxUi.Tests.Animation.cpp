@@ -911,6 +911,11 @@ class ExposedToggle final : public DxUi::Toggle
 public:
     using DxUi::Toggle::OnHoverChanged;
     using DxUi::Toggle::Toggle;
+    // The hover of any control of the Button family, as the host reports it.
+    static void Hover(DxUi::Button& button, DxUi::ControlHost& host)
+    {
+        (button.*(&ExposedToggle::OnHoverChanged))(host, true);
+    }
 };
 #pragma warning(pop)
 
@@ -983,6 +988,245 @@ void TestToggleKnobLandsAndWashFadesUnderReduce()
     Require(! scene.Tick(2'000u) && ! scene.Moves(MotionToken::SpringMicro), "then it has landed and nothing is asked");
 }
 
+// A Toggle, a RadioButton, a Button and a Slider on a native window (off-screen, never activated, WARP) at a held clock. The
+// hover or press wash of each carries a size or a place beside its colors; what a frame paints of both is read from its pixels.
+struct PaintedWashScene final
+{
+    static constexpr uint64_t kStartMs = 1'000'000u;
+    // One frame: the size or the place its wash carries (a diameter or the text's middle, DIP) and a color of that wash, per
+    // control in the order of kNames.
+    struct Frame final
+    {
+        std::array<float, 4u> carried{};
+        std::array<float, 4u> color{};
+        std::vector<uint8_t> pixels;
+    };
+    static constexpr std::array<const char*, 4u> kNames{"the Toggle's knob", "the RadioButton's dot", "the Button's text", "the Slider's thumb"};
+
+    AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    ExposedToggle* toggle    = nullptr;
+    DxUi::RadioButton* radio = nullptr;
+    DxUi::Button* button     = nullptr;
+    DxUi::Slider* slider     = nullptr;
+
+    // `theme` with plain colors: each mark stands out from its ground, and a wash moves its color far enough to read.
+    [[nodiscard]] static DxUi::ThemePalette Plain(DxUi::ThemePalette theme)
+    {
+        theme.accent = theme.accentHover = theme.accentPressed = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        theme.hoverFill = theme.pressedFill = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        return theme;
+    }
+    explicit PaintedWashScene(const DxUi::ThemePalette& theme)
+    {
+        using namespace DxUi;
+        WindowHost& host = window.Host();
+        host.SetTheme(Plain(theme));
+        auto root = std::make_unique<Panel>();
+        toggle    = root->AddChild<ExposedToggle>(L"T");
+        radio     = root->AddChild<RadioButton>(L"R");
+        button    = root->AddChild<Button>(L"HHH");
+        slider    = root->AddChild<Slider>();
+        toggle->SetBounds(D2D1::RectF(10.0f, 10.0f, 210.0f, 50.0f));
+        radio->SetBounds(D2D1::RectF(10.0f, 60.0f, 210.0f, 100.0f));
+        button->SetBounds(D2D1::RectF(10.0f, 110.0f, 110.0f, 150.0f));
+        slider->SetBounds(D2D1::RectF(120.0f, 105.0f, 280.0f, 153.0f));
+        radio->SetChecked(true);
+        slider->SetValue(50.0);
+        host.SetRoot(std::move(root));
+        Require(TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{640, 400}), "the scene is shown off-screen without activation");
+        host.DebugSetAnimationClockForTest(kStartMs);
+        host.DebugSetAnimationClockOwnsWakesForTest(true);
+        window.PumpMessages();
+        static_cast<void>(Capture());
+        static_cast<void>(host.DebugAnimationTickForTest(kStartMs));
+    }
+    PaintedWashScene(const PaintedWashScene&)            = delete;
+    PaintedWashScene& operator=(const PaintedWashScene&) = delete;
+    PaintedWashScene(PaintedWashScene&&)                 = delete;
+    PaintedWashScene& operator=(PaintedWashScene&&)      = delete;
+    ~PaintedWashScene()
+    {
+        window.Host().DebugSetAnimationClockForTest(std::nullopt);
+    }
+    // The wash: the press of the three buttons, or the hover of every control.
+    void Wash(bool press)
+    {
+        DxUi::WindowHost& host = window.Host();
+        if (press)
+        {
+            toggle->SetPressedVisual(true);
+            radio->SetPressedVisual(true);
+            button->SetPressedVisual(true);
+            return;
+        }
+        ExposedToggle::Hover(*toggle, host);
+        ExposedToggle::Hover(*radio, host);
+        ExposedToggle::Hover(*button, host);
+        slider->OnHoverChanged(host, true);
+    }
+    void Tick(uint64_t offsetMs)
+    {
+        window.Host().DebugSetAnimationClockForTest(kStartMs + offsetMs);
+        static_cast<void>(window.Host().DebugAnimationTickForTest(kStartMs + offsetMs));
+    }
+    // The sum of the channels of the pixel at (x, y), DIP.
+    [[nodiscard]] float Level(const DxUi::WindowHostBitmapCapture& capture, float x, float y)
+    {
+        return PixelLevel(
+            capture, static_cast<size_t>(std::lround(window.Host().DipsToPixels(x))), static_cast<size_t>(std::lround(window.Host().DipsToPixels(y))));
+    }
+    [[nodiscard]] static float PixelLevel(const DxUi::WindowHostBitmapCapture& capture, size_t x, size_t y)
+    {
+        Require(x < capture.widthPx && y < capture.heightPx, "the pixel is inside the captured surface");
+        const size_t offset = (y * capture.widthPx + x) * 4u;
+        return static_cast<float>(capture.bgraPixels[offset]) + static_cast<float>(capture.bgraPixels[offset + 1u]) +
+               static_cast<float>(capture.bgraPixels[offset + 2u]);
+    }
+    // The diameter, DIP, of the disc centred on `centre` over the plain ground `groundX` to its right: what each pixel of the
+    // row through its middle has of the disc's color, summed.
+    [[nodiscard]] float Diameter(const DxUi::WindowHostBitmapCapture& capture, D2D1_POINT_2F centre, float reach, float groundX)
+    {
+        const float ground = Level(capture, centre.x + groundX, centre.y);
+        const float disc   = Level(capture, centre.x, centre.y) - ground;
+        Require(std::fabs(disc) > 90.0f, "the disc stands out from its ground");
+        const auto first = static_cast<size_t>(std::lround(window.Host().DipsToPixels(centre.x - reach)));
+        const auto last  = static_cast<size_t>(std::lround(window.Host().DipsToPixels(centre.x + reach)));
+        const auto row   = static_cast<size_t>(std::lround(window.Host().DipsToPixels(centre.y)));
+        float covered    = 0.0f;
+        for (size_t x = first; x < last; ++x)
+            covered += std::clamp((PixelLevel(capture, x, row) - ground) / disc, 0.0f, 1.0f);
+        return covered / window.Host().DipsToPixels(1.0f);
+    }
+    // The middle, DIP, of the button's text across the button, each column weighed by the ink it has over the fill (across: a
+    // baseline is put on whole pixels, which would hide a part of the offset).
+    [[nodiscard]] float TextMiddle(const DxUi::WindowHostBitmapCapture& capture)
+    {
+        const D2D1_RECT_F bounds = button->GetBounds();
+        const auto pixel         = [&](float dip) { return static_cast<size_t>(std::lround(window.Host().DipsToPixels(dip))); };
+        const float ground       = Level(capture, bounds.left + 6.0f, (bounds.top + bounds.bottom) * 0.5f);
+        float ink                = 0.0f;
+        float moment             = 0.0f;
+        for (size_t y = pixel(bounds.top + 6.0f); y < pixel(bounds.bottom - 6.0f); ++y)
+            for (size_t x = pixel(bounds.left + 6.0f); x < pixel(bounds.right - 6.0f); ++x)
+            {
+                const float weight = std::fabs(PixelLevel(capture, x, y) - ground);
+                ink += weight;
+                moment += weight * static_cast<float>(x);
+            }
+        Require(ink > 0.0f, "the button paints its text");
+        return moment / ink / window.Host().DipsToPixels(1.0f);
+    }
+    [[nodiscard]] Frame Capture()
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture), "the frame is painted");
+        const D2D1_RECT_F knob       = toggle->GetLayoutMetrics().knobRect;
+        const D2D1_RECT_F thumb      = slider->DebugGetThumbRect();
+        const D2D1_RECT_F press      = button->GetBounds();
+        const D2D1_POINT_2F knobAt   = D2D1::Point2F((knob.left + knob.right) * 0.5f, (knob.top + knob.bottom) * 0.5f);
+        const D2D1_POINT_2F thumbAt  = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
+        const D2D1_POINT_2F circleAt = D2D1::Point2F(27.0f, 80.0f); // 10 + 1 + 6 + half the 20 DIP circle
+        Frame frame;
+        frame.carried = {
+            Diameter(capture, knobAt, 8.5f, 12.0f), Diameter(capture, circleAt, 7.0f, 8.0f), TextMiddle(capture), Diameter(capture, thumbAt, 11.0f, 11.0f)};
+        frame.color  = {Level(capture, 130.0f, 30.0f),
+                        Level(capture, 200.0f, 80.0f),
+                        Level(capture, press.left + 6.0f, (press.top + press.bottom) * 0.5f),
+                        Level(capture, thumbAt.x + 11.0f, thumbAt.y)};
+        frame.pixels = std::move(capture.bgraPixels);
+        return frame;
+    }
+};
+
+// Under Reduce a frame in the middle of a wash paints its colors between their ends and the size or the place the same wash
+// carries at its end.
+void TestWashSizesLandWhileColorsFadeUnderReduce()
+{
+    size_t failed = 0u;
+    for (const bool press : {false, true})
+    {
+        PaintedWashScene scene(MakeReducedThemeForTest(DxUi::MotionMode::Reduce));
+        const PaintedWashScene::Frame start = scene.Capture();
+        scene.Wash(press);
+        scene.Tick(16u);
+        const PaintedWashScene::Frame middle = scene.Capture();
+        scene.Tick(2'000u);
+        const PaintedWashScene::Frame end = scene.Capture();
+        for (size_t index = 0u; index < PaintedWashScene::kNames.size(); ++index)
+        {
+            if (press && index == 3u)
+                continue; // the Slider's press is a drag: the control motion catalog runs it
+            const bool carries = std::fabs(end.carried[index] - start.carried[index]) > 0.5f; // the hover moves no Button text
+            const bool fades   = middle.color[index] != start.color[index] && middle.color[index] != end.color[index] &&
+                                 (middle.color[index] > start.color[index]) == (end.color[index] > middle.color[index]);
+            const bool lands   = std::fabs(middle.carried[index] - end.carried[index]) < 0.1f;
+            const bool held    = fades && lands && carries == (press || index != 2u);
+            failed += held ? 0u : 1u;
+            std::cout << "  " << (press ? "press" : "hover") << ", " << PaintedWashScene::kNames[index] << ": " << start.carried[index] << ", "
+                      << middle.carried[index] << ", " << end.carried[index] << " DIP; its wash " << start.color[index] << ", " << middle.color[index] << ", "
+                      << end.color[index] << (held ? "\n" : " FAILED\n");
+        }
+    }
+    Require(failed == 0u, "under reduce a frame in the middle of a wash paints its size at its end and its color in between");
+}
+
+// The theme turns from full motion with a wash in flight and a frame is painted before the next tick lands it: under Remove
+// that frame is the one full motion paints there, its sizes and its colors part way together.
+void TestThemeTurnToRemovePaintsAWashInFlightAsItWas()
+{
+    size_t failed = 0u;
+    for (const bool press : {false, true})
+    {
+        PaintedWashScene scene(MakeAnimatedTestThemePalette(true));
+        scene.Wash(press);
+        scene.Tick(16u);
+        const PaintedWashScene::Frame moving = scene.Capture();
+        scene.window.Host().SetTheme(PaintedWashScene::Plain(MakeReducedThemeForTest(DxUi::MotionMode::Remove)));
+        const PaintedWashScene::Frame turned = scene.Capture();
+        for (size_t index = 0u; index < PaintedWashScene::kNames.size(); ++index)
+            if (turned.carried[index] != moving.carried[index] || turned.color[index] != moving.color[index])
+            {
+                ++failed;
+                std::cout << "  " << (press ? "press" : "hover") << ", " << PaintedWashScene::kNames[index] << ": " << moving.carried[index] << " DIP, "
+                          << turned.carried[index] << " after the turn FAILED\n";
+            }
+        failed += turned.pixels == moving.pixels ? 0u : 1u;
+    }
+    Require(failed == 0u, "the frame between a turn to remove and its tick paints a wash in flight as full motion painted it");
+}
+
+// A Button hover in flight when the theme turns to Remove: it shows what it showed until the next tick, which lands it and asks
+// for nothing more.
+void TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove()
+{
+    using namespace DxUi;
+    ReduceFormScene scene(MakeAnimatedTestThemePalette(true));
+    uint64_t invalidations = 0u;
+    const auto tick        = [&](uint64_t offsetMs)
+    {
+        const Detail::WorkCounterScope work;
+        scene.host.DebugSetAnimationClockForTest(ReduceFormScene::kStartMs + offsetMs);
+        const bool more = scene.host.DebugAnimationTickForTest(ReduceFormScene::kStartMs + offsetMs);
+        invalidations   = work.Delta().frame.invalidations;
+        return more;
+    };
+    const auto shown    = [&] { return scene.button->DebugGetHoverAnimationProgress(); };
+    const auto wakeKind = [&] { return static_cast<unsigned>(scene.host.DebugGetFrameScheduleWakeForTest().kind); };
+    scene.button->OnHoverChanged(scene.host, true);
+    Require(tick(40u), "with full motion the hover asks for its next frame");
+    const float inFlight = shown();
+    Require(inFlight > 0.0f && inFlight < 1.0f, "the hover is in flight when the theme changes");
+    scene.host.SetTheme(MakeReducedThemeForTest(MotionMode::Remove));
+    Require(shown() == inFlight, "under remove the hover shows what it showed until the next tick");
+    Require(wakeKind() == 1u, "and that tick is the next frame's");
+    const bool more = tick(48u);
+    Require(shown() == 1.0f, "the next tick lands the hover");
+    Require(! more && wakeKind() == 0u, "and asks for nothing more");
+    Require(invalidations != 0u, "the landing repaints the button");
+    static_cast<void>(tick(56u));
+    Require(shown() == 1.0f && invalidations == 0u, "one more tick changes nothing");
+}
+
 // The theme turns from one mode to another with a fade and a movement in flight (the hover wash and the knob of a Toggle).
 void TestThemeTurnsBetweenTheMotionForms()
 {
@@ -1011,7 +1255,7 @@ void TestThemeTurnsBetweenTheMotionForms()
         static_cast<void>(scene.Tick(48u));
         Require(scene.probe.count == 0u && ! scene.Tick(56u), "Remove to Reduce: nothing starts");
     }
-    // A Slider's thumb size is a movement on a fade's token: a turn to Reduce lands it too.
+    // A Slider's thumb size and chrome color share one field: a turn to Reduce puts the size at its end and the color fades on.
     {
         WindowHost host;
         host.SetTheme(full);
@@ -1030,10 +1274,23 @@ void TestThemeTurnsBetweenTheMotionForms()
         slider->OnHoverChanged(host, true);
         tick(1'000'016u);
         const float growing = slider->DebugGetHoverAnimationProgress();
-        Require(growing > 0.0f && growing < 1.0f, "with full motion the thumb is growing");
+        const auto diameter = [&] { return slider->DebugGetThumbRect().right - slider->DebugGetThumbRect().left; };
+        const auto asks     = [&] { return host.DebugGetFrameScheduleWakeForTest().kind != 0u; };
+        Require(growing > 0.0f && growing < 1.0f && diameter() > 14.1f && diameter() < 19.9f, "with full motion the thumb is growing");
         host.SetTheme(reduce);
+        RequireFloatNear(diameter(), 20.0f, 0.01f, "Full to Reduce: the thumb has its size");
         tick(1'000'024u);
-        Require(slider->DebugGetHoverAnimationProgress() == 1.0f, "Full to Reduce: the next tick lands the thumb's size");
+        const float fading = slider->DebugGetHoverAnimationProgress();
+        Require(fading > growing && fading < 1.0f && asks(), "Full to Reduce: its color fades on");
+        // High Contrast shows no color of that field: nothing fades and nothing is asked.
+        ThemePalette highContrast = reduce;
+        highContrast.highContrast = true;
+        host.SetTheme(highContrast);
+        tick(1'000'032u);
+        Require(slider->DebugGetHoverAnimationProgress() == 1.0f && ! asks(), "High Contrast under reduce: the next tick lands the thumb");
+        slider->OnHoverChanged(host, false);
+        Require(slider->DebugGetHoverAnimationProgress() == 0.0f && ! asks(), "High Contrast under reduce: a thumb change lands at once and asks for no tick");
+        RequireFloatNear(diameter(), 14.0f, 0.01f, "with its size");
     }
 }
 
@@ -2821,6 +3078,9 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestOpacityFadesUnderReduce);
     DXUI_RUN_TEST(TestRenderTransformAndClipLandAtOnceUnderReduce);
     DXUI_RUN_TEST(TestToggleKnobLandsAndWashFadesUnderReduce);
+    DXUI_RUN_TEST(TestWashSizesLandWhileColorsFadeUnderReduce);
+    DXUI_RUN_TEST(TestThemeTurnToRemovePaintsAWashInFlightAsItWas);
+    DXUI_RUN_TEST(TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove);
     DXUI_RUN_TEST(TestThemeTurnsBetweenTheMotionForms);
     DXUI_RUN_TEST(TestWheelScrollLandsAtOnceUnderReduce);
     DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);

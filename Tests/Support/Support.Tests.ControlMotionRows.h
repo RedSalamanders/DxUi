@@ -10,7 +10,7 @@
 // - once it lands, the control is ticked no more and releases its motion block;
 // - under reduced motion the change makes no start and one landing per field, and asks for no tick;
 // - under the Reduce form (RunRowUnderReduce) a fade starts on its token and lands at its settle time, a movement lands at once
-//   and a loop rests, by the class of what the row moves (Row::moves).
+//   and a loop rests, by the class of the row's token.
 #include "Controls/DxUi.ControlMotion.h"
 #include "Embedded.Tests.PerformanceFixtureCatalog.h" // FX11's rates and step clock (the fixtures as the catalog includes them)
 #include "Support/Motion.h"
@@ -130,15 +130,15 @@ struct Row final
     // G14, the landing and the release follow: 0 for every row whose field starts first. A change that moves two fields of
     // which the row's starts second (the TabControl's page area, after its chrome) says so.
     size_t followedStart = 0u;
-    // What the change moves, where it is not the class of the row's token (the Slider's thumb size, a movement on spring.micro).
-    std::optional<DxUi::MotionClass> moves{};
+    // The change fades colors that High Contrast does not have (the Slider's thumb): under the Reduce form it lands there.
+    bool landsInHighContrast = false;
     // One of the change's starts is a TabControl page's, which under the Reduce form is a cross-fade on curve.fade.
     bool pageCrossFades = false;
 };
-// A row whose change moves `moves`, whatever its token.
-[[nodiscard]] constexpr Row Moving(DxUi::MotionClass moves, Row row) noexcept
+// A row whose change fades no color in High Contrast.
+[[nodiscard]] constexpr Row LandsInHighContrast(Row row) noexcept
 {
-    row.moves = moves;
+    row.landsInHighContrast = true;
     return row;
 }
 // A row whose change also changes a TabControl's page.
@@ -811,32 +811,29 @@ constexpr std::array kRows{
     // W5.4 rows of Slider, ProgressBar and ThroughputGraph (the indeterminate sweep never lands: TestProgressBarSweepLoop in
     // Embedded.Tests.ControlMotionCatalog.h checks it). The slider's thumb is put under the pointer (at 50), so a press grabs it and changes
     // no value; the keyboard row moves the value alone.
-    Moving(DxUi::MotionClass::Spatial,
-           Row{"Slider thumb hover",
-               MotionToken::SpringMicro,
-               [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
-               [](Scene& scene) { As<DxUi::Slider>(scene).SetValue(50.0); },
-               Hover}),
-    Moving(DxUi::MotionClass::Spatial,
-           Row{"Slider thumb press",
-               MotionToken::SpringMicro,
-               [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
-               [](Scene& scene)
+    LandsInHighContrast(Row{"Slider thumb hover",
+                            MotionToken::SpringMicro,
+                            [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+                            [](Scene& scene) { As<DxUi::Slider>(scene).SetValue(50.0); },
+                            Hover}),
+    LandsInHighContrast(Row{"Slider thumb press",
+                            MotionToken::SpringMicro,
+                            [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+                            [](Scene& scene)
 {
     As<DxUi::Slider>(scene).SetValue(50.0);
     FocusAndHover(scene);
 },
-               Press}),
-    Moving(DxUi::MotionClass::Spatial,
-           Row{"Slider touch halo",
-               MotionToken::SpringMicro,
-               [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
-               [](Scene& scene)
+                            Press}),
+    LandsInHighContrast(Row{"Slider touch halo",
+                            MotionToken::SpringMicro,
+                            [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Slider>(); },
+                            [](Scene& scene)
 {
     As<DxUi::Slider>(scene).SetValue(50.0);
     FocusAndHover(scene);
 },
-               [](Scene& scene, bool on)
+                            [](Scene& scene, bool on)
 {
     DxUi::PointerEvent event{on ? DxUi::PointerAction::Down : DxUi::PointerAction::Up, scene.centre.x, scene.centre.y};
     event.pointer.device = DxUi::PointerDevice::Touch;
@@ -1265,7 +1262,8 @@ inline bool RunRowUnderReduce(const Row& row, Scene& scene)
             held = false;
         }
     };
-    const DxUi::MotionClass moved = row.moves.value_or(DxUi::Detail::ClassOf(row.token));
+    const bool landsHere          = row.landsInHighContrast && scene.theme == CatalogTheme::HighContrast;
+    const DxUi::MotionClass moved = landsHere ? DxUi::MotionClass::Spatial : DxUi::Detail::ClassOf(row.token);
     const size_t fades            = row.pageCrossFades ? 1u : moved == DxUi::MotionClass::Fade ? row.starts : 0u;
     const MotionToken token       = row.pageCrossFades ? MotionToken::CurveFade : row.token;
     const size_t landings         = row.starts == 0u ? 1u : row.starts - fades;

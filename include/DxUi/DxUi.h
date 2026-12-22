@@ -1067,8 +1067,10 @@ struct ThemePalette
     // ── Reduced motion (last: a field added in the middle breaks positional initialisation) ─
     // What reducedMotion (above) selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
     // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
-    // fades, turns a page change into a cross-fade, lands every other movement and rests every loop. Full is read as Remove. Set it each time the palette is
-    // rebuilt, before ControlHost::SetTheme.
+    // fades, turns a page change into a cross-fade, lands every movement and rests every loop. Two fades land today under
+    // Reduce too: the checked colors of Toggle, Checkbox and RadioButton, with the knob, the dot and the marks; and the fades
+    // of a panel's inserted and removed children. Full is read as Remove. Set it each time the palette is rebuilt, before
+    // ControlHost::SetTheme.
     MotionMode reducedMotionForm = MotionMode::Remove;
 };
 
@@ -3616,9 +3618,12 @@ private:
     [[nodiscard]] float MotionValueOf(MotionField field) const noexcept;
     // A field's value at its last Tick, as the Debug… readers report it (the start before any Tick), as Button's do.
     [[nodiscard]] float DebugMotionValueOf(MotionField field) const noexcept;
+    // The Thumb level the thumb's diameter and the touch halo's size are drawn at: its target under MotionMode::Reduce, where
+    // only the colors of the level fade (W5.14), else its value.
+    [[nodiscard]] float ThumbSizeLevel() const noexcept;
     // Moves the Thumb field to the level `target`, or the Focus field to 1 or 0, under spring.micro: at once with no motion
-    // without a host, before the first paint on it, on a hidden or disabled slider, under reduced motion, and for focus in High
-    // Contrast.
+    // without a host, before the first paint on it, on a hidden or disabled slider, under MotionMode::Remove, and in High
+    // Contrast for focus and, under MotionMode::Reduce, for the thumb.
     void MoveMotion(MotionField field, float target) noexcept;
     // Every field on the slider's state at once (a cancelled or disabled slider); its next tick releases the block.
     void SnapMotion() noexcept;

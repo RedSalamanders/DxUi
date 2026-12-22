@@ -4729,8 +4729,9 @@ void Button::Paint(ControlHost& host) const
                                     0.0f);
     };
     ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
-    // The text's offset is a movement: where those land and the wash still fades (MotionMode::Reduce), it is at its end.
-    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
+    // The text's offset is a movement: under MotionMode::Reduce, where the wash fades, it is at its end. (Under Remove the next
+    // tick lands both; a frame painted before it shows both part way.)
+    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && Detail::HostMotionPolicy(host).Mode() == MotionMode::Reduce)
     {
         const ButtonVisualStyle ended = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, false);
         style.textOffsetXDip          = ended.textOffsetXDip;
@@ -5552,10 +5553,10 @@ void Toggle::Paint(ControlHost& host) const
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     // Knob diameter by state, 12 rest, 14 hover, 10 pressed (spec §3.5), continuous with the hover and press progress (W5.4).
-    // A size is a movement: where those land and the wash still fades (MotionMode::Reduce), it is at its end.
+    // A size is a movement: under MotionMode::Reduce, where the wash fades, it is at its end (as Button::Paint's text offset).
     if (IsEnabled())
     {
-        const bool sizeMoves  = Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
+        const bool sizeMoves  = Detail::HostMotionPolicy(host).Mode() != MotionMode::Reduce;
         const float hoverSize = sizeMoves ? hoverProgress : MotionRestProgress(MotionField::Hover);
         const float pressSize = sizeMoves ? pressProgress : MotionRestProgress(MotionField::Press);
         style.knobDiameter    = std::lerp(12.0f + 2.0f * hoverSize, 10.0f, Detail::ClampProgress(pressSize));
@@ -5958,8 +5959,9 @@ void RadioButton::Paint(ControlHost& host) const
                                     checkedProgress);
     };
     RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
-    // The dot's size is a movement: where those land and the wash still fades (MotionMode::Reduce), it is at its end.
-    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
+    // The dot's size is a movement: under MotionMode::Reduce, where the wash fades, it is at its end (as Button::Paint's text
+    // offset).
+    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && Detail::HostMotionPolicy(host).Mode() == MotionMode::Reduce)
         style.dotDiameterDip = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, checkedProgress >= 0.5f).dotDiameterDip;
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
@@ -7947,6 +7949,13 @@ struct SliderThumbLook final
         return shown <= kSliderThumbRest || current;
     return target == kSliderThumbRest && was == kSliderThumbTouched;
 }
+// The class the Thumb level lands and advances as (W5.14): the fade of the thumb's and the chrome's color, whose size
+// Slider::ThumbSizeLevel puts at its end under MotionMode::Reduce. High Contrast draws one color at every level, so there the
+// level moves a size alone.
+[[nodiscard]] constexpr MotionClass SliderThumbMotionClass(const ThemePalette& theme) noexcept
+{
+    return theme.highContrast ? MotionClass::Spatial : MotionClass::Fade;
+}
 // The plain Thumb level that shows the inner thumb at the size a direct `level` shows (W5.4 fixes 2, L1): a direct level
 // between rest and pressed shows a size between the rest and pressed sizes, which the plain form shows between rest and
 // hovered. Other levels look the same in both forms.
@@ -8188,13 +8197,18 @@ float Slider::DebugMotionValueOf(MotionField field) const noexcept
     return value.Sample((std::max)(_motion->tickedUs, value.Motion().StartUs())).value;
 }
 
+float Slider::ThumbSizeLevel() const noexcept
+{
+    const ControlHost* const host = GetHost();
+    return host && Detail::HostMotionPolicy(*host).Mode() == MotionMode::Reduce ? MotionRest(MotionField::Thumb) : MotionValueOf(MotionField::Thumb);
+}
+
 void Slider::MoveMotion(MotionField field, float target) noexcept
 {
     // The Thumb level and the Focus ring move here; Position moves in SetValueInternal. Focus is moved before the control's focus
     // changes (OnFocusChanged), so its rest is still the focus before the change. In High Contrast the ring does not fade.
-    // The Thumb level is the thumb's size: a movement, though on spring.micro. The ring fades.
-    const MotionClass moved = field == MotionField::Focus ? MotionClass::Fade : MotionClass::Spatial;
     ControlHost* const host = GetHost();
+    const MotionClass moved = field == MotionField::Thumb && host ? SliderThumbMotionClass(host->GetTheme()) : MotionClass::Fade;
     const bool land         = Detail::StateChangeLandsAtOnce(host, *this, moved) || (field == MotionField::Focus && host->GetTheme().highContrast);
     const float rest        = MotionRest(field);
     const float shown       = MotionValueOf(field);
@@ -8378,7 +8392,7 @@ D2D1_POINT_2F Slider::GetThumbCenter() const noexcept
 float Slider::ResolveInnerThumbDiameter() const noexcept
 {
     // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
-    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
+    const SliderThumbLook look = ResolveSliderThumbLook(ThumbSizeLevel(), _motion && _motion->direct);
     if (look.direct)
         return std::lerp(kSliderThumbDiameterDip, kSliderThumbPressedDiameterDip, look.press);
     if (look.press > 0.0f)
@@ -8460,7 +8474,7 @@ D2D1_RECT_F Slider::GetTouchHaloRect() const noexcept
     // Grows from the chrome disc to the grab area with a touch press, and shrinks back after the drag (W5.4: the Thumb level's
     // last stretch, from pressed to touch-pressed).
     const D2D1_POINT_2F center = GetThumbCenter();
-    const float touch          = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb)).halo;
+    const float touch          = ResolveSliderThumbLook(ThumbSizeLevel()).halo;
     const float diameter       = std::lerp(ResolveHaloDiameter(GetBounds()), kSliderTouchHaloDiameterDip, touch);
     const float radius         = diameter * 0.5f;
     return D2D1::RectF(center.x - radius, center.y - radius, center.x + radius, center.y + radius);
@@ -8584,7 +8598,8 @@ void Slider::Paint(ControlHost& host) const
             thumbFill = look.press > 0.0f ? Detail::MixMotionColor(theme.accentHover, theme.accentPressed, look.press)
                                           : Detail::MixMotionColor(theme.accent, theme.accentHover, look.hover);
     }
-    const float touch           = look.halo;
+    // The halo's opacity fades with the level; the High Contrast ring has none, only its size.
+    const float touch           = theme.highContrast ? ResolveSliderThumbLook(ThumbSizeLevel()).halo : look.halo;
     const float trackRadius     = kSliderTrackThicknessDip * 0.5f;
     const D2D1_COLOR_F noStroke = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     DrawRoundedRect(host, track, trackColor, noStroke, trackRadius);
@@ -8680,11 +8695,10 @@ bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
     // Every animated field (W5.4) advances in one call, which repaints while any moved and asks for its next wake.
     if (! _motion)
         return false;
-    // The Thumb level is the thumb's size: a movement on a fade token.
     _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     auto& fields                      = _motion->fields;
-    Detail::MovedAs thumb(fields[static_cast<size_t>(MotionField::Thumb)], MotionClass::Spatial);
+    Detail::MovedAs thumb(fields[static_cast<size_t>(MotionField::Thumb)], SliderThumbMotionClass(host.GetTheme()));
     const bool more = Detail::AdvanceAnimated(
         *this, host, nowTickMs, thumb, fields[static_cast<size_t>(MotionField::Position)], fields[static_cast<size_t>(MotionField::Focus)]);
     // Once every field has landed the block is released: _motionRest and the value hold each field's target.
