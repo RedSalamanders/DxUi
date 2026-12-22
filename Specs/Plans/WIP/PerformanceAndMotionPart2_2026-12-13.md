@@ -2738,20 +2738,32 @@ and the tab drag picture. Two items that edit the same source file do not run at
   - [ ] Not done: the conductor's own run of `Rendering` whole under the sanitizer on the merged tip (its checkout is
     taken by the round in progress). Until then the tests after this one in `Rendering` are proven under the sanitizer
     by the worker's run only.
-- [ ] The same gallery test compares two captures of the sheet at 100% pixel for pixel, and failed once in Release on
+- [x] The same gallery test compares two captures of the sheet at 100% pixel for pixel, and failed once in Release on
   22 December 2026 (a worker's run, on the correction above; the suite passed whole at the next run): 37,544 pixels
   differ in the tile "Menu / Wrapped French names and distinct parent locations", where one menu row is drawn
   highlighted in the first capture and plain in the second (both crops are kept in the worker's evidence, seen by the
   conductor). The correction above cannot be the cause: in Release the first frame is rendered within the first pump,
-  so its loop does not run. The cause, read the same day in the failed run's own log: the test's diagnostic line says
-  that the captured popup had row 0 hovered, with the pointer at 633,198 and the popup at 180,180 to 636,356. The
-  gallery shows each menu as a real popup window at that place of the screen, and a popup shown under a resting pointer
-  takes its first hover from the pointer's position (`CreatePopup` in `src/Controls/DxUi.Menu.cpp`): the developer's
-  pointer was inside it during the first capture only. The library does what it must; the test depends on something it
-  does not own. Being corrected by a worker: an internal test seam, compiled only with the diagnostics, under which a
-  menu popup takes nothing from the pointer, turned on by the gallery's menu capture; with a probe that shows the
-  difference before and none after. The other gallery menus go through the same helper; the combo lists and the
-  tooltips of the gallery are not surveyed yet.
+  so its loop does not run. Corrected on 22 December 2026 (`82ccebebc`).
+  - The cause, read in the failed run's own log: the test's diagnostic line says that the captured popup had row 0
+    hovered, with the pointer at 633,198 and the popup at 180,180 to 636,356. The gallery shows each menu as a real
+    popup window at that place of the screen, and a popup shown under a resting pointer takes its first hover from the
+    pointer's position (`CreateMenuPopupWindow` in `src/Controls/DxUi.Menu.cpp`): the developer's pointer was inside it
+    during the first capture only. The library does what it must; the test depended on something it does not own.
+  - The correction: an internal test seam (`Detail::SetMenuPopupsIgnorePointerForTest`, declared in
+    `src/Controls/DxUi.Internal.h` under the diagnostics switch; nothing public) under which a menu popup does not read
+    the pointer for its first hover and the menu's one pointer route consumes pointer messages. Keys are untouched, and
+    with the seam off the path is the one it was. The gallery's menu capture turns it on for its own scope and now
+    fails by name when a captured popup has a hovered row.
+  - [x] Seen failing first, by a probe kept out of the commit: with the seam off, a pointer move posted to the first
+    sheet's popup gives the same 37,544 pixels in the same tile (the real pointer was elsewhere); with the seam on and
+    the same message still posted, no row is hovered and the two sheets are equal.
+  - [x] The worker's runs with the change: the test alone in Release and in Debug, `Rendering` whole in Release and in
+    Debug, `MenuExitLifetime` in Debug. The conductor's quick checks pass on the tip that holds it (`9b262720d`).
+  - [ ] Not done: the sanitizer, and the conductor's own runs (the next round). The focus-taking menu suites were not
+    run with it: the seam is off there.
+  - [ ] Suspected, not proven: the gallery's combo list and focused text field captures also show real windows and pump
+    messages, so the pointer may reach them the same way; the seam covers menu popups only. Tooltips and the other
+    suites are not surveyed.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
@@ -3070,10 +3082,63 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`
           (Release first, for the compiler's internal error with these further callers, then Debug, then the sanitizer)
           was running when this was written.
-      - [ ] Slice 4 (page changes cross-fade under `Reduce`): a worker is on it since slice 3 is in (the same sources).
-        The pages need the theme's real form, which `Detail::ThemeMotionPolicy` no longer gives: one function beside it
-        gives it, for the code that already follows `Reduce`. The gallery tile is taken out of this slice (its test
-        file is being corrected) and comes after.
+      - [x] Slice 4, page changes cross-fade under `Reduce` (`683808742`, 22 December 2026; the review's corrections in
+        `9b262720d`). Under `Reduce` a `PageHost` page change cross-fades the two pages in place on `curve.fade` (140
+        ms, no offset, no transform, no connected flight), and a `TabControl` page change keeps its cross-fade, on
+        `curve.fade`, with the arriving page painted live; under `Remove` both land at once with no picture and no
+        tick. The theme's real form reaches the pages through `Detail::ThemeMotionMode`
+        (`src/Controls/DxUi.MotionPolicy.h`), whose one caller is `Detail::ResolvePageTransitionMode`;
+        `Detail::ThemeMotionPolicy` and the two landing rules are unchanged, so every other motion still shows under
+        `Reduce` as under `Remove`. The allow list of direct reads has 3 entries left, all writes.
+        - Measured by the worker's tests on the embedded host (WARP), a page of 300 by 180 DIP: at 30, 60, 144 and 240
+          Hz the cross-fade asks 6, 10, 22 and 35 ticks counted from its baseline (the bound, `ceil(0.14 * rate) + 1`;
+          a view that was idle takes one more first, the tick that sets its timeline's baseline), lands at 167, 150,
+          146 and 142 ms, shows 0 frames with an offset or a flight, differs from `curve.fade` by 0, and holds one
+          picture of 216,000 bytes, released at the landing. A `TabControl` of 400 by 120: landed at 144 ms with 16 ms
+          steps, 10 frames of 35,200 pixels each (the content rectangle), one picture of 140,800 bytes, the leaving
+          page painted 0 times.
+        - Rules the worker chose, read by the conductor in the code: a theme that turns in mid-change lands a slide
+          under `Reduce` and any change under `Remove` at the next tick, before the compositor layer hold and the
+          frozen seam; a `SetPage` between a turn to `Reduce` and that tick lands a painted slide first; a cross-fade
+          in flight goes on in place when reduced motion is turned off; a `TabControl` selection change in that
+          interval pictures what the `curve.page` fade shows. The shared helpers gained a policy that a caller may give
+          (the last parameter of `AssignAnimated`, and `AdvanceAnimatedInkUnder`), because they judge by the host's
+          policy, which would land the tab's fade; the change that makes the controls follow `Reduce` may remove both.
+        - [x] Seen failing first: the seven new or rewritten tests fail on the base, each at its first `Reduce` check
+          (the worker's `before-*` logs, read by the conductor). On the commit they pass in Debug; the six run by name
+          also pass under the sanitizer, and the three embedded ones in Release.
+        - [x] The worker's runs on the commit: `Animation`, `Control`, `NewControls`, `Accessibility` and `WindowHost`
+          whole in Debug, `Animation` and `Control` in Release, the Release build with 0 warnings and no compiler stop,
+          the motion scan 26 of 26. The conductor's quick checks pass on `683808742` and on `9b262720d`.
+        - [x] An independent review by reading (22 December 2026): no blocker. Corrected by the conductor
+          (`9b262720d`): four sentences that still said every page change lands under reduced motion (the guide's
+          `PageHost` and `TabControl` rows, two in the design system's overview); the specification's two paragraphs,
+          which did not say that a slide that painted nothing is not landed, nor what a `TabControl` selection change
+          does between the turn and the tick; the ink form of the advance, which read the host's policy at every tick
+          of a control that holds a motion block (now only when a field moves); the changelog fragment, which claimed
+          more than the window host tests check.
+        - [ ] Found by the review, not corrected: with full motion, a slide from A to B is painted, then `SetPage(C)`
+          (C not painted yet), then the theme turns to `Reduce`, then `SetPage(D)` before any paint or tick. The
+          landing makes C the page at rest and the cross-fade goes from C, never shown, to D: the user sees the frame
+          of A and B jump to C. No choice avoids every jump there (the frame is at an offset); the specification now
+          says it. Not tested.
+        - [ ] Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides
+          once whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the
+          early landing) can turn the theme to `Remove`; a transition then starts, asks one tick and is landed by it.
+        - [ ] Tests the review asks for (a worker is on them): the two branches of the early landing (a slide that
+          painted nothing; the retarget of a painted one); application code inside it that destroys the `PageHost`,
+          moves it to another host or calls `SetPage` again; a turn to `Reduce` under a compositor layer hold and under
+          the frozen seam; `PageHost` under `Reduce` in High Contrast, and the `TabControl`'s picture after one frame
+          there; under `Reduce` a hidden control, a hidden ancestor, an unseen window and the first change before any
+          paint; a page over the snapshot budget; a `TabControl` selection change between the turn and the tick; the
+          focus ring and the reorder glide landing while a page fade holds the motion block. Clauses that cannot fail
+          today: the offset counts under `Reduce` (the sampler gives 0 for that mode), and "lands the slide", which
+          only the picture comparison proves.
+        - [ ] Not done: the conductor's own build and the suites in the three configurations on the tip (the next
+          round); the whole `Embedded` program; the gallery tile for `Reduce`.
+        - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
+          reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
+          forms, and the guide does not present `reducedMotionForm` yet.
       - [ ] Slices 5, 7 and 8, and the rest of slice 6 (what the `Grid` and the `Tree` show under `Reduce`): not
         started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
