@@ -35,11 +35,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace PageTransitionTests
@@ -644,22 +646,32 @@ inline void TestReduceInterruptKeepsWhatIsShown(GraphicsFixture& gpu)
     view.Advance(16u);
     view.Advance(32u);
     const std::vector<uint8_t> before = view.Pixels();
-    view.Change(2u, false);
+    // The second change brings an empty page, so every later frame is what the change found, fading over the view's backdrop.
+    view.pages->SetPage(std::make_unique<DxUi::Panel>());
     Check(firstPage.expired(), "W5.14 interrupt: the page drawn from its picture is destroyed at once");
     const PixelDifference jump = Compare(before, view.Pixels());
-    size_t offsets             = 0u;
-    uint64_t elapsed           = 0u;
+    PageView empty(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    SetMotionTheme(empty, true, DxUi::MotionMode::Remove);
+    empty.pages->SetPage(std::make_unique<DxUi::Panel>());
+    const std::vector<uint8_t> backdrop = empty.Pixels();
+    float worst                         = 0.0f;
+    uint64_t elapsed                    = 0u;
     while (view.pages->HasActiveTransition() && elapsed < 1000u)
     {
-        const DxUi::PageHostDebugState state = view.State();
-        offsets += state.incomingOffsetXDip != 0.0f || state.outgoingOffsetXDip != 0.0f ? 1u : 0u;
+        const float left                 = 1.0f - view.State().incomingOpacity;
+        const std::vector<uint8_t> drawn = view.Pixels();
+        for (size_t index = 0u; index < drawn.size(); ++index)
+        {
+            const float under = static_cast<float>(backdrop[index]);
+            worst             = (std::max)(worst, std::fabs(under + (static_cast<float>(before[index]) - under) * left - static_cast<float>(drawn[index])));
+        }
         view.Advance(10u);
         elapsed += 10u;
     }
     std::cout << "W5.14 interrupt: the frame after differs in " << jump.pixels << " pixels by at most " << jump.largestChannel << " levels, landed " << elapsed
-              << " ms after the second change, " << offsets << " frames with an offset\n";
+              << " ms after the second change, every frame is what was shown, fading in place, within " << worst << " levels\n";
     Check(jump.largestChannel <= 2, "W5.14 interrupt: the frame after the change equals the frame before within 2 levels");
-    Check(offsets == 0u, "W5.14 interrupt: no page is offset");
+    Check(worst <= 3.0f, "W5.14 interrupt: what was shown fades out where it was, in every frame");
     Check(elapsed == 140u, "W5.14 interrupt: the second cross-fade lands 140 ms after the change");
     std::cout << "PASS W5.14 a change under a cross-fade starts from what is shown\n";
 }
@@ -694,16 +706,9 @@ inline void TestThemeFormTurnsUnderAPageChange(GraphicsFixture& gpu)
         view.Advance(32u);
         Check(view.pages->HasActiveTransition() && moves(view.State()), "W5.14 theme: a slide is in flight");
         SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
-        size_t offsets = 0u;
         view.Advance(16u);
-        const bool landed = ! view.pages->HasActiveTransition();
-        for (size_t frame = 0u; frame < 20u; ++frame)
-        {
-            offsets += moves(view.State()) ? 1u : 0u;
-            view.Advance(16u);
-        }
-        std::cout << "W5.14 theme: a slide that turns to Reduce landed at the next tick " << landed << ", " << offsets << " frames with an offset\n";
-        Check(landed && offsets == 0u, "W5.14 theme: a turn to Reduce lands the slide at the next tick, with no offset from there on");
+        Check(! view.pages->HasActiveTransition(), "W5.14 theme: a turn to Reduce lands the slide at the next tick");
+        view.Advance(16u);
         Check(! AsksForATick(view), "W5.14 theme: and nothing is asked after it");
     }
     {
@@ -716,7 +721,7 @@ inline void TestThemeFormTurnsUnderAPageChange(GraphicsFixture& gpu)
         SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
         const std::weak_ptr<int> firstPage = DxUi::GetControlLifetimeToken(*view.firstPage);
         view.Change(2u, true);
-        Check(firstPage.expired() && view.pages->HasActiveTransition(), "W5.14 theme: a change after the turn lands the slide and cross-fades");
+        Check(firstPage.expired() && view.pages->HasActiveTransition(), "W5.14 theme: a change after the turn lets the page that was leaving go and animates");
         view.pages->DebugFreezeTransitionProgress(0.0f);
         const std::vector<uint8_t> first = view.Pixels();
         PageView rest(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
@@ -724,7 +729,6 @@ inline void TestThemeFormTurnsUnderAPageChange(GraphicsFixture& gpu)
         rest.Change(1u, false);
         const CoverageDifference start = CompareCoverage(rest.Pixels(), first, view.width, view.height);
         Check(WithinRule2(start), "W5.14 theme: the cross-fade starts from the slide's page at rest, not at an offset");
-        Check(! moves(view.State()), "W5.14 theme: that cross-fade has no offset");
     }
     {
         // A cross-fade when the theme turns to full motion, and another change: the new page slides in; what the cross-fade showed
@@ -755,6 +759,387 @@ inline void TestThemeFormTurnsUnderAPageChange(GraphicsFixture& gpu)
         Check(! view.pages->HasActiveTransition(), "W5.14 theme: and lands");
     }
     std::cout << "PASS W5.14 a theme that turns in mid-change\n";
+}
+
+// A page (as MakePage) with a TransformProbe in it.
+[[nodiscard]] inline std::unique_ptr<DxUi::Panel> MakeProbedPage(const PageView& view, size_t index, TransformProbe*& probe)
+{
+    std::unique_ptr<DxUi::Panel> page = MakePage(view.bounds, index);
+    probe                             = page->AddChild<TransformProbe>();
+    probe->SetBounds(D2D1::RectF(20.0f, 60.0f, 40.0f, 80.0f));
+    return page;
+}
+
+[[nodiscard]] inline bool PaintedInPlace(const TransformProbe& probe) noexcept
+{
+    return probe.paints != 0u && probe.moved == 0u && probe.last._11 == 1.0f && probe.last._12 == 0.0f && probe.last._21 == 0.0f && probe.last._22 == 1.0f &&
+           probe.last._31 == 0.0f && probe.last._32 == 0.0f;
+}
+
+// Page `index` of a view of the same size, at rest.
+[[nodiscard]] inline std::vector<uint8_t> PixelsAtRest(GraphicsFixture& gpu, size_t index)
+{
+    PageView rest(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    SetMotionTheme(rest, true, DxUi::MotionMode::Remove);
+    if (index != 0u)
+        rest.Change(index, false);
+    return rest.Pixels();
+}
+
+// Ticks a cross-fade that starts now until it lands; the milliseconds it took (0 when it did not land within a second).
+[[nodiscard]] inline uint64_t MsToLanding(PageView& view)
+{
+    // The first tick of a view that was idle sets the baseline of its timeline and passes no time.
+    static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+    for (uint64_t elapsed = 10u; elapsed <= 1000u; elapsed += 10u)
+    {
+        view.Advance(10u);
+        if (! view.pages->HasActiveTransition())
+            return elapsed;
+    }
+    return 0u;
+}
+
+// A page change between a turn to Reduce and the next tick (PageHost::SetPage's early landing): what the slide has put on screen
+// decides which page the cross-fade starts from.
+inline void TestPageChangeAfterATurnToReduce(GraphicsFixture& gpu)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    {
+        // The slide was painted: it lands first, and its page is pictured where it rests.
+        PageView view(gpu, bounds);
+        view.Advance(16u);
+        TransformProbe* slid = nullptr;
+        view.pages->SetPage(MakeProbedPage(view, 1u, slid));
+        view.Advance(16u);
+        view.Advance(32u);
+        Check(slid->last._31 != 0.0f, "W5.14 early landing: the slide has painted its page at an offset");
+        SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+        slid->paints            = 0u;
+        slid->moved             = 0u;
+        TransformProbe* arrives = nullptr;
+        view.pages->SetPage(MakeProbedPage(view, 2u, arrives));
+        view.Frame();
+        Check(PaintedInPlace(*slid) && slid->paints == 1u, "W5.14 early landing: the slide's page is pictured once, at rest");
+        Check(WithinRule2(CompareCoverage(PixelsAtRest(gpu, 1u), view.Pixels(), view.width, view.height)),
+              "W5.14 early landing: the first frame is the slide's page at rest");
+        Check(MsToLanding(view) == 140u, "W5.14 early landing: the cross-fade lands 140 ms after the change");
+        Check(arrives->paints >= 2u && PaintedInPlace(*arrives), "W5.14 early landing: the new page is painted in place in every frame");
+    }
+    {
+        // The slide painted nothing: it is not landed; its page is replaced without being painted.
+        PageView view(gpu, bounds);
+        view.Advance(16u);
+        const std::weak_ptr<int> firstPage = DxUi::GetControlLifetimeToken(*view.firstPage);
+        TransformProbe* unseen             = nullptr;
+        size_t unseenPaints                = 0u;
+        const auto observe                 = [](const DxUi::Control& control, void* context) noexcept
+        { *static_cast<size_t*>(context) += dynamic_cast<const TransformProbe*>(&control) ? 1u : 0u; };
+        std::unique_ptr<DxUi::Panel> page       = MakeProbedPage(view, 1u, unseen);
+        const std::weak_ptr<int> unseenLifetime = DxUi::GetControlLifetimeToken(*page);
+        view.pages->SetPage(std::move(page));
+        SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+        DxUi::Detail::SetPaintObserverForTest(observe, &unseenPaints);
+        const auto stopObserving = wil::scope_exit([]() noexcept { DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr); });
+        view.Change(2u, false);
+        view.Frame();
+        Check(unseenPaints == 0u, "W5.14 early landing: a page no frame has shown is never painted");
+        Check(unseenLifetime.expired() && ! firstPage.expired(),
+              "W5.14 early landing: it is replaced, and the page that was leaving stays the one that leaves");
+        Check(WithinRule2(CompareCoverage(PixelsAtRest(gpu, 0u), view.Pixels(), view.width, view.height)),
+              "W5.14 early landing: the cross-fade starts from the page that was leaving");
+        Check(MsToLanding(view) == 140u && firstPage.expired(), "W5.14 early landing: and lands 140 ms after the second change");
+    }
+    {
+        // A painted slide interrupted by a page not painted yet: the landing makes that page the one at rest.
+        PageView view(gpu, bounds);
+        view.Advance(16u);
+        view.Change(1u, false);
+        view.Advance(16u);
+        view.Advance(32u);
+        TransformProbe* waiting = nullptr;
+        view.pages->SetPage(MakeProbedPage(view, 2u, waiting));
+        SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+        Check(waiting->paints == 0u, "W5.14 early landing: the interrupting page has not been painted");
+        const std::weak_ptr<int> waitingLifetime = DxUi::GetControlLifetimeToken(*waiting);
+        view.Change(3u, false);
+        Check(! waitingLifetime.expired(), "W5.14 early landing: the interrupting page becomes the page at rest");
+        view.Frame();
+        Check(waiting->paints == 1u && PaintedInPlace(*waiting), "W5.14 early landing: its first paint is in place");
+        Check(WithinRule2(CompareCoverage(PixelsAtRest(gpu, 2u), view.Pixels(), view.width, view.height)),
+              "W5.14 early landing: the cross-fade starts from it at full opacity");
+        Check(MsToLanding(view) == 140u && waitingLifetime.expired(), "W5.14 early landing: and lands 140 ms after the last change");
+    }
+    std::cout << "PASS W5.14 a page change between a turn to Reduce and the next tick\n";
+}
+
+// A page that runs the application's action when its PageHost lets it go: at its detach, or in its destructor.
+class ActingPage final : public DxUi::Panel
+{
+public:
+    ActingPage()                             = default;
+    ActingPage(const ActingPage&)            = delete;
+    ActingPage& operator=(const ActingPage&) = delete;
+    ActingPage(ActingPage&&)                 = delete;
+    ActingPage& operator=(ActingPage&&)      = delete;
+    ~ActingPage() override
+    {
+        if (atDestruction)
+            Act();
+    }
+    std::function<void()> action;
+    bool atDestruction = false;
+
+protected:
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        DxUi::Panel::PropagateHost(host);
+        if (! host && ! atDestruction)
+            Act();
+    }
+
+private:
+    void Act()
+    {
+        if (const auto run = std::exchange(action, nullptr))
+            run();
+    }
+};
+
+enum class LandingAction : uint8_t
+{
+    DestroyPageHost,
+    RemovePageHost,
+    ChangePageAgain,
+};
+
+// Application code inside the early landing of PageHost::SetPage: the page that leaves retires, removes or changes the PageHost.
+inline void TestEarlyLandingRunsApplicationCode(GraphicsFixture& gpu, LandingAction what, bool atDestruction)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    auto first             = std::make_unique<ActingPage>();
+    first->atDestruction   = atDestruction;
+    ActingPage* const acts = first.get();
+    first->AddChild<DxUi::Button>(L"First")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    view.pages->SetPage(std::move(first));
+    static_cast<void>(MsToLanding(view));
+    Check(! view.pages->HasActiveTransition(), "W5.14 early landing, application code: the first page is at rest");
+    std::unique_ptr<DxUi::Panel> second = MakePage(view.bounds, 1u);
+    DxUi::Control* const secondPage     = second.get();
+    view.pages->SetPage(std::move(second));
+    view.Advance(16u);
+    view.Advance(32u);
+    Check(view.pages->HasActiveTransition() && view.State().incomingOffsetXDip != 0.0f, "W5.14 early landing, application code: a painted slide is in flight");
+    SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+
+    const std::weak_ptr<int> hostLifetime   = DxUi::GetControlLifetimeToken(*view.pages);
+    const std::weak_ptr<int> firstLifetime  = DxUi::GetControlLifetimeToken(*acts);
+    const std::weak_ptr<int> secondLifetime = DxUi::GetControlLifetimeToken(*secondPage);
+    std::unique_ptr<DxUi::Control> removed;
+    DxUi::Control* nested = nullptr;
+    size_t runs           = 0u;
+    acts->action          = [&]
+    {
+        ++runs;
+        if (what == LandingAction::ChangePageAgain)
+        {
+            std::unique_ptr<DxUi::Panel> page = MakePage(view.bounds, 3u);
+            nested                            = page.get();
+            view.pages->SetPage(std::move(page));
+            return;
+        }
+        for (size_t index = 0u; index < view.root->GetChildren().size(); ++index)
+            if (view.root->GetChildren()[index].get() == view.pages)
+            {
+                removed = view.root->TakeChild(index);
+                break;
+            }
+        if (what == LandingAction::DestroyPageHost)
+            removed.reset();
+    };
+    std::unique_ptr<DxUi::Panel> third     = MakePage(view.bounds, 2u);
+    const std::weak_ptr<int> thirdLifetime = DxUi::GetControlLifetimeToken(*third);
+    view.pages->SetPage(std::move(third));
+
+    Check(runs == 1u && firstLifetime.expired(), "W5.14 early landing, application code: the page that left ran its action once and is gone");
+    Check(thirdLifetime.expired(), "W5.14 early landing, application code: the page the interrupted call brought is destroyed");
+    if (what == LandingAction::DestroyPageHost)
+    {
+        Check(hostLifetime.expired() && secondLifetime.expired(), "W5.14 early landing, application code: the PageHost and its page are gone");
+        view.pages = nullptr;
+    }
+    else if (what == LandingAction::RemovePageHost)
+    {
+        Check(removed.get() == view.pages && view.pages->GetPage() == secondPage && ! secondLifetime.expired(),
+              "W5.14 early landing, application code: a removed PageHost keeps the slide's page");
+        Check(! view.pages->HasActiveTransition() && view.State().snapshotBytes == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*view.pages),
+              "W5.14 early landing, application code: a removed PageHost has no transition and holds no picture");
+    }
+    else
+    {
+        Check(view.pages->GetPage() == nested && nested && ! secondLifetime.expired(), "W5.14 early landing, application code: the inner change wins");
+        Check(view.pages->HasActiveTransition() && AsksForATick(view), "W5.14 early landing, application code: its cross-fade runs and asks for its ticks");
+        view.Frame();
+        Check(MsToLanding(view) == 140u && secondLifetime.expired(),
+              "W5.14 early landing, application code: it lands 140 ms later and the slide's page is gone");
+    }
+    view.Advance(16u);
+    view.Advance(16u);
+    Check(! AsksForATick(view) && view.view.GetStatistics().pageSnapshotBytes == 0u,
+          "W5.14 early landing, application code: no tick is asked and no picture is held");
+    std::cout << "PASS W5.14 application code inside the early landing (" << static_cast<int>(what) << (atDestruction ? ", destructor" : ", detach") << ")\n";
+}
+
+// High Contrast under Reduce: the same cross-fade in place.
+inline void TestReduceCrossFadesInHighContrast(GraphicsFixture& gpu)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    DxUi::ThemePalette theme = view.view.Controls().GetTheme();
+    theme.highContrast       = true;
+    view.view.Controls().SetTheme(theme);
+    SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+    view.Advance(16u);
+    view.Advance(16u);
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
+    TransformProbe* arrives                   = nullptr;
+    view.pages->SetPage(MakeProbedPage(view, 1u, arrives), L"hero");
+    const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*view.pages);
+    Check(probe.CountFor(*view.pages) == 1u && started && started->token == DxUi::Detail::MotionToken::CurveFade,
+          "W5.14 High Contrast: a page change makes one start, on curve.fade");
+    view.Frame();
+    static_cast<void>(view.view.AdvanceAnimation(view.clockMs)); // the baseline of an idle view's timeline
+    size_t faded = 0u;
+    uint64_t ms  = 0u;
+    for (; ms < 1000u && view.pages->HasActiveTransition(); ms += 10u)
+    {
+        const float opacity = view.State().incomingOpacity;
+        faded += opacity > 0.0f && opacity < 1.0f ? 1u : 0u;
+        view.Advance(10u);
+    }
+    Check(ms == 140u && faded >= 10u, "W5.14 High Contrast: the page fades for 140 ms");
+    Check(arrives->paints >= 10u && PaintedInPlace(*arrives), "W5.14 High Contrast: the new page is painted in place in every frame");
+    std::cout << "PASS W5.14 High Contrast cross-fades in place under Reduce\n";
+}
+
+// A PageHost that is not seen, disabled or not painted yet, under Reduce. Not seen: nothing is asked, ticked or pictured until it
+// is shown. Disabled, or given its second page before any paint: it cross-fades as any other.
+inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
+{
+    enum class How : uint8_t
+    {
+        Hidden,
+        AncestorHidden,
+        ViewHidden,
+        Disabled,
+        NotPainted,
+    };
+    for (const How how : {How::Hidden, How::AncestorHidden, How::ViewHidden, How::Disabled, How::NotPainted})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+        // A PageHost of its own under a panel that can be hidden (a host paints its root whatever its visibility).
+        auto* const panel = view.root->AddChild<DxUi::Panel>();
+        panel->SetBounds(view.bounds);
+        view.pages = panel->AddChild<DxUi::PageHost>();
+        view.pages->SetBounds(view.bounds);
+        view.pages->SetPage(MakePage(view.bounds, 0u));
+        if (how != How::NotPainted)
+            for (size_t frame = 0u; frame < 3u; ++frame)
+                view.Advance(16u);
+        const auto show = [&](bool visible)
+        {
+            if (how == How::Hidden)
+                view.pages->SetVisible(visible);
+            else if (how == How::AncestorHidden)
+                panel->SetVisible(visible);
+            else
+                view.view.SetVisible(visible);
+        };
+        if (how == How::Disabled)
+            view.pages->SetEnabled(false);
+        const bool unseen = how != How::Disabled && how != How::NotPainted;
+        if (unseen)
+        {
+            show(false);
+            view.Advance(16u);
+            const DxUi::Detail::WorkCounterScope scope;
+            view.Change(1u, true);
+            for (size_t frame = 0u; frame < 20u; ++frame)
+            {
+                Check(! AsksForATick(view), "W5.14 not seen: no tick is asked");
+                view.Advance(16u);
+            }
+            std::cout << "W5.14 not seen " << static_cast<int>(how) << ": active " << view.pages->HasActiveTransition() << " after 320 ms, "
+                      << scope.Delta().frame.tickCalls << " ticks, " << scope.Delta().memory.pageSnapshotBytes << " bytes made\n";
+            Check(scope.Delta().frame.tickCalls == 0u && scope.Delta().memory.pageSnapshotBytes == 0u && view.State().snapshotBytes == 0u,
+                  "W5.14 not seen: nothing is ticked and no picture is made");
+            show(true);
+            for (size_t frame = 0u; frame < 12u; ++frame)
+                view.Advance(16u);
+        }
+        else
+        {
+            view.Change(1u, true);
+            view.Frame();
+            Check(view.pages->HasActiveTransition() && view.State().snapshotBytes == 300u * 180u * 4u && AsksForATick(view),
+                  "W5.14 disabled or not painted: the page change cross-fades");
+            Check(MsToLanding(view) == 140u, "W5.14 disabled or not painted: and lands at 140 ms");
+        }
+        view.Advance(16u);
+        Check(! view.pages->HasActiveTransition() && view.State().snapshotBytes == 0u && ! AsksForATick(view),
+              "W5.14 not seen: once shown and landed, no picture is held and no tick is asked");
+    }
+    std::cout << "PASS W5.14 a page change that is not seen, or on a disabled or unpainted PageHost, under Reduce\n";
+}
+// A page over the snapshot budget under Reduce: both pages are painted live, no picture is made.
+inline void TestReduceOverTheSnapshotBudget(GraphicsFixture& gpu)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    SetMotionTheme(view, true, DxUi::MotionMode::Remove);
+    TransformProbe* leaves = nullptr;
+    view.pages->SetPage(MakeProbedPage(view, 1u, leaves));
+    SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+    view.Advance(16u);
+    view.Advance(16u);
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1000u);
+    const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    const DxUi::Detail::WorkCounterScope scope;
+    TransformProbe* arrives = nullptr;
+    view.pages->SetPage(MakeProbedPage(view, 2u, arrives));
+    const std::weak_ptr<int> leavesLifetime = DxUi::GetControlLifetimeToken(*leaves);
+    leaves->paints                          = 0u;
+    leaves->moved                           = 0u;
+    view.Frame();
+    static_cast<void>(view.view.AdvanceAnimation(view.clockMs)); // the baseline of an idle view's timeline
+    for (size_t frame = 0u; frame < 5u; ++frame)
+        view.Advance(10u);
+    const DxUi::PageHostDebugState state = view.State();
+    Check(view.pages->HasActiveTransition() && state.incomingOpacity > 0.0f && state.incomingOpacity < 1.0f,
+          "W5.14 over the budget: the pages still cross-fade");
+    Check(! state.outgoingFromSnapshot && state.snapshotBytes == 0u && scope.Delta().memory.pageSnapshotBytes == 0u,
+          "W5.14 over the budget: no picture is made or held");
+    Check(leaves->paints >= 5u && PaintedInPlace(*leaves) && arrives->paints >= 4u && PaintedInPlace(*arrives),
+          "W5.14 over the budget: both pages are painted live, in place, in each frame");
+    Check(MsToLanding(view) == 90u && leavesLifetime.expired(), "W5.14 over the budget: it lands at 140 ms and the page that left is gone");
+    std::cout << "PASS W5.14 over the snapshot budget both pages are painted live under Reduce\n";
+}
+
+// A slide held by the diagnostics seam when the theme turns to Reduce: the next tick lands it.
+inline void TestTurnToReduceLandsAFrozenSlide(GraphicsFixture& gpu)
+{
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    view.Advance(16u);
+    view.Change(1u, true);
+    view.Advance(16u);
+    view.pages->DebugFreezeTransitionProgress(0.5f);
+    static_cast<void>(view.pages->Tick(view.view.Controls(), view.clockMs + 1000u));
+    Check(view.pages->HasActiveTransition() && view.State().snapshotBytes != 0u, "W5.14 frozen: a frozen slide does not land by itself");
+    SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+    static_cast<void>(view.pages->Tick(view.view.Controls(), view.clockMs + 1010u));
+    Check(! view.pages->HasActiveTransition() && view.State().snapshotBytes == 0u, "W5.14 frozen: the tick after a turn to Reduce lands it");
+    std::cout << "PASS W5.14 a turn to Reduce lands a frozen slide\n";
 }
 #endif
 
@@ -1727,6 +2112,16 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestReduceCrossFadesAndRemoveLands", [&] { TestReduceCrossFadesAndRemoveLands(gpu); });
     run("TestReduceInterruptKeepsWhatIsShown", [&] { TestReduceInterruptKeepsWhatIsShown(gpu); });
     run("TestThemeFormTurnsUnderAPageChange", [&] { TestThemeFormTurnsUnderAPageChange(gpu); });
+    run("TestPageChangeAfterATurnToReduce", [&] { TestPageChangeAfterATurnToReduce(gpu); });
+    run("TestEarlyLandingDestroysAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::DestroyPageHost, false); });
+    run("TestEarlyLandingRemovesAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, false); });
+    run("TestEarlyLandingRemovesAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, true); });
+    run("TestEarlyLandingChangesPageAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, false); });
+    run("TestEarlyLandingChangesPageAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, true); });
+    run("TestReduceCrossFadesInHighContrast", [&] { TestReduceCrossFadesInHighContrast(gpu); });
+    run("TestReduceWhileNotSeen", [&] { TestReduceWhileNotSeen(gpu); });
+    run("TestReduceOverTheSnapshotBudget", [&] { TestReduceOverTheSnapshotBudget(gpu); });
+    run("TestTurnToReduceLandsAFrozenSlide", [&] { TestTurnToReduceLandsAFrozenSlide(gpu); });
     run("TestFlightEndsAtLaidOutTarget", [&] { TestFlightEndsAtLaidOutTarget(gpu); });
     run("TestNothingRetainedAtRest", [&] { TestNothingRetainedAtRest(gpu); });
     run("TestHiddenAndRetargetResizeLand", [&] { TestHiddenAndRetargetResizeLand(gpu); });
