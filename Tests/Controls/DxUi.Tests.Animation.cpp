@@ -1000,7 +1000,7 @@ struct PaintedWashScene final
     {
         std::array<float, 4u> carried{};
         std::array<float, 4u> color{};
-        std::vector<uint8_t> pixels;
+        float thumbColor = 0.0f; // the Slider's inner thumb, whose color is not the chrome disc's
     };
     static constexpr std::array<const char*, 4u> kNames{"the Toggle's knob", "the RadioButton's dot", "the Button's text", "the Slider's thumb"};
 
@@ -1013,7 +1013,9 @@ struct PaintedWashScene final
     // `theme` with plain colors: each mark stands out from its ground, and a wash moves its color far enough to read.
     [[nodiscard]] static DxUi::ThemePalette Plain(DxUi::ThemePalette theme)
     {
-        theme.accent = theme.accentHover = theme.accentPressed = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        theme.accent        = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        theme.accentHover   = D2D1::ColorF(1.0f, 1.0f, 0.5f);
+        theme.accentPressed = D2D1::ColorF(1.0f, 0.7f, 0.2f);
         theme.hoverFill = theme.pressedFill = D2D1::ColorF(1.0f, 1.0f, 1.0f);
         return theme;
     }
@@ -1130,11 +1132,11 @@ struct PaintedWashScene final
         Frame frame;
         frame.carried = {
             Diameter(capture, knobAt, 8.5f, 12.0f), Diameter(capture, circleAt, 7.0f, 8.0f), TextMiddle(capture), Diameter(capture, thumbAt, 11.0f, 11.0f)};
-        frame.color  = {Level(capture, 130.0f, 30.0f),
-                        Level(capture, 200.0f, 80.0f),
-                        Level(capture, press.left + 6.0f, (press.top + press.bottom) * 0.5f),
-                        Level(capture, thumbAt.x + 11.0f, thumbAt.y)};
-        frame.pixels = std::move(capture.bgraPixels);
+        frame.color      = {Level(capture, 130.0f, 30.0f),
+                            Level(capture, 200.0f, 80.0f),
+                            Level(capture, press.left + 6.0f, (press.top + press.bottom) * 0.5f),
+                            Level(capture, thumbAt.x + 11.0f, thumbAt.y)};
+        frame.thumbColor = Level(capture, thumbAt.x, thumbAt.y);
         return frame;
     }
 };
@@ -1166,6 +1168,13 @@ void TestWashSizesLandWhileColorsFadeUnderReduce()
             std::cout << "  " << (press ? "press" : "hover") << ", " << PaintedWashScene::kNames[index] << ": " << start.carried[index] << ", "
                       << middle.carried[index] << ", " << end.carried[index] << " DIP; its wash " << start.color[index] << ", " << middle.color[index] << ", "
                       << end.color[index] << (held ? "\n" : " FAILED\n");
+        }
+        if (! press)
+        {
+            const bool fades = middle.thumbColor < start.thumbColor - 3.0f && middle.thumbColor > end.thumbColor + 3.0f;
+            failed += fades ? 0u : 1u;
+            std::cout << "  hover, the Slider's inner thumb: " << start.thumbColor << ", " << middle.thumbColor << ", " << end.thumbColor
+                      << (fades ? "\n" : " FAILED\n");
         }
     }
     Require(failed == 0u, "under reduce a frame in the middle of a wash paints its size at its end and its color in between");
@@ -1316,7 +1325,60 @@ void TestThemeTurnToRemoveNeverTakesAWashSizeBackFromItsEnd()
     Require(failed == 0u, "a size a wash carries is at its end from the turn to remove on, and its color lands with the next tick");
 }
 
-// The same turn with a RadioButton hovered and checked at the same time: its dot, which grows with both, is no smaller after it.
+// Under Reduce the thumb and the touch halo have the size of a hover, a mouse press, a touch press and its release from the instant
+// of the change, while the level of the colors fades; in High Contrast, which fades none, the level lands with them.
+void TestSliderSizesLandWhileColorsFadeUnderReduce()
+{
+    using Change = SliderSizeScene::Change;
+    struct Case final
+    {
+        Change change;
+        float thumb;
+        float halo;
+    };
+    size_t failed = 0u;
+    for (const char* const name : {"Light", "Dark", "High Contrast"})
+        for (const Case& expected : {Case{Change::Hover, 20.0f, 24.0f},
+                                     Case{Change::MousePress, 16.0f, 24.0f},
+                                     Case{Change::TouchPress, 16.0f, 48.0f},
+                                     Case{Change::TouchRelease, 14.0f, 24.0f}})
+        {
+            DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(std::string_view(name) == "Dark");
+            theme.highContrast       = std::string_view(name) == "High Contrast";
+            theme.reducedMotion      = true;
+            theme.reducedMotionForm  = DxUi::MotionMode::Reduce;
+            SliderSizeScene scene(theme);
+            const bool release = expected.change == Change::TouchRelease;
+            if (release)
+            {
+                scene.Make(Change::TouchPress);
+                Require(! scene.Tick(2'000u), "the touch press has landed before its release");
+            }
+            const uint64_t atMs = release ? 2'000u : 0u;
+            const auto sized    = [&](const SliderSizeScene::Frame& frame)
+            { return std::fabs(frame.thumb - expected.thumb) < 0.01f && std::fabs(frame.halo - expected.halo) < 0.01f; };
+            // The colors' whole way: every stretch of the level, summed.
+            const auto level = [](const SliderSizeScene::Frame& frame) { return frame.hover + frame.press + frame.touch; };
+            const float from = level(scene.Read());
+            scene.Make(expected.change);
+            const SliderSizeScene::Frame first  = scene.Read();
+            const bool asks                     = scene.Tick(atMs + 16u);
+            const SliderSizeScene::Frame middle = scene.Read();
+            const bool asksOn                   = scene.Tick(atMs + 2'000u);
+            const SliderSizeScene::Frame end    = scene.Read();
+            const bool between = release ? level(middle) < from && level(middle) > level(end) : level(middle) > from && level(middle) < level(end);
+            const bool colors  = theme.highContrast ? ! asks && level(first) == level(end) : asks && level(first) == from && between;
+            const bool held    = sized(first) && sized(middle) && sized(end) && colors && ! asksOn && level(end) != from;
+            failed += held ? 0u : 1u;
+            std::cout << "  " << name << ", " << SliderSizeScene::kNames[static_cast<size_t>(expected.change)] << ": thumb " << first.thumb << ", "
+                      << middle.thumb << ", " << end.thumb << "; halo " << first.halo << ", " << middle.halo << ", " << end.halo << "; colors " << from << ", "
+                      << level(first) << ", " << level(middle) << ", " << level(end) << (held ? "\n" : " FAILED\n");
+        }
+    Require(failed == 0u, "under reduce the slider's sizes are at their end from the instant of a change and its colors fade");
+}
+
+// The theme turns to Remove with a RadioButton hovered and checked at the same time: its dot, which grows with both, is no
+// smaller after the turn.
 void TestThemeTurnToRemoveKeepsAGrowingDotAtLeastAsLarge()
 {
     // A white dot on a black circle, checked or not.
@@ -1346,7 +1408,7 @@ void TestThemeTurnToRemoveKeepsAGrowingDotAtLeastAsLarge()
 }
 
 // A Button hover in flight when the theme turns to Remove: it shows what it showed until the next tick, which lands it and asks
-// for nothing more.
+// for nothing more. (A guard: it held before the Slider's and the checked colors faded under Reduce.)
 void TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove()
 {
     using namespace DxUi;
@@ -1444,22 +1506,23 @@ void TestThemeTurnsBetweenTheMotionForms()
     }
 }
 
-// The three checked controls on a native window (off-screen, never activated, WARP) at a held clock: where a frame paints the
-// Toggle's knob, how large the RadioButton's dot, how wide the Checkbox's mark, and the checked color of each.
+// The checked controls on a native window (off-screen, never activated, WARP) at a held clock: where a frame paints the Toggle's
+// knob, how large the RadioButton's dot, how wide a Checkbox's mark and the dash of another, and the checked color of each.
 struct PaintedCheckedScene final
 {
     static constexpr uint64_t kStartMs = 1'000'000u;
     struct Frame final
     {
-        std::array<float, 3u> placed{};
-        std::array<float, 3u> color{};
+        std::array<float, 4u> placed{};
+        std::array<float, 4u> color{};
     };
-    static constexpr std::array<const char*, 3u> kNames{"the Toggle's knob", "the RadioButton's dot", "the Checkbox's mark"};
+    static constexpr std::array<const char*, 4u> kNames{"the Toggle's knob", "the RadioButton's dot", "the Checkbox's mark", "the Checkbox's dash"};
 
     AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
     DxUi::Toggle* toggle     = nullptr;
     DxUi::RadioButton* radio = nullptr;
     DxUi::Checkbox* checkbox = nullptr;
+    DxUi::Checkbox* dashed   = nullptr;
     DxUi::Detail::MotionProbe probe;
     DxUi::Detail::MotionProbe* previous = nullptr;
 
@@ -1480,9 +1543,11 @@ struct PaintedCheckedScene final
         toggle    = root->AddChild<Toggle>(L"T");
         radio     = root->AddChild<RadioButton>(L"R");
         checkbox  = root->AddChild<Checkbox>(L"C");
+        dashed    = root->AddChild<Checkbox>(L"D");
         toggle->SetBounds(D2D1::RectF(10.0f, 10.0f, 210.0f, 50.0f));
         radio->SetBounds(D2D1::RectF(10.0f, 60.0f, 210.0f, 100.0f));
         checkbox->SetBounds(D2D1::RectF(10.0f, 110.0f, 210.0f, 150.0f));
+        dashed->SetBounds(D2D1::RectF(220.0f, 10.0f, 300.0f, 50.0f));
         Check(checked);
         host.SetRoot(std::move(root));
         Require(TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{640, 400}), "the scene is shown off-screen without activation");
@@ -1513,6 +1578,7 @@ struct PaintedCheckedScene final
         toggle->SetChecked(checked);
         radio->SetChecked(checked);
         checkbox->SetChecked(checked);
+        dashed->SetIndeterminate(checked);
     }
     // Ticks at `offsetMs`; whether the host asks for more.
     bool Tick(uint64_t offsetMs)
@@ -1570,13 +1636,15 @@ struct PaintedCheckedScene final
             return PaintedWashScene::PixelLevel(
                 capture, static_cast<size_t>(std::lround(window.Host().DipsToPixels(x))), static_cast<size_t>(std::lround(window.Host().DipsToPixels(y))));
         };
-        // The circle's middle is at (27, 80), the box's at (25, 130): 1 + 6 DIP in from the left edge, half the mark further.
+        // The circle's middle is at (27, 80), the boxes' at (25, 130) and (235, 30): 1 + 6 DIP in from the left edge, half the mark
+        // further.
         Frame frame;
         frame.placed = {
             InkIn(capture, D2D1::RectF(track.left + 2.0f, trackY - 1.0f, track.right - 2.0f, trackY + 1.0f), D2D1::Point2F(trackX, trackY - 8.0f)).middle,
             InkIn(capture, D2D1::RectF(20.0f, 79.0f, 34.0f, 81.0f), D2D1::Point2F(27.0f, 72.5f)).width,
-            InkIn(capture, D2D1::RectF(19.0f, 124.0f, 31.0f, 136.0f), D2D1::Point2F(19.0f, 124.0f)).width};
-        frame.color = {level(trackX, trackY - 8.0f), level(27.0f, 72.5f), level(19.0f, 124.0f)};
+            InkIn(capture, D2D1::RectF(19.0f, 124.0f, 31.0f, 136.0f), D2D1::Point2F(19.0f, 124.0f)).width,
+            InkIn(capture, D2D1::RectF(229.0f, 24.0f, 241.0f, 36.0f), D2D1::Point2F(229.0f, 24.0f)).width};
+        frame.color = {level(trackX, trackY - 8.0f), level(27.0f, 72.5f), level(19.0f, 124.0f), level(229.0f, 24.0f)};
         return frame;
     }
 };
@@ -1597,8 +1665,8 @@ void TestCheckedColorsFadeWhileTheirMarksLandUnderReduce()
         const PaintedCheckedScene::Frame end = scene.Capture();
         for (size_t index = 0u; index < PaintedCheckedScene::kNames.size(); ++index)
         {
-            // A pixel of an edge; the mark is a glyph, whose edges weigh a little more in a stronger color.
-            const auto isNear  = [index](float left, float right) { return std::fabs(left - right) < (index == 2u ? 1.5f : 0.7f); };
+            // A pixel of an edge; the mark is a glyph and the dash a thin line, whose edges weigh a little more in a stronger color.
+            const auto isNear  = [index](float left, float right) { return std::fabs(left - right) < (index >= 2u ? 1.5f : 0.7f); };
             const bool changes = std::fabs(end.placed[index] - start.placed[index]) > 5.0f;
             // From the first frame, whose grounds are still those before the change: the dot and the mark that come show their ink
             // there, in its final color, and nothing is left of those that leave.
@@ -1758,6 +1826,7 @@ void TestThemeTurnsWithAToggleCheckedChangeInFlight()
     };
     const auto isNear    = [](float left, float right) { return std::fabs(left - right) < 0.7f; };
     const float knobGoes = 14.0f; // the knob's way along the track
+    // A guard: this block held before the checked colors faded under Reduce.
     {
         PaintedCheckedScene scene(full, false);
         const Turned t                         = turn(scene, reduce);
@@ -1813,6 +1882,7 @@ void TestThemeTurnsWithAToggleCheckedChangeInFlight()
         Require(isNear(landed.placed[0], start.placed[0] + knobGoes) && landed.placed[1] > t.before.placed[1] + 0.7f,
                 "Full to Remove: the knob and the dot are at their end");
     }
+    // A guard: this block held before the checked colors faded under Reduce.
     {
         PaintedCheckedScene scene(remove, false);
         scene.Check(true);
@@ -3612,6 +3682,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestWashSizesLandWhileColorsFadeUnderReduce);
     DXUI_RUN_TEST(TestThemeTurnToRemoveNeverTakesAWashSizeBackFromItsEnd);
     DXUI_RUN_TEST(TestThemeTurnToRemoveKeepsAGrowingDotAtLeastAsLarge);
+    DXUI_RUN_TEST(TestSliderSizesLandWhileColorsFadeUnderReduce);
     DXUI_RUN_TEST(TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove);
     DXUI_RUN_TEST(TestThemeTurnsBetweenTheMotionForms);
     DXUI_RUN_TEST(TestCheckedColorsFadeWhileTheirMarksLandUnderReduce);
