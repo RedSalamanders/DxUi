@@ -249,14 +249,6 @@
       "reason": "write: a test seam sets the theme of the popup host"
     },
     {
-      "file": "src/Controls/DxUi.PageTransition.cpp",
-      "symbol": "ResolvePageTransitionMode",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
       "file": "src/Controls/DxUi.Theme.cpp",
       "symbol": "MakeDefaultThemePalette",
       "identifier": "reducedMotion",

@@ -667,13 +667,15 @@ enum class BeforeFirstPaint : uint8_t
 //   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Asking the wake and routing can
 //   each run the application's code, which may destroy the control, move it or land its fields: the lifetime is taken before
 //   both, a control destroyed by the wake is not routed, and the field is not touched after the wake (WakeThenRoute).
+// - `policy`, when given, judges the motion in place of the host's (HostMotionPolicy): a page change's fade (W5.14).
 template <typename Field, typename Target>
 bool AssignAnimated(Control& control,
                     Field& field,
                     const Target& target,
                     MotionToken token,
                     Control::Affects affects          = Control::Affects::Paint,
-                    BeforeFirstPaint beforeFirstPaint = BeforeFirstPaint::Lands) noexcept
+                    BeforeFirstPaint beforeFirstPaint = BeforeFirstPaint::Lands,
+                    const MotionPolicy* policy        = nullptr) noexcept
 {
     ControlHost* const host = AssignAccess::Host(control);
     if (! IsFiniteTarget(target))
@@ -722,7 +724,7 @@ bool AssignAnimated(Control& control,
     const uint64_t nowUs = AnimationClockUs(host->GetAnimationTickMs());
     if (field.StartsAfter(nowUs))
         field.Land();
-    field.Retarget(target, token, nowUs, HostMotionPolicy(*host));
+    field.Retarget(target, token, nowUs, policy ? *policy : HostMotionPolicy(*host));
     NoteMotion(control, &field, scalar, token, nowUs, field.IsAtRest(), KindOfField<Field>());
     // The wake, then the routing (W5.4 review A, M-A1): both can run the application's code, which may destroy the control,
     // land or free the block that holds `field`, or move the control to another host (WakeThenRoute).
@@ -738,16 +740,16 @@ bool AssignAnimated(Control& control,
 // a field that moves geometry or hit testing (W5.3) needs a frame variant that routes what it moves.
 namespace AnimatedAssignmentDetail
 {
-// AdvanceAnimated's steps, with the frame's repaint `repaint()`.
+// AdvanceAnimated's steps under `policy`, with the frame's repaint `repaint()`.
 template <typename Repaint, typename... Fields>
-bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
+bool AdvanceAndRepaintUnder(
+    const MotionPolicy& policy, Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
 {
     const bool moved = (! fields.IsAtRest() || ...);
     if (! moved)
         return false;
-    const uint64_t nowUs      = AnimationClockUs(nowTickMs);
-    const MotionPolicy policy = HostMotionPolicy(host);
-    const auto advance        = [&](auto& field) noexcept
+    const uint64_t nowUs = AnimationClockUs(nowTickMs);
+    const auto advance   = [&](auto& field) noexcept
     {
         if (field.StartsAfter(nowUs))
             field.Land();
@@ -760,6 +762,14 @@ bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, 
     // application calling Tick) can.
     return WakeThenRoute(host, control, nowUs, repaint, fields...);
 }
+// Under the host's policy, which is read only when a field moves.
+template <typename Repaint, typename... Fields>
+bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
+{
+    if (! (! fields.IsAtRest() || ...))
+        return false;
+    return AdvanceAndRepaintUnder(HostMotionPolicy(host), control, host, nowTickMs, repaint, fields...);
+}
 } // namespace AnimatedAssignmentDetail
 
 template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost& host, uint64_t nowTickMs, Fields&... fields) noexcept
@@ -770,9 +780,10 @@ template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost
 // AdvanceAnimated whose moving frames repaint only part of the control (W5.4: the TabControl's selection indicator repaints
 // the strip of its header it crosses, never the page under it): `ink()`, called after the advance and before the repaint,
 // returns the rectangle in DIPs that the frame changes (from where the last frame drew to where this one draws), and the frame
-// is an attested ink invalidation of it. The same steps and answer as AdvanceAnimated otherwise.
+// is an attested ink invalidation of it. The same steps and answer as AdvanceAnimated otherwise. The Under form judges the
+// fields by `policy` in place of the host's (a page change's fade, W5.14).
 template <typename Ink, typename... Fields>
-bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
+bool AdvanceAnimatedInkUnder(const MotionPolicy& policy, Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
 {
     const auto repaint = [&]() noexcept
     {
@@ -786,7 +797,12 @@ bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs,
         const AttestedInvalidation reported(&host);
         PaintExtentAccess::InvalidateInk(host, control, changed);
     };
-    return AnimatedAssignmentDetail::AdvanceAndRepaint(control, host, nowTickMs, repaint, fields...);
+    return AnimatedAssignmentDetail::AdvanceAndRepaintUnder(policy, control, host, nowTickMs, repaint, fields...);
+}
+template <typename Ink, typename... Fields>
+bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
+{
+    return AdvanceAnimatedInkUnder(HostMotionPolicy(host), control, host, nowTickMs, ink, fields...);
 }
 
 // AdvanceAnimated whose moving frames route `frame` (W5.3): Affects::Paint is AdvanceAnimated itself; with Affects::Hit (a

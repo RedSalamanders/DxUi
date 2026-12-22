@@ -1441,6 +1441,133 @@ inline bool TestTabControlPageChangeCrossFades(GraphicsFixture& gpu)
     return held;
 }
 
+// The two forms of reduced motion over a page change (W5.14), selected by the theme.
+inline bool TestTabControlPageChangeUnderTheReducedForms(GraphicsFixture& gpu)
+{
+    bool held          = true;
+    const auto require = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  TabControl page change, reduced forms: " << what << '\n';
+            held = false;
+        }
+    };
+    PageFadeScene fade;
+    BuildPageFade(fade, gpu);
+    DxUi::TabControl& tabs  = *fade.tabs;
+    DxUi::ControlHost& host = ControlMotionCatalog::View(fade.scene).Controls();
+    const auto setTheme     = [&](bool reduced, DxUi::MotionMode form)
+    {
+        DxUi::ThemePalette theme = host.GetTheme();
+        theme.reducedMotion      = reduced;
+        theme.reducedMotionForm  = form;
+        host.SetTheme(theme);
+    };
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+
+    // Reduce: one curve.fade start of the page area; the chrome, a movement, lands.
+    setTheme(true, DxUi::MotionMode::Reduce);
+    PageFadeFrames(fade, 10u);
+    probe.Clear();
+    tabs.SetSelectedIndex(1u);
+    require(StartsUnder(probe, tabs, MotionToken::CurveFade) == 1u && StartsUnder(probe, tabs, MotionToken::CurvePage) == 0u &&
+                StartsUnder(probe, tabs, MotionToken::SpringSpatial) == 0u,
+            "Reduce: one curve.fade start, no curve.page and no spring.spatial start");
+    require(StartsUnder(probe, tabs, MotionToken::SpringSpatial, true) == 1u, "Reduce: the selected tab's chrome lands at once");
+    const DxUi::Detail::MotionProbe::Start* const started = LastStart(probe, tabs, MotionToken::CurveFade);
+    DxUi::Detail::MotionValue reference(0.0f, MotionToken::CurveFade);
+    reference.Retarget(1.0f, started ? started->nowUs : 0u, DxUi::MotionPolicy{false});
+    // The first tick of a view that was idle sets the baseline of its timeline and passes no time.
+    const uint64_t startMs = fade.scene.clockMs;
+    static_cast<void>(ControlMotionCatalog::View(fade.scene).AdvanceAnimation(startMs));
+    float worst       = 0.0f;
+    uint64_t landedMs = 0u;
+    size_t moving     = 0u;
+    for (size_t step = 0u; step < 60u && landedMs == 0u && started && started->scalar; ++step)
+    {
+        PageFadeFrames(fade, 1u);
+        if (DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) == 0u)
+            landedMs = fade.scene.clockMs - startMs;
+        else if (started->scalar)
+        {
+            const uint64_t nowUs = DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs());
+            worst                = (std::max)(worst, std::fabs(started->scalar->Sample(nowUs).value - reference.SampleAt(nowUs).value));
+            ++moving;
+        }
+    }
+    std::cout << "  TabControl page change under Reduce: landed at " << landedMs << " ms, " << moving << " moving frames, |progress - curve.fade| <= " << worst
+              << '\n';
+    require(landedMs >= 140u && landedMs <= 156u && moving >= 2u && worst <= 1e-5f, "Reduce: the fade follows curve.fade and lands at 140 ms plus one tick");
+    PageFadeFrames(fade, 10u);
+
+    const PageChangeCost cost = MeasurePageChange(fade, 2u, 1u);
+    PrintPageChangeCost("Reduce", cost);
+    require(cost.snapshotBytes == 400u * 88u * 4u && cost.outgoingPaints == 0u, "Reduce: one picture of the page that leaves, which is not painted live");
+    require(cost.incomingPaints >= 8u && cost.incomingPaints <= cost.frames + 1u, "Reduce: the page that arrives is painted live in the frames of the fade");
+    require(cost.frames >= 8u && cost.frames <= 10u && cost.regionInsideControl && cost.wholeViewFrames == 0u && cost.largestPixels <= 400u * 88u,
+            "Reduce: at most ceil(140 / 16) + 1 frames, each of the content rectangle alone");
+    const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+    PageFadeFrames(fade, 10u);
+    require(DxUi::Detail::Work().frame.tickCalls == ticks, "Reduce: 0 ticks after the landing");
+
+    // The reasons that are not reduced motion land the change as before.
+    probe.Clear();
+    tabs.SetEnabled(false);
+    tabs.SetSelectedIndex(0u);
+    require(StartsUnder(probe, tabs, MotionToken::CurveFade) == 0u && DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) == 0u,
+            "Reduce: a disabled tab control changes its page at once");
+    tabs.SetEnabled(true);
+    PageFadeFrames(fade, 10u);
+
+    // A change under a fade pictures what the fade shows and starts curve.fade again.
+    probe.Clear();
+    tabs.SetSelectedIndex(1u);
+    PageFadeFrames(fade, 3u);
+    const uint64_t secondBefore = DxUi::Detail::Work().memory.pageSnapshotBytes;
+    tabs.SetSelectedIndex(2u);
+    require(DxUi::Detail::Work().memory.pageSnapshotBytes - secondBefore == 400u * 88u * 4u && StartsUnder(probe, tabs, MotionToken::CurveFade) == 2u,
+            "Reduce: a change under a fade makes one picture and one curve.fade start");
+    PageFadeFrames(fade, 3u);
+
+    // The theme turns to Remove under a cross-fade: it lands at the next tick, its picture released.
+    require(DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) != 0u, "Reduce: the second fade is in flight");
+    setTheme(true, DxUi::MotionMode::Remove);
+    PageFadeFrames(fade, 1u);
+    require(DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) == 0u, "a turn to Remove lands the fade at the next tick");
+    PageFadeFrames(fade, 10u);
+
+    // Remove: at once, one landing, no picture, no frame.
+    probe.Clear();
+    const PageChangeCost removed = MeasurePageChange(fade, 1u, 2u);
+    PrintPageChangeCost("Remove", removed);
+    require(StartsUnder(probe, tabs, MotionToken::CurveFade) == 0u && StartsUnder(probe, tabs, MotionToken::CurvePage) == 0u &&
+                StartsUnder(probe, tabs, MotionToken::CurvePage, true) == 1u && removed.frames == 0u && removed.snapshotBytes == 0u,
+            "Remove: one landing, no start, no picture and no frame");
+
+    // A full-motion fade (curve.page) when the theme turns to Reduce lands at the next tick, as a PageHost's slide.
+    setTheme(false, DxUi::MotionMode::Remove);
+    PageFadeFrames(fade, 10u);
+    tabs.SetSelectedIndex(0u);
+    PageFadeFrames(fade, 2u);
+    require(DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) != 0u, "a full-motion fade is in flight");
+    setTheme(true, DxUi::MotionMode::Reduce);
+    PageFadeFrames(fade, 1u);
+    require(DxUi::PageTransitionAccess::TabPagePictureBytes(tabs) == 0u, "a turn to Reduce lands the full-motion fade at the next tick");
+
+    // High Contrast follows the form too: the fade mixes two pictures.
+    host.SetTheme(ControlMotionCatalog::MakeCatalogTheme(ControlMotionCatalog::CatalogTheme::HighContrast, true));
+    setTheme(true, DxUi::MotionMode::Reduce);
+    PageFadeFrames(fade, 10u);
+    probe.Clear();
+    tabs.SetSelectedIndex(1u);
+    require(StartsUnder(probe, tabs, MotionToken::CurveFade) == 1u, "Reduce in High Contrast: the page change fades");
+    PageFadeFrames(fade, 20u);
+    DxUi::Detail::InstallMotionProbe(previous);
+    return held;
+}
+
 // The page change's pictures: frozen at 0 it is the page that left as it was drawn, at 1 the page that arrived at rest; the
 // last frame of the fade against the first frame at rest (the layer's grayscale text: on this host the text is grayscale at
 // rest too, so only the opacity differs).
@@ -1589,6 +1716,8 @@ inline void RunAll(GraphicsFixture& gpu)
     Check(TestTabControlPageChangeCrossFades(gpu),
           "W5.4 TabControl: the page change cross-fades the content rectangle under curve.page from a picture, the state at once; it lands at once "
           "under reduced motion, over the budget and on a structural change, and a change under a fade pictures what it shows");
+    Check(TestTabControlPageChangeUnderTheReducedForms(gpu),
+          "W5.14 TabControl: under Reduce the page change cross-fades on curve.fade with the arriving page live, under Remove it lands at once");
     Check(TestTabControlPageChangePictures(gpu), "W5.4 TabControl: the page change's pictures at progress 0, 0.5 and 1 and at its landing");
     Check(pageIndicator, "W5.4 PageIndicator: the selection position retargets in flight, lands on a structural change and when disabled");
     Check(tabControl,

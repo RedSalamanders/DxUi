@@ -348,8 +348,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `ProgressBar`: determinate value: `spring.control`; indeterminate sweep: `curve.loop`.
   - `ThroughputGraph`: newest value and current-value marker: `spring.control`.
   - `PageIndicator`: selected dot: `spring.spatial`; focus ring: `spring.micro`.
-  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`; page change: `curve.page` (the third
-    slice, "TabControl page change" below).
+  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`; page change: `curve.page`, or
+    `curve.fade` under the Reduce form of reduced motion (the third slice, "TabControl page change" below).
   - `Splitter`: hover, drag grip, focus ring, a subtle separator's handle: `spring.micro`.
   - `NumericStepper`: each step button's hover and press (its field's focus is the `TextField`'s): `spring.micro`.
   - `ColorSwatch`: hover, press, focus border and ring: `spring.micro`.
@@ -358,8 +358,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `PageHost` page change: `curve.page` ("Page transitions"). The transition, whether it runs, its start, its progress and
     the diagnostics seam's frozen progress are held with its motions in the motion core; the `PageHost` keeps no start tick
     or progress of its own. `SetPage` on a host with motion makes one start on the `PageHost` under `curve.page` (and, when
-    the connected element flies, one under `spring.spatial` and one under `curve.fade`); under reduced motion it makes no
-    start and one landing, and asks for no tick. The pictures are those of "Page transitions" at every instant
+    the connected element flies, one under `spring.spatial` and one under `curve.fade`); under the Reduce form of reduced
+    motion it makes one start, under `curve.fade`, and under Remove no start and one landing, and asks for no tick. The pictures are those of "Page transitions" at every instant
     (`Embedded.Tests.PageTransitions.h`, `TestPageChangeIsOneCurvePageMotion`).
   - `MenuPopup` slider item: the thumb's position, `spring.control`. A press or a drag onto another stop changes the item's
     value and its accelerator text at once and moves the thumb from where it shows, with its velocity, so a drag across
@@ -882,9 +882,16 @@ the flight ends where the target is drawn at rest.
   is unseen, and shown again it shows the page at rest. A window only occluded, or hidden only through an ancestor, sends its
   controls no notification: the snapshots are held until the window paints again; that frame draws the transition at the
   time elapsed since it started (its end, after a long absence) and the tick after it lands the transition.
-- **Reduced motion.** The transition takes one of three forms, one parameter of it: remove (`theme.reducedMotion`, today's
-  only reduced form) lands at once and makes no snapshot; reduce (a cross-fade in place: no offset and no flight; selected
-  by the reduced-motion policy of W5.14, reachable today only through a diagnostics seam) and full (above).
+- **Reduced motion.** While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm` selects what a page change
+  does (W5.14). `Remove`, the default: it lands at once, makes no snapshot and asks for no tick. `Reduce`: the two pages
+  cross-fade in place on `curve.fade` (140 ms), with no offset or transform in any frame and no connected flight; the
+  snapshot, its budget and every refusal are those above, and at most `ceil(0.14 * rate) + 1` ticks pass time at `rate` Hz
+  (the last one sees the transition landed, as after a slide).
+  A `SetPage` during that cross-fade is a retarget as above: the composite of what is shown fades out in place and the new
+  cross-fade runs its whole 140 ms. High Contrast changes none of this. When the theme turns in mid-transition, the next
+  tick lands a slide under `Reduce` and any transition under `Remove`; a `SetPage` between a turn to `Reduce` and that tick
+  lands the slide first and cross-fades from its page at rest. When reduced motion is turned off, a cross-fade in flight
+  goes on in place, and a slide that interrupts it leaves its picture where it is.
 - **Paint regions and input.** Everything a transition draws (both pages, the composite and the connected element, overlay
   content included) is clipped to the `PageHost`'s bounds, so while a transition runs the `PageHost`'s painted extent is
   its bounds, with no reach, and the damage of each transition frame is those bounds: a region frame, the controls beside
@@ -916,8 +923,8 @@ the flight ends where the target is drawn at rest.
 ### TabControl page change
 
 A `TabControl` whose selected page changes (`SetSelectedIndex`, a click on a tab, the keyboard) cross-fades its content
-rectangle (`GetContentRect()`, below the tab strip) on `curve.page` (250 ms, 16 frames at 60 Hz) through the motion core,
-with the `PageHost`'s snapshot mechanism ("Page transitions"): its one snapshot function, its budget and its mode. Only the
+rectangle (`GetContentRect()`, below the tab strip) on `curve.page` (250 ms, 16 frames at 60 Hz) through the motion core
+(on `curve.fade`, 140 ms, under the `Reduce` form of reduced motion, below), with the `PageHost`'s snapshot mechanism ("Page transitions"): its one snapshot function, its budget and its mode. Only the
 picture moves; it starts beside the chrome's `spring.spatial` start, after it.
 
 - **State at once.** The selection, the selection callbacks, focus, the pages' hidden state, layout, hit testing and UI
@@ -931,8 +938,8 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
   arriving page's overlay content (`PaintOverlay`) is drawn at full opacity during the fade. Each frame repaints the content
   rectangle alone (a declared ink rectangle, `AdvanceAnimatedInk`): the tab strip and the controls beside the
   `TabControl` are not repainted by the fade.
-- **At once, with no picture.** The page changes as before, with one landing recorded and nothing asked, under reduced motion
-  (the transition mode `Remove`), before the control's first paint, with no host, on a hidden or disabled control, in a
+- **At once, with no picture.** The page changes as before, with one landing recorded and nothing asked, under the `Remove`
+  form of reduced motion (the default form), before the control's first paint, with no host, on a hidden or disabled control, in a
   window that is hidden or minimised, for a control outside the view, when no page leaves or none arrives, when the content
   rectangle is empty, when the last paint's transform was not a translation, and when the picture does not fit the budget
   (`Detail::PageSnapshotBudget()`, 16 MiB; a 1280x720 content area is 3.4 MiB at 100%, 10.3 MiB at 175%) or cannot be made.
@@ -948,6 +955,10 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
 - **A change under a fade.** It starts from what is shown: the new picture is the composite of the interrupted fade's
   picture and its arriving page at the fade's progress, made at the change; the interrupted picture is released in the same
   call, so at most two pictures exist for that call and one otherwise.
+- **Reduced motion.** `ThemePalette::reducedMotionForm` selects the form while `ThemePalette::reducedMotion` is on (W5.14).
+  Under `Remove` the page changes at once, as said above. Under `Reduce` the cross-fade is kept, on `curve.fade` (140 ms),
+  with the arriving page painted live as above; the selected tab's chrome, a movement, lands at once. When the theme turns
+  in mid-fade, the next tick lands a `curve.page` fade under `Reduce` and any fade under `Remove`.
 - **High Contrast** fades as the `PageHost`'s transition does (its mode depends on reduced motion alone).
 - **ClearType.** Text inside a layer is grayscale, so on a ClearType host the arriving page's text is grayscale during the
   fade and returns to ClearType at landing, as a `PageHost`'s incoming page does; the picture is grayscale too.

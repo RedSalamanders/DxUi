@@ -2193,6 +2193,18 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         return;
     }
 
+    // W5.14: a slide the theme no longer allows (it turned to Reduce since the last tick) lands now, not at the next tick, so the
+    // cross-fade that starts here pictures its page at rest.
+    if (PageTransitionAccess::EndsAtPageChange(*this, *host))
+    {
+        if (! FinishTransition())
+            return;
+        expectedOutgoing = nullptr;
+        expectedOutgoingLifetime.reset();
+        if (GetHost() != host || ! rolesUnchanged())
+            return;
+    }
+
     // W5.6: a SetPage during a transition that has painted starts from what it shows (the next paint renders it into the
     // outgoing snapshot); one before any of it was painted replaces only the incoming page, which was never shown.
     const bool interrupted     = HasActiveTransition() && _outgoingPage;
@@ -2429,23 +2441,18 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         return false;
     }
-    if (Detail::ResolvePageTransitionMode(host) == Detail::PageTransitionMode::Remove)
-    {
-        if (HasActiveTransition())
-        {
-            if (! FinishTransition())
-            {
-                return false;
-            }
-            Invalidate(host);
-            return true;
-        }
-        return keepTicking;
-    }
-
     if (! HasActiveTransition())
     {
         return keepTicking;
+    }
+    if (PageTransitionAccess::EndsUnderTheme(*this, host))
+    {
+        if (! FinishTransition())
+        {
+            return false;
+        }
+        Invalidate(host);
+        return true;
     }
 
     // W5.9: held at its start while a compositor layer is left under the pages; repainted the tick the last one goes.
@@ -2462,7 +2469,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         return keepTicking;
 #endif
 
-    // W5.6: the transition ends when its last motion lands (curve.page for the pages, spring.spatial and curve.fade for the
+    // W5.6: the transition ends when its last motion lands (the pages' own curve, spring.spatial and curve.fade for the
     // connected element), or at once when its snapshots no longer match (size, DPI, device).
     if (! AdvanceTransitionMotion(host, nowTickMs))
     {
@@ -10760,10 +10767,11 @@ TabControl::TabControl()
 // `glide` is the reorder glide (W5.5): one spring.spatial field per tab, in the model's order, whose value is where the strip
 // draws the tab's leading edge and whose target is its place at rest, both along the strip's content (a scroll moves neither).
 // Sized at a reorder drag's start and kept until the drag ends and every tab has landed; the block is not released before.
-// `page` is the page change's cross-fade (W5.4): the incoming page's opacity under curve.page, from 0 to 1, over `pageShot`, the
-// picture of what the page area showed at the change (made by the PageHost's snapshot mechanism on `pageContext`, a device
-// context of its own). The picture and the context are released when the fade lands, at once or at its end; `pageDpi` and
-// `pageTheme` are what the picture was made under (a frame under another DPI, theme or device lands the fade).
+// `page` is the page change's cross-fade (W5.4): the incoming page's opacity under curve.page (curve.fade
+// under the Reduce form of reduced motion), from 0 to 1, over `pageShot`, the picture of what the page area showed at the change
+// (made by the PageHost's snapshot mechanism on `pageContext`, a device context of its own). The picture and the context are
+// released when the fade lands, at once or at its end; `pageDpi` and `pageTheme` are what the picture was made under (a frame
+// under another DPI, theme or device lands the fade).
 struct TabControl::Motion final
 {
     Detail::AnimatedFloat position;
@@ -10963,8 +10971,9 @@ bool TabControl::LandPageFade() noexcept
     _motion->ReleasePagePicture();
     if (_motion->page.IsAtRest())
         return false;
+    const Detail::MotionToken token = _motion->page.Motion().Token();
     _motion->page.Snap(1.0f);
-    Detail::NoteMotion(*this, &_motion->page, &_motion->page, Detail::MotionToken::CurvePage, 0u, true, Detail::MotionFieldKind::Scalar);
+    Detail::NoteMotion(*this, &_motion->page, &_motion->page, token, 0u, true, Detail::MotionFieldKind::Scalar);
     return true;
 }
 
@@ -10979,13 +10988,13 @@ TabControl::PageChange TabControl::PreparePageChange(std::optional<size_t> index
     const D2D1_RECT_F area  = GetContentRect();
     if (! host || ! leaving || ! arriving || leaving == arriving || ! (area.right > area.left) || ! (area.bottom > area.top))
         return PageChange::None;
-    // At once, with no picture (W5.6's Remove form and the shared rules): reduced motion, a tab control not yet painted, hidden or
+    // At once, with no picture (W5.6's Remove form and the shared rules): under Remove, a tab control not yet painted, hidden or
     // disabled, a window that is not seen or a control outside the view, a page that was not shown, a last paint whose
     // transform was not a translation, no device context.
     ID2D1DeviceContext* const dc = host->GetDeviceContext();
-    if (Detail::StateChangeLandsAtOnce(host, *this) || Detail::ResolvePageTransitionMode(*host) == Detail::PageTransitionMode::Remove ||
-        host->GetAnimationSuspendReasons() != 0u || ! MotionScheduleAccess::IsSeen(*host, *this) || ! leaving->IsVisible() || ! std::isfinite(_paintOrigin.x) ||
-        ! std::isfinite(_paintOrigin.y) || ! dc)
+    if (! IsEnabled() || ! IsVisible() || ! PaintExtentAccess::HasPainted(*this) ||
+        Detail::ResolvePageTransitionMode(*host) == Detail::PageTransitionMode::Remove || host->GetAnimationSuspendReasons() != 0u ||
+        ! MotionScheduleAccess::IsSeen(*host, *this) || ! leaving->IsVisible() || ! std::isfinite(_paintOrigin.x) || ! std::isfinite(_paintOrigin.y) || ! dc)
         return PageChange::Lands;
     // The picture of what the page area shows now: the page that leaves, over a fade it interrupts at that fade's progress.
     const bool interrupts = _motion && ! _motion->page.IsAtRest() && _motion->pageShot.bitmap;
@@ -11040,11 +11049,15 @@ void TabControl::FinishPageChange(PageChange change) noexcept
 {
     if (change == PageChange::None)
         return;
+    ControlHost* const host               = GetHost();
+    const Detail::PageTransitionMode mode = host ? Detail::ResolvePageTransitionMode(*host) : Detail::PageTransitionMode::Remove;
+    const Detail::MotionToken token       = Detail::PageChangeToken(mode);
+    const MotionPolicy policy             = Detail::PageChangePolicy(mode);
     if (change == PageChange::Lands)
     {
         // One landing, no start and no tick (a fade it interrupts lands with it and releases its picture).
         if (! LandPageFade())
-            Detail::NoteMotionLanding(*this, Detail::MotionToken::CurvePage);
+            Detail::NoteMotionLanding(*this, token);
         return;
     }
     if (! _motion || ! _motion->pageShot.bitmap)
@@ -11053,7 +11066,7 @@ void TabControl::FinishPageChange(PageChange change) noexcept
     // change routed the repaint.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     _motion->page.Snap(0.0f);
-    static_cast<void>(Detail::MoveAnimated(*this, _motion->page, 1.0f, Detail::MotionToken::CurvePage, false, Affects::None));
+    static_cast<void>(Detail::AssignAnimated(*this, _motion->page, 1.0f, token, Affects::None, Detail::BeforeFirstPaint::Lands, &policy));
     if (! lifetime.expired() && _motion && _motion->page.IsAtRest())
         _motion->ReleasePagePicture(); // landed by the shared rules after all
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
@@ -11133,7 +11146,9 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
         else
         {
             const std::weak_ptr<int> pageLifetime = GetLifetimeToken();
-            more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, [this]() noexcept { return GetContentRect(); }, _motion->page) || more;
+            // Judged by the page change's own mode: a fade lands under Remove, one on curve.page under Reduce too.
+            const MotionPolicy policy = Detail::PageChangePolicy(Detail::ResolvePageTransitionMode(host));
+            more = Detail::AdvanceAnimatedInkUnder(policy, *this, host, nowTickMs, [this]() noexcept { return GetContentRect(); }, _motion->page) || more;
             if (pageLifetime.expired())
                 return false;
         }

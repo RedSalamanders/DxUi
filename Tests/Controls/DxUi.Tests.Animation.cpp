@@ -10,9 +10,11 @@
 #include "Controls.Tests.ScrollMotion.h"
 #include "Controls.Tests.UnseenMotion.h"
 #include "Controls/DxUi.AnimatedAssignment.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "DxUi/FrameRuntime.h"
 #include "Support.Tests.ControlMotionRows.h"
 #include "Support.Tests.PerformanceCapture.h"
+#include "Support.Tests.PresentedWindowCapture.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 #include "Support/WorkCounters.h"
@@ -2233,6 +2235,158 @@ void TestPageHostReducedMotionSnapsTransition()
     RequireFloatNear(state.incomingOpacity, 1.0f, 0.0001f, "reduced-motion page host leaves the incoming page fully visible");
 }
 
+// The Reduce form on the window host: the two pages cross-fade in place on curve.fade (140 ms) and nothing moves.
+void TestPageHostCrossFadesInPlaceUnderReduce()
+{
+    using namespace DxUi;
+
+    WindowHost host;
+    host.SetTheme(MakeReducedThemeForTest(MotionMode::Reduce));
+    auto root      = std::make_unique<Panel>();
+    auto* pageHost = root->AddChild<PageHost>();
+    pageHost->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+    host.SetRoot(std::move(root));
+    pageHost->SetPage(MakeAnimatedPage(L"First", D2D1::RectF(20.0f, 52.0f, 116.0f, 88.0f), L"hero"));
+    constexpr uint64_t kStartMs = 1'000'000u;
+    host.DebugSetAnimationClockForTest(kStartMs);
+    static_cast<void>(host.DebugAnimationTickForTest(kStartMs));
+
+    Detail::MotionProbe probe;
+    Detail::MotionProbe* const previous = Detail::InstallMotionProbe(&probe);
+    const auto restore                  = wil::scope_exit([&]() noexcept
+    {
+        Detail::InstallMotionProbe(previous);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    pageHost->SetPage(MakeAnimatedPage(L"Second", D2D1::RectF(184.0f, 120.0f, 296.0f, 156.0f), L"hero"), L"hero");
+    Require(pageHost->HasActiveTransition(), "under reduce a page change cross-fades");
+    const Detail::MotionProbe::Start* const started = probe.FirstFor(*pageHost);
+    Require(probe.CountFor(*pageHost) == 1u && started && started->token == Detail::MotionToken::CurveFade, "it makes one start, on curve.fade");
+
+    Detail::MotionValue reference(0.0f, Detail::MotionToken::CurveFade);
+    reference.Retarget(1.0f, kStartMs * 1'000u, MotionPolicy{false});
+    size_t ticks      = 0u;
+    uint64_t landedMs = 0u;
+    bool more         = true;
+    while (more && ticks < 100u)
+    {
+        ++ticks;
+        const uint64_t nowMs = kStartMs + ticks * 10u;
+        host.DebugSetAnimationClockForTest(nowMs);
+        more                           = host.DebugAnimationTickForTest(nowMs);
+        const PageHostDebugState state = pageHost->DebugGetTransitionState(nowMs);
+        if (! state.active)
+        {
+            landedMs = landedMs == 0u ? ticks * 10u : landedMs;
+            continue;
+        }
+        Require(state.incomingOffsetXDip == 0.0f && state.outgoingOffsetXDip == 0.0f && ! state.hasConnectedAnimation,
+                "under reduce no page is offset and nothing flies");
+        RequireFloatNear(state.incomingOpacity, reference.SampleAt(nowMs * 1'000u).value, 0.0001f, "the new page's opacity follows curve.fade");
+    }
+    std::cout << "  page change under reduce at 100 Hz: landed at " << landedMs << " ms, " << ticks << " ticks\n";
+    Require(landedMs == 140u && ticks <= 15u, "the cross-fade lands at 140 ms and asks for at most one tick more");
+    Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is asked after the landing");
+}
+
+// The theme that turns while a page change is in flight, on the window host: the next tick lands a cross-fade under Remove and a
+// slide under Reduce.
+void TestPageHostFollowsAThemeThatTurnsInMidChange()
+{
+    using namespace DxUi;
+
+    const auto run = [](const ThemePalette& before, const ThemePalette& after, bool slides)
+    {
+        WindowHost host;
+        host.SetTheme(before);
+        auto root      = std::make_unique<Panel>();
+        auto* pageHost = root->AddChild<PageHost>();
+        pageHost->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        host.SetRoot(std::move(root));
+        pageHost->SetPage(MakeAnimatedPage(L"First", D2D1::RectF(20.0f, 52.0f, 116.0f, 88.0f), L"hero"));
+        const auto tick = [&](uint64_t nowMs)
+        {
+            host.DebugSetAnimationClockForTest(nowMs);
+            return host.DebugAnimationTickForTest(nowMs);
+        };
+        const auto restore = wil::scope_exit([&]() noexcept { host.DebugSetAnimationClockForTest(std::nullopt); });
+        static_cast<void>(tick(1'000'000u));
+        pageHost->SetPage(MakeAnimatedPage(L"Second", D2D1::RectF(184.0f, 120.0f, 296.0f, 156.0f), L"hero"), L"hero");
+        static_cast<void>(tick(1'000'050u));
+        const PageHostDebugState moving = pageHost->DebugGetTransitionState(1'000'050u);
+        Require(moving.active && (moving.incomingOffsetXDip != 0.0f) == slides, "the page change is in flight when the theme turns");
+        host.SetTheme(after);
+        static_cast<void>(tick(1'000'060u));
+        Require(! pageHost->HasActiveTransition(), "the next tick lands the page change");
+        RequireFloatNear(pageHost->DebugGetTransitionState(1'000'060u).incomingOpacity, 1.0f, 0.0001f, "with the new page fully visible");
+        static_cast<void>(tick(1'000'070u));
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "and nothing is asked after it");
+    };
+    ThemePalette full  = MakeAnimatedTestThemePalette(true);
+    full.reducedMotion = false;
+    run(MakeReducedThemeForTest(MotionMode::Reduce), MakeReducedThemeForTest(MotionMode::Remove), false);
+    run(full, MakeReducedThemeForTest(MotionMode::Reduce), true);
+}
+
+// The TabControl's page fade on a native window (off-screen, never activated) under the two forms.
+void TestTabControlPageFadesUnderReduce()
+{
+    using namespace DxUi;
+
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    WindowHost& host = window.Host();
+    host.SetTheme(MakeReducedThemeForTest(MotionMode::Reduce));
+    auto root        = std::make_unique<Panel>();
+    auto* const tabs = root->AddChild<TabControl>();
+    for (int index = 0; index < 2; ++index)
+        tabs->AddTab<Panel>(L"Tab")->AddChild<Button>(L"Page")->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+    tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 160.0f));
+    host.SetRoot(std::move(root));
+    Require(TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{480, 320}), "the scene is shown off-screen without activation");
+    constexpr uint64_t kStartMs = 1'000'000u;
+    host.DebugSetAnimationClockForTest(kStartMs);
+    host.DebugSetAnimationClockOwnsWakesForTest(true);
+    window.PumpMessages();
+    WindowHostBitmapCapture capture;
+    Require(host.DebugCaptureBitmap(capture), "the tab control is painted");
+
+    Detail::MotionProbe probe;
+    Detail::MotionProbe* const previous = Detail::InstallMotionProbe(&probe);
+    const auto restore                  = wil::scope_exit([&]() noexcept
+    {
+        Detail::InstallMotionProbe(previous);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    const auto starts                   = [&](Detail::MotionToken token)
+    {
+        size_t found = 0u;
+        for (size_t index = 0u; index < (std::min)(probe.count, Detail::MotionProbe::kCapacity); ++index)
+            found += probe.starts[index].control == tabs && ! probe.starts[index].landed && probe.starts[index].token == token ? 1u : 0u;
+        return found;
+    };
+    tabs->SetSelectedIndex(1u);
+    Require(PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u && starts(Detail::MotionToken::CurveFade) == 1u && probe.CountFor(*tabs) == 1u,
+            "under reduce the page change makes a picture and one start, on curve.fade");
+    uint64_t landedMs = 0u;
+    for (uint64_t elapsed = 10u; elapsed <= 400u && landedMs == 0u; elapsed += 10u)
+    {
+        host.DebugSetAnimationClockForTest(kStartMs + elapsed);
+        static_cast<void>(host.DebugAnimationTickForTest(kStartMs + elapsed));
+        Require(host.DebugCaptureBitmap(capture), "a frame of the fade is painted");
+        if (PageTransitionAccess::TabPagePictureBytes(*tabs) == 0u)
+            landedMs = elapsed;
+    }
+    std::cout << "  tab page change under reduce at 100 Hz: landed at " << landedMs << " ms\n";
+    Require(landedMs == 140u, "the fade lands at 140 ms and releases its picture");
+
+    host.SetTheme(MakeReducedThemeForTest(MotionMode::Remove));
+    static_cast<void>(host.DebugAnimationTickForTest(kStartMs + 500u));
+    Require(host.DebugCaptureBitmap(capture), "the tab control is painted under remove");
+    probe.Clear();
+    tabs->SetSelectedIndex(0u);
+    Require(PageTransitionAccess::TabPagePictureBytes(*tabs) == 0u && probe.CountFor(*tabs) == 0u, "under remove the page changes at once, with no picture");
+}
+
 // A transition that begins while its panel is hidden receives no ticks, since a panel ticks only visible children. When
 // the panel shows again, painting the page host resumes them, so the incoming page neither stays transparent nor refuses
 // input until some unrelated animation runs.
@@ -2528,6 +2682,9 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestPageHostConnectedAnimationInterpolatesSharedElementRect);
     DXUI_RUN_TEST(TestPageHostConnectedOverlayAnimationEmitsCompositionGateMetrics);
     DXUI_RUN_TEST(TestPageHostReducedMotionSnapsTransition);
+    DXUI_RUN_TEST(TestPageHostCrossFadesInPlaceUnderReduce);
+    DXUI_RUN_TEST(TestPageHostFollowsAThemeThatTurnsInMidChange);
+    DXUI_RUN_TEST(TestTabControlPageFadesUnderReduce);
     DXUI_RUN_TEST(TestPageHostTransitionBegunWhileHiddenResumesWhenPainted);
     DXUI_RUN_TEST(TestMotionSpringRegimesFollowTheirClosedForms);
     DXUI_RUN_TEST(TestMotionRetargetKeepsValueAndVelocityContinuous);

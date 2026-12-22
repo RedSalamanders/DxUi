@@ -1,6 +1,8 @@
 #pragma once
 // PageHost transitions drawn from content (performance and motion plan W5.6; Specs/UI/UI_ControlsAndLayout.md, "Page
 // transitions"). Library-internal: nothing here is public API.
+#include "Support/Motion.h"
+
 #include <DxUi/DxUi.h>
 
 #include <cstdint>
@@ -11,8 +13,8 @@ namespace DxUi
 namespace Detail
 {
 // The three forms of a page transition (the plan's reduced-motion modes): Remove lands at once and makes no snapshot; Reduce
-// cross-fades the pages in place (no offset, no connected flight); Full slides them and flies the connected element. Today
-// theme.reducedMotion selects Remove and its absence Full; W5.14 owns the policy that will select Reduce.
+// cross-fades the pages in place (no offset, no connected flight); Full slides them and flies the connected element. The theme
+// selects it (ThemeMotionMode, W5.14).
 enum class PageTransitionMode : uint8_t
 {
     Remove,
@@ -53,6 +55,17 @@ struct PageSnapshot
 
 // The mode a transition that starts now on `host` takes.
 [[nodiscard]] PageTransitionMode ResolvePageTransitionMode(const ControlHost& host) noexcept;
+// The token a page change's progress runs on: curve.fade for a cross-fade in place, curve.page otherwise (also the token the
+// landing of a change under Remove is recorded with).
+[[nodiscard]] constexpr MotionToken PageChangeToken(PageTransitionMode mode) noexcept
+{
+    return mode == PageTransitionMode::Reduce ? MotionToken::CurveFade : MotionToken::CurvePage;
+}
+// The policy a page change's motion is judged by: the mode itself, where ThemeMotionPolicy lands every motion of a reduced theme.
+[[nodiscard]] constexpr MotionPolicy PageChangePolicy(PageTransitionMode mode) noexcept
+{
+    return MotionPolicy{mode != PageTransitionMode::Full, mode == PageTransitionMode::Reduce ? MotionMode::Reduce : MotionMode::Remove};
+}
 
 #if DXUI_ENABLE_DIAGNOSTICS
 // Test seam (no public API): the mode the next transitions take whatever the theme says; nullopt restores the theme's.
@@ -77,6 +90,12 @@ struct PageTransitionAccess final
     // Whether the running transition is held at the diagnostics seam's frozen progress (PageHost::DebugFreezeTransitionProgress):
     // it then neither advances nor asks for frames.
     [[nodiscard]] static bool ProgressFrozen(const PageHost& pageHost) noexcept;
+    // Whether the running transition no longer fits the theme (W5.14): any under Remove, and a slide (its pages at an offset, or
+    // an element in flight) under Reduce. It lands at the tick that sees it.
+    [[nodiscard]] static bool EndsUnderTheme(const PageHost& pageHost, const ControlHost& host) noexcept;
+    // The same for a page change before that tick: only of a transition that has shown something (painted, or the retarget of a
+    // painted one). One not painted yet showed nothing at an offset, and its incoming page is replaced without being shown.
+    [[nodiscard]] static bool EndsAtPageChange(const PageHost& pageHost, const ControlHost& host) noexcept;
     // W5.9 (round 3, review M3), at each tick of a running transition: while a compositor layer is left under the pages (its visual
     // shows the outgoing page at rest) the transition is held at its start, where its picture is that one, so no frame shows the
     // card twice; the time held is taken off its clock (`clockUs`, the tick's animation clock). Held: the PageHost repaints and

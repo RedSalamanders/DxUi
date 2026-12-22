@@ -4,6 +4,7 @@
 #include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
 #include "DxUi.LayoutTransition.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.ScrollMotion.h"
 #include "Support/CountedCreation.h"
 #include "Support/Diagnostics.h"
@@ -43,7 +44,7 @@ enum class OutgoingDraw : uint8_t
 // it into the new frame's outgoing snapshot (the composite).
 struct PageTransitionFrame
 {
-    MotionValue page{0.0f, MotionToken::CurvePage};       // the incoming page's progress p: opacity p, offset 24 (1 - p)
+    MotionValue page{0.0f, MotionToken::CurvePage};       // the incoming page's progress p: opacity p, offset 24 (1 - p) (0 under Reduce)
     MotionValue carry{0.0f, MotionToken::CurvePage};      // retarget: the interrupted incoming page's progress, which the outgoing keeps
     MotionValue flight{0.0f, MotionToken::SpringSpatial}; // the connected rectangle's progress q, from source to target
     MotionValue fade{0.0f, MotionToken::CurveFade};       // the cross-fade f, from the source snapshot to the target's live paint
@@ -361,7 +362,13 @@ PageTransitionMode ResolvePageTransitionMode(const ControlHost& host) noexcept
     if (g_modeForTest)
         return *g_modeForTest;
 #endif
-    return host.GetTheme().reducedMotion ? PageTransitionMode::Remove : PageTransitionMode::Full;
+    switch (ThemeMotionMode(host.GetTheme()))
+    {
+        case MotionMode::Full: return PageTransitionMode::Full;
+        case MotionMode::Reduce: return PageTransitionMode::Reduce;
+        case MotionMode::Remove: return PageTransitionMode::Remove;
+    }
+    return PageTransitionMode::Remove;
 }
 
 uint64_t PageSnapshotBudget() noexcept
@@ -1144,6 +1151,20 @@ bool PageTransitionAccess::ProgressFrozen(const PageHost& pageHost) noexcept
     return pageHost._transitionState && pageHost._transitionState->active && pageHost._transitionState->debugFrozen;
 }
 
+bool PageTransitionAccess::EndsUnderTheme(const PageHost& pageHost, const ControlHost& host) noexcept
+{
+    const PageTransitionState* const state = pageHost._transitionState.get();
+    if (! state || ! state->active)
+        return false;
+    const PageTransitionMode mode = Detail::ResolvePageTransitionMode(host);
+    return mode == PageTransitionMode::Remove || (mode == PageTransitionMode::Reduce && state->current.mode == PageTransitionMode::Full);
+}
+
+bool PageTransitionAccess::EndsAtPageChange(const PageHost& pageHost, const ControlHost& host) noexcept
+{
+    return EndsUnderTheme(pageHost, host) && (pageHost.TransitionPainted() || pageHost._transitionState->compositePending);
+}
+
 PageTransitionAccess::LayerHold PageTransitionAccess::HoldForLayers(PageHost& pageHost, const ControlHost& host, uint64_t clockUs) noexcept
 {
     PageTransitionState* const state = pageHost._transitionState.get();
@@ -1310,14 +1331,18 @@ void PageHost::StartTransitionMotion(ControlHost& host, const Control* source, c
         state.previous         = std::move(state.current);
         state.compositePending = true;
         next.carried           = true;
-        next.carry             = state.previous.page;
-        next.carrySettleUs     = state.previous.pageSettleUs;
+        // A cross-fade in place (Reduce) moves nothing: its picture rests where it is, also under a slide that interrupts it.
+        const bool moved   = state.previous.mode == PageTransitionMode::Full;
+        next.carry         = moved ? state.previous.page : Detail::MotionValue{1.0f, Detail::MotionToken::CurveFade};
+        next.carrySettleUs = moved ? state.previous.pageSettleUs : 0u;
     }
     else
     {
         state.previous         = PageTransitionFrame{};
         state.compositePending = false;
     }
+    const Detail::MotionToken pageToken = Detail::PageChangeToken(next.mode);
+    next.page                           = Detail::MotionValue{0.0f, pageToken};
     next.page.Start(0.0f, 1.0f, nowUs, 0u, policy);
     next.pageSettleUs = Detail::SettleOf(next.page);
 
@@ -1349,9 +1374,9 @@ void PageHost::StartTransitionMotion(ControlHost& host, const Control* source, c
     state.current       = std::move(next);
     state.landRequested = false;
     state.lastTickUs    = nowUs;
-    // W5.4 slice two: the page change's starts, as every control's (Detail::MotionProbe): the page under curve.page, and the
+    // W5.4 slice two: the page change's starts, as every control's (Detail::MotionProbe): the page under its token, and the
     // connected element's flight and cross-fade when it flies. A retarget's carried motion continues; it is no start.
-    Detail::NoteMotion(*this, &state.current.page, nullptr, Detail::MotionToken::CurvePage, nowUs, false, Detail::MotionFieldKind::Value);
+    Detail::NoteMotion(*this, &state.current.page, nullptr, pageToken, nowUs, false, Detail::MotionFieldKind::Value);
     if (state.current.hasFlight)
     {
         Detail::NoteMotion(*this, &state.current.flight, nullptr, Detail::MotionToken::SpringSpatial, nowUs, false, Detail::MotionFieldKind::Value);
