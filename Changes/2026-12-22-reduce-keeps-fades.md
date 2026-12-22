@@ -8,8 +8,8 @@
     fades under each of them but `PropertyMotion::Immediate`, which lands at once.
   - A size or a place that changes with a wash is at its end from the first frame of the fade: the `Toggle`'s knob, the
     `RadioButton`'s dot, a pressed `Button`'s text, the `Slider`'s thumb.
-  - Still landing at once under `Reduce`: the checked colors of `Toggle`, `Checkbox` and `RadioButton`, with the knob, the
-    dot and the marks.
+  - The checked colors of `Toggle`, `Checkbox` and `RadioButton` fade too, on `spring.micro`, while the knob, the dot and
+    the marks are at their end from the first frame.
   - The fades of a panel's inserted and removed children land today.
   - Validation: the control motion catalog runs every row under `Reduce` in Light, Dark and High Contrast; the
     `Animation`, `Grid` and `Tree` suites and the embedded glide and render-effects tests cover

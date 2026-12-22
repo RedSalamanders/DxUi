@@ -134,7 +134,15 @@ struct Row final
     bool landsInHighContrast = false;
     // One of the change's starts is a TabControl page's, which under the Reduce form is a cross-fade on curve.fade.
     bool pageCrossFades = false;
+    // One of the change's starts is a checked look's (the first), which under the Reduce form fades its colors on spring.micro.
+    bool checkedColorsFade = false;
 };
+// A row whose change also changes a checked look's colors.
+[[nodiscard]] constexpr Row WithCheckedFade(Row row) noexcept
+{
+    row.checkedColorsFade = true;
+    return row;
+}
 // A row whose change fades no color in High Contrast.
 [[nodiscard]] constexpr Row LandsInHighContrast(Row row) noexcept
 {
@@ -745,26 +753,26 @@ constexpr std::array kRows{
         Make<DxUi::Button>,
         [](Scene& scene) { As<DxUi::Button>(scene).SetDisclosureExpanded(false); },
         [](Scene& scene, bool on) { As<DxUi::Button>(scene).SetDisclosureExpanded(on); }},
-    Row{"Toggle knob, track fill and border",
-        MotionToken::SpringControl,
-        Make<DxUi::Toggle>,
-        None,
-        [](Scene& scene, bool on) { As<DxUi::Toggle>(scene).SetChecked(on); }},
+    WithCheckedFade(Row{"Toggle knob, track fill and border",
+                        MotionToken::SpringControl,
+                        Make<DxUi::Toggle>,
+                        None,
+                        [](Scene& scene, bool on) { As<DxUi::Toggle>(scene).SetChecked(on); }}),
     Row{"Toggle hover tint and knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, None, Hover},
     Row{"Toggle press knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, FocusAndHover, Press},
     Row{"Toggle focus ring", MotionToken::SpringMicro, Make<DxUi::Toggle>, KeyboardModality, Focus},
-    Row{"Checkbox mark and indicator fill",
-        MotionToken::SpringControl,
-        Make<DxUi::Checkbox>,
-        None,
-        [](Scene& scene, bool on) { As<DxUi::Checkbox>(scene).SetChecked(on); },
-        2u},
-    Row{"Checkbox indeterminate dash",
-        MotionToken::SpringControl,
-        Make<DxUi::Checkbox>,
-        None,
-        [](Scene& scene, bool on) { As<DxUi::Checkbox>(scene).SetIndeterminate(on); },
-        2u},
+    WithCheckedFade(Row{"Checkbox mark and indicator fill",
+                        MotionToken::SpringControl,
+                        Make<DxUi::Checkbox>,
+                        None,
+                        [](Scene& scene, bool on) { As<DxUi::Checkbox>(scene).SetChecked(on); },
+                        2u}),
+    WithCheckedFade(Row{"Checkbox indeterminate dash",
+                        MotionToken::SpringControl,
+                        Make<DxUi::Checkbox>,
+                        None,
+                        [](Scene& scene, bool on) { As<DxUi::Checkbox>(scene).SetIndeterminate(on); },
+                        2u}),
     // W5.4 review M3: an indeterminate box checked (the dash leaves, the mark comes; the fill stays).
     Row{"Checkbox indeterminate to checked",
         MotionToken::SpringControl,
@@ -789,11 +797,11 @@ constexpr std::array kRows{
     Row{"Checkbox hover tint", MotionToken::SpringMicro, Make<DxUi::Checkbox>, None, Hover},
     Row{"Checkbox focus ring", MotionToken::SpringMicro, Make<DxUi::Checkbox>, KeyboardModality, Focus},
     Row{"Checkbox press", MotionToken::SpringMicro, Make<DxUi::Checkbox>, FocusAndHover, Press},
-    Row{"RadioButton selected dot",
-        MotionToken::SpringControl,
-        Make<DxUi::RadioButton>,
-        None,
-        [](Scene& scene, bool on) { As<DxUi::RadioButton>(scene).SetChecked(on); }},
+    WithCheckedFade(Row{"RadioButton selected dot",
+                        MotionToken::SpringControl,
+                        Make<DxUi::RadioButton>,
+                        None,
+                        [](Scene& scene, bool on) { As<DxUi::RadioButton>(scene).SetChecked(on); }}),
     Row{"RadioButton hover tint", MotionToken::SpringMicro, Make<DxUi::RadioButton>, None, Hover},
     Row{"RadioButton focus ring", MotionToken::SpringMicro, Make<DxUi::RadioButton>, KeyboardModality, Focus},
     Row{"RadioButton press", MotionToken::SpringMicro, Make<DxUi::RadioButton>, FocusAndHover, Press},
@@ -1264,8 +1272,8 @@ inline bool RunRowUnderReduce(const Row& row, Scene& scene)
     };
     const bool landsHere          = row.landsInHighContrast && scene.theme == CatalogTheme::HighContrast;
     const DxUi::MotionClass moved = landsHere ? DxUi::MotionClass::Spatial : DxUi::Detail::ClassOf(row.token);
-    const size_t fades            = row.pageCrossFades ? 1u : moved == DxUi::MotionClass::Fade ? row.starts : 0u;
-    const MotionToken token       = row.pageCrossFades ? MotionToken::CurveFade : row.token;
+    const size_t fades            = row.pageCrossFades || row.checkedColorsFade ? 1u : moved == DxUi::MotionClass::Fade ? row.starts : 0u;
+    const MotionToken token       = row.pageCrossFades ? MotionToken::CurveFade : row.checkedColorsFade ? MotionToken::SpringMicro : row.token;
     const size_t landings         = row.starts == 0u ? 1u : row.starts - fades;
     const auto restsUnticked      = [&](const char* what)
     {

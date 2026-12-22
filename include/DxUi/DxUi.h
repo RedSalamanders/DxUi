@@ -1067,10 +1067,9 @@ struct ThemePalette
     // ── Reduced motion (last: a field added in the middle breaks positional initialisation) ─
     // What reducedMotion (above) selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
     // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
-    // fades, turns a page change into a cross-fade, lands every movement and rests every loop. Two fades land today under
-    // Reduce too: the checked colors of Toggle, Checkbox and RadioButton, with the knob, the dot and the marks; and the fades
-    // of a panel's inserted and removed children. Full is read as Remove. Set it each time the palette is rebuilt, before
-    // ControlHost::SetTheme.
+    // fades, turns a page change into a cross-fade, lands every movement and rests every loop. The checked colors of Toggle,
+    // Checkbox and RadioButton fade while the knob, the dot and the marks land. The fades of a panel's inserted and removed
+    // children land today. Full is read as Remove. Set it each time the palette is rebuilt, before ControlHost::SetTheme.
     MotionMode reducedMotionForm = MotionMode::Remove;
 };
 
@@ -2965,7 +2964,7 @@ private:
         Focus,
         Press,
         Disclosure,
-        Checked,       // the Toggle knob and track; the RadioButton dot; the Checkbox indicator fill (checked or indeterminate)
+        Checked,       // the Toggle knob and track; the RadioButton dot and circle; the Checkbox indicator fill (checked or indeterminate)
         Indeterminate, // the Checkbox dash
         Mark,          // the Checkbox check mark (checked and not indeterminate)
         Count,
@@ -2985,6 +2984,11 @@ private:
     // Moves the field toward `on` (1) or off (0) under its token, routing `affects`: at once with no motion without a host or
     // on a hidden or disabled control.
     void MoveMotion(MotionField field, bool on, Affects affects) noexcept;
+    // Whether the checked change in flight is the fade of its colors alone (W5.14): it started under MotionMode::Reduce, on
+    // spring.micro in place of spring.control.
+    [[nodiscard]] bool CheckedFades() const noexcept;
+    // The checked progress a place or a size reads (the Toggle's knob, the RadioButton's dot): its end during such a fade.
+    [[nodiscard]] float CheckedPlaceProgress(const ControlHost& host) const noexcept;
     // The field at `on` at once, with no motion and no routing (a state set up, not changed).
     void SnapMotion(MotionField field, bool on) noexcept;
     // The Debug…AnimationProgress readers: the field at its last Tick.

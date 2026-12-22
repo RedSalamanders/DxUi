@@ -3985,7 +3985,7 @@ void Button::MotionDeleter::operator()(Motion* motion) const noexcept
 namespace
 {
 // The design-system token of each Button::MotionField (W5.4 motion table): washes on spring.micro, the chevron, knob, mark,
-// dot, dash and mark on spring.control.
+// dot, dash and mark on spring.control. Under MotionMode::Reduce Checked runs on spring.micro (Button::MoveMotion).
 constexpr std::array kButtonMotionTokens{Detail::MotionToken::SpringMicro,
                                          Detail::MotionToken::SpringMicro,
                                          Detail::MotionToken::SpringMicro,
@@ -4008,6 +4008,19 @@ float Button::MotionProgress(const ControlHost& host, MotionField field) const n
     return (_motionRest >> index) & 1u ? 1.0f : 0.0f;
 }
 
+bool Button::CheckedFades() const noexcept
+{
+    if (! _motion)
+        return false;
+    const Detail::AnimatedFloat& checked = _motion->fields[static_cast<size_t>(MotionField::Checked)];
+    return ! checked.IsAtRest() && checked.Motion().Token() == Detail::MotionToken::SpringMicro;
+}
+
+float Button::CheckedPlaceProgress(const ControlHost& host) const noexcept
+{
+    return CheckedFades() ? MotionRestProgress(MotionField::Checked) : MotionProgress(host, MotionField::Checked);
+}
+
 void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
 {
     static_assert(kButtonMotionTokens.size() == static_cast<size_t>(MotionField::Count));
@@ -4015,12 +4028,18 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     const auto bit          = static_cast<uint8_t>(1u << index);
     const bool wasOn        = (_motionRest & bit) != 0u;
     ControlHost* const host = GetHost();
+    // A checked change moves a place or a size (the knob, the dot) and mixes colors. Under MotionMode::Reduce it is the fade of
+    // those colors, on the washes' token, as a page change takes curve.fade there; the token then tells the paint that the place
+    // is at its end (CheckedPlaceProgress), whatever the theme becomes meanwhile. A change made while such a fade is in flight is
+    // one more fade also under full motion, so no knob starts from part way.
+    const MotionMode mode           = host ? Detail::HostMotionPolicy(*host).Mode() : MotionMode::Remove;
+    const bool fadesChecked         = field == MotionField::Checked && (mode == MotionMode::Reduce || (mode == MotionMode::Full && CheckedFades()));
+    const Detail::MotionToken token = fadesChecked ? Detail::MotionToken::SpringMicro : kButtonMotionTokens[index];
     // Lands at once: no host, a control not yet painted on it (a state set up before the first frame), a hidden or disabled
     // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
     // and tint do not fade (ResolveFocusAnimationProgress).
     // (the shared rule, Detail::StateChangeLandsAtOnce).
-    const bool land    = Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(kButtonMotionTokens[index])) ||
-                         (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land    = Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(token)) || (field == MotionField::Focus && host->GetTheme().highContrast);
     _motionRest        = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     const float target = on ? 1.0f : 0.0f;
     if (! _motion)
@@ -4031,7 +4050,7 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
             return;
         if (land)
         {
-            Detail::NoteMotionLanding(*this, kButtonMotionTokens[index]);
+            Detail::NoteMotionLanding(*this, token);
             RouteAffects(affects);
             return;
         }
@@ -4041,7 +4060,7 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
                 Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), kButtonMotionTokens[other]);
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, kButtonMotionTokens[index], land, affects));
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, token, land, affects));
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
@@ -5465,7 +5484,8 @@ Toggle::Toggle(std::wstring text) : Button(std::move(text))
 
 void Toggle::SetChecked(bool checked) noexcept
 {
-    // The knob, track and knob colors move with the checked progress (W5.4: spring.control).
+    // The knob, track and knob colors move with the checked progress (W5.4: spring.control; under MotionMode::Reduce the colors
+    // alone, on spring.micro).
     Assign(_checked, checked, Affects::Paint | Affects::SemanticState, [this]() noexcept { SyncCheckedMotion(); });
 }
 
@@ -5572,11 +5592,12 @@ void Toggle::Paint(ControlHost& host) const
     }
 
     DrawRoundedRect(host, metrics.trackRect, style.trackFill, style.trackBorder, kToggleTrackHeightDip * 0.5f);
-    // The knob slides between its unchecked and checked places with the checked progress, its trace of overshoot included.
+    // The knob slides between its unchecked and checked places with the checked progress, its trace of overshoot included; it is
+    // at its end where the checked change is a fade of the colors alone.
     const float knobRadius     = style.knobDiameter * 0.5f;
     const D2D1_RECT_F knobOff  = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
     const D2D1_RECT_F knobOn   = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
-    const float knobCenterX    = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, checkedProgress);
+    const float knobCenterX    = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, CheckedPlaceProgress(host));
     const D2D1_ELLIPSE ellipse = D2D1::Ellipse(D2D1::Point2F(knobCenterX, (metrics.knobRect.top + metrics.knobRect.bottom) * 0.5f), knobRadius, knobRadius);
     FillEllipseWithColor(host, ellipse, style.knobFill);
     DrawEllipseWithColor(host, ellipse, style.knobBorder, 1.0f);
@@ -5960,9 +5981,16 @@ void RadioButton::Paint(ControlHost& host) const
     };
     RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
     // The dot's size is a movement: under MotionMode::Reduce, where the wash fades, it is at its end (as Button::Paint's text
-    // offset).
-    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && Detail::HostMotionPolicy(host).Mode() == MotionMode::Reduce)
-        style.dotDiameterDip = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, checkedProgress >= 0.5f).dotDiameterDip;
+    // offset), and so it is while the checked change is a fade of the colors alone.
+    const float dotPlace = CheckedPlaceProgress(host);
+    const bool reduced   = Detail::HostMotionPolicy(host).Mode() == MotionMode::Reduce;
+    if ((reduced && (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress))) || CheckedFades())
+    {
+        const auto sized      = resolveWith(reduced ? hoverRest : hoverProgress, focusRest);
+        const float pressSize = reduced ? MotionRestProgress(MotionField::Press) : Detail::ClampProgress(pressProgress);
+        const bool dotShown   = dotPlace >= 0.5f;
+        style.dotDiameterDip  = std::lerp(sized(false, dotShown).dotDiameterDip, sized(true, dotShown).dotDiameterDip, pressSize);
+    }
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 
@@ -5987,10 +6015,10 @@ void RadioButton::Paint(ControlHost& host) const
     FillEllipseWithColor(host, outerRing, style.circleFill);
     DrawEllipseWithColor(host, outerRing, style.circleBorder, 1.0f);
 
-    if (checkedProgress > 0.0f)
+    if (dotPlace > 0.0f)
     {
         // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
-        const float dotRadius       = style.dotDiameterDip * 0.5f * checkedProgress;
+        const float dotRadius       = style.dotDiameterDip * 0.5f * dotPlace;
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
         FillEllipseWithColor(host, innerDot, style.dotFill);
     }

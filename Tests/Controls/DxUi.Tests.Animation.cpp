@@ -975,17 +975,18 @@ struct ToggleTurnScene final
     }
 };
 
-// One state change of a Toggle moves its hover wash and its knob: under Reduce the wash fades and the knob is at its place.
-void TestToggleKnobLandsAndWashFadesUnderReduce()
+// One state change of a Toggle moves its hover wash and its checked look: under Reduce both fade, the checked one on the washes'
+// token, and nothing moves on spring.control (TestCheckedColorsFadeWhileTheirMarksLandUnderReduce reads the knob's place).
+void TestToggleWashAndCheckedColorsFadeUnderReduce()
 {
     using namespace DxUi;
     using Detail::MotionToken;
     ToggleTurnScene scene(MakeReducedThemeForTest(MotionMode::Reduce));
     scene.Change();
-    Require(scene.probe.CountFor(*scene.toggle) == 1u && scene.probe.CountFor(*scene.toggle, true) == 1u, "one field starts and one lands");
-    Require(scene.Moves(MotionToken::SpringMicro) && ! scene.Moves(MotionToken::SpringControl), "the wash moves, the knob does not");
-    Require(scene.Tick(16u) && scene.Moves(MotionToken::SpringMicro), "the wash is in flight a frame later");
-    Require(! scene.Tick(2'000u) && ! scene.Moves(MotionToken::SpringMicro), "then it has landed and nothing is asked");
+    Require(scene.probe.CountFor(*scene.toggle) == 2u && scene.probe.CountFor(*scene.toggle, true) == 0u, "both fields start and none lands");
+    Require(scene.Moves(MotionToken::SpringMicro) && ! scene.Moves(MotionToken::SpringControl), "both fade, nothing moves as the knob does");
+    Require(scene.Tick(16u) && scene.Moves(MotionToken::SpringMicro), "the fades are in flight a frame later");
+    Require(! scene.Tick(2'000u) && ! scene.Moves(MotionToken::SpringMicro), "then they have landed and nothing is asked");
 }
 
 // A Toggle, a RadioButton, a Button and a Slider on a native window (off-screen, never activated, WARP) at a held clock. The
@@ -1291,6 +1292,257 @@ void TestThemeTurnsBetweenTheMotionForms()
         slider->OnHoverChanged(host, false);
         Require(slider->DebugGetHoverAnimationProgress() == 0.0f && ! asks(), "High Contrast under reduce: a thumb change lands at once and asks for no tick");
         RequireFloatNear(diameter(), 14.0f, 0.01f, "with its size");
+    }
+}
+
+// The three checked controls on a native window (off-screen, never activated, WARP) at a held clock: where a frame paints the
+// Toggle's knob, how large the RadioButton's dot, how wide the Checkbox's mark, and the checked color of each.
+struct PaintedCheckedScene final
+{
+    static constexpr uint64_t kStartMs = 1'000'000u;
+    struct Frame final
+    {
+        std::array<float, 3u> placed{};
+        std::array<float, 3u> color{};
+    };
+    static constexpr std::array<const char*, 3u> kNames{"the Toggle's knob", "the RadioButton's dot", "the Checkbox's mark"};
+
+    AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    DxUi::Toggle* toggle     = nullptr;
+    DxUi::RadioButton* radio = nullptr;
+    DxUi::Checkbox* checkbox = nullptr;
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* previous = nullptr;
+
+    // `theme` with plain colors: white knobs, dots and marks; an unchecked ground is black, a checked one a dark blue.
+    [[nodiscard]] static DxUi::ThemePalette Plain(DxUi::ThemePalette theme)
+    {
+        theme.inputFill = theme.inputBorder = theme.border = D2D1::ColorF(0.0f, 0.0f, 0.0f);
+        theme.selectionFill                                = D2D1::ColorF(0.0f, 0.0f, 0.6f);
+        theme.selectionText = theme.toggleKnobFill = theme.toggleKnobCheckedFill = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        return theme;
+    }
+    PaintedCheckedScene(const DxUi::ThemePalette& theme, bool checked)
+    {
+        using namespace DxUi;
+        WindowHost& host = window.Host();
+        host.SetTheme(Plain(theme));
+        auto root = std::make_unique<Panel>();
+        toggle    = root->AddChild<Toggle>(L"T");
+        radio     = root->AddChild<RadioButton>(L"R");
+        checkbox  = root->AddChild<Checkbox>(L"C");
+        toggle->SetBounds(D2D1::RectF(10.0f, 10.0f, 210.0f, 50.0f));
+        radio->SetBounds(D2D1::RectF(10.0f, 60.0f, 210.0f, 100.0f));
+        checkbox->SetBounds(D2D1::RectF(10.0f, 110.0f, 210.0f, 150.0f));
+        Check(checked);
+        host.SetRoot(std::move(root));
+        Require(TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{640, 400}), "the scene is shown off-screen without activation");
+        host.DebugSetAnimationClockForTest(kStartMs - 2'000u);
+        host.DebugSetAnimationClockOwnsWakesForTest(true);
+        window.PumpMessages();
+        static_cast<void>(Capture());
+        // Hovered and settled: the checked dot is larger than the size an unchecked style carries.
+        ExposedToggle::Hover(*radio, host);
+        static_cast<void>(Tick(0u));
+        previous = Detail::InstallMotionProbe(&probe);
+    }
+    PaintedCheckedScene(const PaintedCheckedScene&)            = delete;
+    PaintedCheckedScene& operator=(const PaintedCheckedScene&) = delete;
+    PaintedCheckedScene(PaintedCheckedScene&&)                 = delete;
+    PaintedCheckedScene& operator=(PaintedCheckedScene&&)      = delete;
+    ~PaintedCheckedScene()
+    {
+        DxUi::Detail::InstallMotionProbe(previous);
+        window.Host().DebugSetAnimationClockForTest(std::nullopt);
+    }
+    void SetTheme(const DxUi::ThemePalette& theme)
+    {
+        window.Host().SetTheme(Plain(theme));
+    }
+    void Check(bool checked)
+    {
+        toggle->SetChecked(checked);
+        radio->SetChecked(checked);
+        checkbox->SetChecked(checked);
+    }
+    // Ticks at `offsetMs`; whether the host asks for more.
+    bool Tick(uint64_t offsetMs)
+    {
+        window.Host().DebugSetAnimationClockForTest(kStartMs + offsetMs);
+        static_cast<void>(window.Host().DebugAnimationTickForTest(kStartMs + offsetMs));
+        return window.Host().DebugGetFrameScheduleWakeForTest().kind != 0u;
+    }
+    // What the pixels of a box have over the plain color of the pixel at `ground` (all DIP): the middle of the
+    // columns that show at least a quarter of the strongest one, and the width, each column counted by its part of that one.
+    struct Ink final
+    {
+        float middle = 0.0f;
+        float width  = 0.0f;
+    };
+    [[nodiscard]] Ink InkIn(const DxUi::WindowHostBitmapCapture& capture, const D2D1_RECT_F& box, D2D1_POINT_2F ground)
+    {
+        const auto pixel  = [&](float dip) { return static_cast<size_t>(std::lround(window.Host().DipsToPixels(dip))); };
+        const float plain = PaintedWashScene::PixelLevel(capture, pixel(ground.x), pixel(ground.y));
+        std::vector<float> columns;
+        for (size_t x = pixel(box.left); x < pixel(box.right); ++x)
+        {
+            float strongest = 0.0f;
+            for (size_t y = pixel(box.top); y < pixel(box.bottom); ++y)
+                strongest = (std::max)(strongest, std::fabs(PaintedWashScene::PixelLevel(capture, x, y) - plain));
+            columns.push_back(strongest);
+        }
+        const float strongest = *std::ranges::max_element(columns);
+        if (strongest < 30.0f)
+            return Ink{};
+        size_t first  = columns.size();
+        size_t last   = 0u;
+        float covered = 0.0f;
+        for (size_t x = 0u; x < columns.size(); ++x)
+        {
+            covered += columns[x] / strongest;
+            if (columns[x] >= strongest * 0.25f)
+            {
+                first = (std::min)(first, x);
+                last  = x + 1u;
+            }
+        }
+        const float scale = window.Host().DipsToPixels(1.0f);
+        return Ink{box.left + static_cast<float>(first + last) * 0.5f / scale, covered / scale};
+    }
+    [[nodiscard]] Frame Capture()
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(window.Host().DebugCaptureBitmap(capture), "the frame is painted");
+        const D2D1_RECT_F track = toggle->GetLayoutMetrics().trackRect;
+        const float trackY      = (track.top + track.bottom) * 0.5f;
+        const float trackX      = (track.left + track.right) * 0.5f;
+        const auto level        = [&](float x, float y)
+        {
+            return PaintedWashScene::PixelLevel(
+                capture, static_cast<size_t>(std::lround(window.Host().DipsToPixels(x))), static_cast<size_t>(std::lround(window.Host().DipsToPixels(y))));
+        };
+        // The circle's middle is at (27, 80), the box's at (25, 130): 1 + 6 DIP in from the left edge, half the mark further.
+        Frame frame;
+        frame.placed = {
+            InkIn(capture, D2D1::RectF(track.left + 2.0f, trackY - 1.0f, track.right - 2.0f, trackY + 1.0f), D2D1::Point2F(trackX, trackY - 8.0f)).middle,
+            InkIn(capture, D2D1::RectF(20.0f, 79.0f, 34.0f, 81.0f), D2D1::Point2F(27.0f, 72.5f)).width,
+            InkIn(capture, D2D1::RectF(19.0f, 124.0f, 31.0f, 136.0f), D2D1::Point2F(19.0f, 124.0f)).width};
+        frame.color = {level(trackX, trackY - 8.0f), level(27.0f, 72.5f), level(19.0f, 124.0f)};
+        return frame;
+    }
+};
+
+// Under Reduce a checked change fades its colors; the knob, the dot and the mark are at their end from its first frame.
+void TestCheckedColorsFadeWhileTheirMarksLandUnderReduce()
+{
+    size_t failed = 0u;
+    for (const bool on : {true, false})
+    {
+        PaintedCheckedScene scene(MakeReducedThemeForTest(DxUi::MotionMode::Reduce), ! on);
+        const PaintedCheckedScene::Frame start = scene.Capture();
+        scene.Check(on);
+        const PaintedCheckedScene::Frame first = scene.Capture(); // the frame at the change's own instant
+        Require(scene.Tick(32u), "the fade asks for its frames");
+        const PaintedCheckedScene::Frame middle = scene.Capture();
+        Require(! scene.Tick(2'000u), "then it has landed and nothing is asked");
+        const PaintedCheckedScene::Frame end = scene.Capture();
+        for (size_t index = 0u; index < PaintedCheckedScene::kNames.size(); ++index)
+        {
+            // A pixel of an edge; the mark is a glyph, whose edges weigh a little more in a stronger color.
+            const auto isNear  = [index](float left, float right) { return std::fabs(left - right) < (index == 2u ? 1.5f : 0.7f); };
+            const bool changes = std::fabs(end.placed[index] - start.placed[index]) > 5.0f;
+            // A mark that comes shows no ink in the first frame, whose colors are still those before the change; the knob does.
+            const bool lands = isNear(middle.placed[index], end.placed[index]) && (index != 0u || isNear(first.placed[index], end.placed[index]));
+            const bool fades = first.color[index] == start.color[index] && middle.color[index] != start.color[index] &&
+                               middle.color[index] != end.color[index] &&
+                               (middle.color[index] > start.color[index]) == (end.color[index] > middle.color[index]);
+            const bool held  = changes && lands && fades;
+            failed += held ? 0u : 1u;
+            std::cout << "  " << (on ? "checked" : "unchecked") << ", " << PaintedCheckedScene::kNames[index] << ": " << start.placed[index] << ", "
+                      << first.placed[index] << ", " << middle.placed[index] << ", " << end.placed[index] << " DIP; its ground " << start.color[index] << ", "
+                      << first.color[index] << ", " << middle.color[index] << ", " << end.color[index] << (held ? "\n" : " FAILED\n");
+        }
+    }
+    Require(failed == 0u, "under reduce a checked change fades its colors and shows the knob, the dot and the mark at their end");
+}
+
+// The theme turns between the forms with the checked change of a Toggle in flight: the token the change started on says what it
+// moves, so the knob never steps back.
+void TestThemeTurnsWithAToggleCheckedChangeInFlight()
+{
+    using namespace DxUi;
+    using Detail::MotionToken;
+    const ThemePalette full   = MakeAnimatedTestThemePalette(true);
+    const ThemePalette reduce = MakeReducedThemeForTest(MotionMode::Reduce);
+    const ThemePalette remove = MakeReducedThemeForTest(MotionMode::Remove);
+    struct Turned final
+    {
+        PaintedCheckedScene::Frame start, before, turned;
+    };
+    // A checked change painted 32 ms after it was made, and painted again once the theme turned to `to`.
+    const auto turn = [](PaintedCheckedScene& scene, const ThemePalette& to)
+    {
+        Turned result;
+        result.start = scene.Capture();
+        scene.Check(true);
+        static_cast<void>(scene.Tick(32u));
+        result.before = scene.Capture();
+        scene.SetTheme(to);
+        result.turned = scene.Capture();
+        return result;
+    };
+    const auto isNear    = [](float left, float right) { return std::fabs(left - right) < 0.7f; };
+    const float knobGoes = 14.0f; // the knob's way along the track
+    {
+        PaintedCheckedScene scene(full, false);
+        const Turned t                         = turn(scene, reduce);
+        const PaintedCheckedScene::Frame start = t.start;
+        Require(t.before.placed[0] > start.placed[0] + 0.7f && t.before.placed[0] < start.placed[0] + knobGoes - 0.7f, "with full motion the knob travels");
+        Require(t.turned.placed[0] == t.before.placed[0] && t.turned.color[0] == t.before.color[0], "Full to Reduce: the turn itself moves nothing");
+        Require(! scene.Tick(40u), "Full to Reduce: the next tick lands the change made as a movement, its colors with it");
+        Require(isNear(scene.Capture().placed[0], start.placed[0] + knobGoes), "Full to Reduce: the knob is at its place");
+    }
+    {
+        PaintedCheckedScene scene(reduce, false);
+        const Turned t                         = turn(scene, full);
+        const PaintedCheckedScene::Frame start = t.start;
+        Require(isNear(t.turned.placed[0], start.placed[0] + knobGoes) && t.turned.color[0] == t.before.color[0],
+                "Reduce to Full: the knob stays at its place and the colors are where they were");
+        Require(scene.Tick(40u), "Reduce to Full: the fade goes on");
+        const PaintedCheckedScene::Frame later = scene.Capture();
+        Require(isNear(later.placed[0], start.placed[0] + knobGoes) && later.color[0] > t.before.color[0], "Reduce to Full: the colors go on, the knob stays");
+        // A second change before the fade lands is one more fade: a knob at its place does not start from part way.
+        scene.probe.Clear();
+        scene.toggle->SetChecked(false);
+        const DxUi::Detail::MotionProbe::Start* const back = scene.probe.FirstFor(*scene.toggle);
+        Require(back && back->token == MotionToken::SpringMicro, "Reduce to Full: a change reversed in mid-fade fades back");
+        Require(isNear(scene.Capture().placed[0], start.placed[0]), "and its knob is back at once");
+        static_cast<void>(scene.Tick(2'000u));
+        scene.probe.Clear();
+        scene.toggle->SetChecked(true);
+        const DxUi::Detail::MotionProbe::Start* const next = scene.probe.FirstFor(*scene.toggle);
+        Require(next && next->token == MotionToken::SpringControl, "once it has landed the next change travels as with full motion");
+    }
+    {
+        PaintedCheckedScene scene(reduce, false);
+        const Turned t                         = turn(scene, remove);
+        const PaintedCheckedScene::Frame start = t.start;
+        Require(isNear(t.turned.placed[0], start.placed[0] + knobGoes) && t.turned.color[0] == t.before.color[0],
+                "Reduce to Remove: until the next tick the knob stays at its place");
+        Require(! scene.Tick(40u), "Reduce to Remove: the next tick lands the fade");
+        const PaintedCheckedScene::Frame landed = scene.Capture();
+        static_cast<void>(scene.Tick(2'000u));
+        Require(landed.color[0] == scene.Capture().color[0], "Reduce to Remove: the colors are at their end");
+    }
+    {
+        PaintedCheckedScene scene(remove, false);
+        scene.Check(true);
+        const PaintedCheckedScene::Frame landed = scene.Capture();
+        scene.SetTheme(reduce);
+        const PaintedCheckedScene::Frame turned = scene.Capture();
+        static_cast<void>(scene.Tick(16u)); // releases what the landing left
+        Require(scene.probe.CountFor(*scene.toggle) == 0u && ! scene.Tick(32u), "Remove to Reduce: nothing starts");
+        Require(turned.placed == landed.placed && turned.color == landed.color, "Remove to Reduce: the landed change stays");
     }
 }
 
@@ -3077,11 +3329,13 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestButtonHoverFadesUnderReduce);
     DXUI_RUN_TEST(TestOpacityFadesUnderReduce);
     DXUI_RUN_TEST(TestRenderTransformAndClipLandAtOnceUnderReduce);
-    DXUI_RUN_TEST(TestToggleKnobLandsAndWashFadesUnderReduce);
+    DXUI_RUN_TEST(TestToggleWashAndCheckedColorsFadeUnderReduce);
     DXUI_RUN_TEST(TestWashSizesLandWhileColorsFadeUnderReduce);
     DXUI_RUN_TEST(TestThemeTurnToRemovePaintsAWashInFlightAsItWas);
     DXUI_RUN_TEST(TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove);
     DXUI_RUN_TEST(TestThemeTurnsBetweenTheMotionForms);
+    DXUI_RUN_TEST(TestCheckedColorsFadeWhileTheirMarksLandUnderReduce);
+    DXUI_RUN_TEST(TestThemeTurnsWithAToggleCheckedChangeInFlight);
     DXUI_RUN_TEST(TestWheelScrollLandsAtOnceUnderReduce);
     DXUI_RUN_TEST(TestLayoutTransitionMovedItemGlidesToItsLayout);
     DXUI_RUN_TEST(TestLayoutTransitionInsertedItemFadesAndScalesIn);
