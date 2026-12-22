@@ -8423,6 +8423,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestVideoMemoryUnseenWindowLandsTransitionPictures);
     DXUI_RUN_TEST(TestVideoMemoryPageChangeWhileUnseenLandsAtOnce);
     DXUI_RUN_TEST(TestVideoMemoryPageChangeAsTheParentIsShownAgainAnimates);
+    DXUI_RUN_TEST(TestVideoMemoryPageChangeOverAHeldTransitionReleasesIt);
     DXUI_RUN_TEST(TestVideoMemoryUnseenWindowLandsPicturesInACollapsingExpander);
     DXUI_RUN_TEST(TestVideoMemoryUnseenLandingSurvivesApplicationCode);
     DXUI_RUN_TEST(TestHeapRetentionNativeWindowOnHardware);

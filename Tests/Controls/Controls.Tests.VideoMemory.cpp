@@ -2951,8 +2951,10 @@ protected:
 
 [[nodiscard]] std::unique_ptr<DxUi::Panel> MakeTransitionPage(const wchar_t* text)
 {
-    auto page = std::make_unique<DxUi::Panel>();
-    page->AddChild<DxUi::Button>(text)->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    auto page                = std::make_unique<DxUi::Panel>();
+    DxUi::Button* const hero = page->AddChild<DxUi::Button>(text);
+    hero->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    hero->SetConnectedAnimationKey(L"hero"); // flies in a change that names it
     page->AddChild<DxUi::Label>(text)->SetBounds(D2D1::RectF(20.0f, 70.0f, 300.0f, 94.0f));
     return page;
 }
@@ -3278,6 +3280,71 @@ void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
             });
         }
     Require(failures == 0, "a page changed in a window that shows nothing lands at once and holds nothing");
+}
+
+// A transition that began while the window was shown is held while the window is hidden only through its parent (it gets no message). A
+// page change made then lands it with everything it holds: its pages, its pictures and their context, a connected flight, the
+// composite a retarget left for the next paint, and the page a retarget keeps when no picture of it was made.
+void TestVideoMemoryPageChangeOverAHeldTransitionReleasesIt()
+{
+    if (! Desktop())
+        return;
+    enum class Held : uint8_t
+    {
+        Flight,
+        Composite,
+        LivePage,
+    };
+    int failures = 0;
+    for (const Held what : {Held::Flight, Held::Composite, Held::LivePage})
+        OnCleanThread([&]
+        {
+            PictureScene scene(PictureHolder::PageHost);
+            const HWND parent           = scene.PutBelowParent();
+            DxUi::PageHost* const pages = scene.Pages();
+            if (what == Held::LivePage)
+                DxUi::Detail::SetPageSnapshotBudgetForTest(1000u);
+            const auto budget = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+            std::vector<std::weak_ptr<int>> leaving;
+            const auto change = [&](const wchar_t* text)
+            {
+                leaving.push_back(DxUi::GetControlLifetimeToken(*pages->GetPage()));
+                pages->SetPage(MakeTransitionPage(text), L"hero");
+            };
+            change(L"Second page");
+            pages->DebugFreezeTransitionProgress(0.5f);
+            static_cast<void>(scene.WholeFrame()); // painted: its pictures are made
+            const bool flies = pages->DebugGetTransitionState(0u).hasConnectedAnimation;
+            if (what != Held::Flight)
+                change(L"Third page"); // starts from what is shown, at a paint that does not come
+            ShowWindow(parent, SW_HIDE);
+            const uint64_t before = scene.Bytes();
+            const bool holds      = pages->HasActiveTransition() && ! leaving.back().expired() && (what != Held::LivePage || ! leaving.front().expired()) &&
+                                    (what == Held::LivePage ? before == 0u : before > 0u) && (what != Held::Flight || flies);
+            change(L"Last page");
+            const DxUi::Control* const last = pages->GetPage();
+            const bool gone                 = std::all_of(leaving.begin(), leaving.end(), [](const std::weak_ptr<int>& page) { return page.expired(); });
+            const bool clear = ! pages->HasActiveTransition() && ! pages->DebugGetTransitionState(0u).hasConnectedAnimation && scene.Bytes() == 0u &&
+                               DxUi::PageTransitionAccess::SnapshotCount(*pages) == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*pages);
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            scene.Window().PumpMessages();
+            const bool plays                 = pages->HasActiveTransition();
+            const std::vector<uint8_t> shown = scene.WholeFrame();
+            scene.Settle();
+            const bool atRest = ! plays && pages->GetPage() == last && ! shown.empty() && shown == scene.WholeFrame();
+            const bool ok     = holds && gone && clear && atRest;
+            std::cout << std::format("  [PAGE CHANGE] over a held transition {}: held {} ({} B, flight {}), pages that left {}, {}; shown again {} at rest{}\n",
+                                     static_cast<int>(what),
+                                     holds,
+                                     before,
+                                     flies,
+                                     gone ? "gone" : "held",
+                                     clear ? "nothing held" : "something held",
+                                     atRest ? "is" : "is NOT",
+                                     ok ? "" : "  FAIL");
+            failures += ok ? 0 : 1;
+        });
+    Require(failures == 0, "a page change made while the window is hidden through its parent releases the transition held before it");
 }
 
 // The window is asked itself: a window noticed hidden through its parent, then shown again with it, animates the page change made at

@@ -32,5 +32,6 @@ void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware();
 void TestVideoMemoryUnseenWindowLandsTransitionPictures();
 void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce();
 void TestVideoMemoryPageChangeAsTheParentIsShownAgainAnimates();
+void TestVideoMemoryPageChangeOverAHeldTransitionReleasesIt();
 void TestVideoMemoryUnseenWindowLandsPicturesInACollapsingExpander();
 void TestVideoMemoryUnseenLandingSurvivesApplicationCode();

@@ -1210,11 +1210,13 @@ inline void TestReduceCrossFadesInHighContrast(GraphicsFixture& gpu)
     std::cout << "PASS W5.14 High Contrast cross-fades in place under Reduce\n";
 }
 
-// A PageHost that is not shown (itself, an ancestor or its view hidden, or its view of no size), under Reduce and under full motion:
-// the page changes at once, the page that left is gone when SetPage returns, and nothing is started, held or asked. Disabled, or given its second page
-// before any paint, under Reduce: it cross-fades as any other.
+// A PageHost that is not shown (itself, an ancestor or its view hidden, or its view of no size), under each form: the page changes at once, the page that left
+// is gone when SetPage returns, and nothing is started, held or asked. Disabled, or given its second page before any paint, under Reduce: it cross-fades as any
+// other.
 inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
 {
+    using DxUi::Detail::MotionToken;
+    using DxUi::Detail::PageTransitionMode;
     enum class How : uint8_t
     {
         Hidden,
@@ -1227,7 +1229,7 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
     struct Case
     {
         How how;
-        bool reduced;
+        PageTransitionMode mode;
     };
     bool held          = true;
     const auto require = [&](bool condition, const char* what)
@@ -1241,19 +1243,23 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
     DxUi::Detail::MotionProbe probe;
     DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
     const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
-    for (const auto [how, reduced] : {Case{How::Hidden, true},
-                                      Case{How::Hidden, false},
-                                      Case{How::AncestorHidden, true},
-                                      Case{How::AncestorHidden, false},
-                                      Case{How::ViewHidden, true},
-                                      Case{How::ViewHidden, false},
-                                      Case{How::ViewEmpty, true},
-                                      Case{How::ViewEmpty, false},
-                                      Case{How::Disabled, true},
-                                      Case{How::NotPainted, true}})
+    for (const auto [how, mode] : {Case{How::Hidden, PageTransitionMode::Remove},
+                                   Case{How::Hidden, PageTransitionMode::Reduce},
+                                   Case{How::Hidden, PageTransitionMode::Full},
+                                   Case{How::AncestorHidden, PageTransitionMode::Remove},
+                                   Case{How::AncestorHidden, PageTransitionMode::Reduce},
+                                   Case{How::AncestorHidden, PageTransitionMode::Full},
+                                   Case{How::ViewHidden, PageTransitionMode::Remove},
+                                   Case{How::ViewHidden, PageTransitionMode::Reduce},
+                                   Case{How::ViewHidden, PageTransitionMode::Full},
+                                   Case{How::ViewEmpty, PageTransitionMode::Remove},
+                                   Case{How::ViewEmpty, PageTransitionMode::Reduce},
+                                   Case{How::ViewEmpty, PageTransitionMode::Full},
+                                   Case{How::Disabled, PageTransitionMode::Reduce},
+                                   Case{How::NotPainted, PageTransitionMode::Reduce}})
     {
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
-        SetMotionTheme(view, reduced, DxUi::MotionMode::Reduce);
+        SetMotionTheme(view, mode != PageTransitionMode::Full, mode == PageTransitionMode::Remove ? DxUi::MotionMode::Remove : DxUi::MotionMode::Reduce);
         // A PageHost of its own under a panel that can be hidden (a host paints its root whatever its visibility).
         auto* const panel = view.root->AddChild<DxUi::Panel>();
         panel->SetBounds(view.bounds);
@@ -1290,11 +1296,17 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
             probe.Clear();
             const DxUi::Detail::WorkCounterScope scope;
             view.Change(1u, true);
-            std::cout << "W5.6 not shown " << static_cast<int>(how) << (reduced ? " Reduce" : " full") << ": active " << view.pages->HasActiveTransition()
-                      << ", the page that left " << (leaving.expired() ? "gone" : "held") << ", " << probe.CountFor(*view.pages) << " starts, "
-                      << probe.CountFor(*view.pages, true) << " landings\n";
+            std::cout << "W5.6 not shown " << static_cast<int>(how)
+                      << (mode == PageTransitionMode::Remove   ? " Remove"
+                          : mode == PageTransitionMode::Reduce ? " Reduce"
+                                                               : " full")
+                      << ": active " << view.pages->HasActiveTransition() << ", the page that left " << (leaving.expired() ? "gone" : "held") << ", "
+                      << probe.CountFor(*view.pages) << " starts, " << probe.CountFor(*view.pages, true) << " landings\n";
             require(! view.pages->HasActiveTransition() && leaving.expired(), "W5.6 not shown: the page changes at once and the page that left is gone");
             require(probe.CountFor(*view.pages) == 0u && probe.CountFor(*view.pages, true) == 1u, "W5.6 not shown: one landing is recorded and no start");
+            require(probe.count == 1u && probe.starts[0].token == (mode == PageTransitionMode::Reduce ? MotionToken::CurveFade : MotionToken::CurvePage) &&
+                        probe.starts[0].kind == DxUi::Detail::MotionFieldKind::Value,
+                    "W5.6 not shown: the landing is recorded under the token of the change's form");
             require(view.State().snapshotBytes == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*view.pages), "W5.6 not shown: nothing is held");
             for (size_t frame = 0u; frame < 20u; ++frame)
             {
@@ -1304,6 +1316,8 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
             require(scope.Delta().frame.tickCalls == 0u && scope.Delta().memory.pageSnapshotBytes == 0u,
                     "W5.6 not shown: nothing is ticked and no picture is made");
             show(true);
+            // A control not shown has no tick whatever it asked for; one it had asked for would come now.
+            require(! AsksForATick(view), "W5.6 not shown: shown again, no tick was asked");
             const std::vector<uint8_t> shown = view.Pixels();
             require(! view.pages->HasActiveTransition(), "W5.6 not shown: shown again, no transition plays");
             for (size_t frame = 0u; frame < 100u; ++frame)
@@ -1324,6 +1338,37 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
     }
     Check(held, "W5.6 not shown: a page change lands at once, holds and asks nothing, and shows its page at rest");
     std::cout << "PASS W5.14 a page change that is not shown, or on a disabled or unpainted PageHost\n";
+}
+
+// A transition whose ticks nobody asks for any more (the diagnostics freeze that held it is lifted, or its request was cancelled)
+// resumes when it is painted, and lands.
+inline void TestPaintResumesATransitionNobodyTicks(GraphicsFixture& gpu)
+{
+    for (const bool frozen : {true, false})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Change(1u, false);
+        view.Advance(16u);
+        view.Advance(16u);
+        if (frozen)
+        {
+            view.pages->DebugFreezeTransitionProgress(0.5f);
+            for (size_t frame = 0u; frame < 3u; ++frame)
+                view.Advance(16u);
+            view.pages->DebugUnfreezeTransitionProgress();
+        }
+        else
+            view.view.Controls().CancelAnimation(*view.pages);
+        Check(view.pages->HasActiveTransition() && ! AsksForATick(view), "paint resume: a transition is active and nothing asks for its ticks");
+        view.view.Controls().Invalidate();
+        view.Frame();
+        Check(view.pages->HasActiveTransition() && AsksForATick(view), "paint resume: painting it asks for its ticks again");
+        for (size_t frame = 0u; frame < 100u && view.pages->HasActiveTransition(); ++frame)
+            view.Advance(16u);
+        view.Advance(16u);
+        Check(! view.pages->HasActiveTransition() && view.State().snapshotBytes == 0u && ! AsksForATick(view), "paint resume: it lands and rests");
+    }
+    std::cout << "PASS W5.6 painting a transition nobody ticks resumes it\n";
 }
 
 // A view hidden or emptied, then detached and attached again, is a new view that is shown: its page changes animate.
@@ -2394,6 +2439,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestEarlyLandingChangesPageAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, true); });
     run("TestReduceCrossFadesInHighContrast", [&] { TestReduceCrossFadesInHighContrast(gpu); });
     run("TestReduceWhileNotSeen", [&] { TestReduceWhileNotSeen(gpu); });
+    run("TestPaintResumesATransitionNobodyTicks", [&] { TestPaintResumesATransitionNobodyTicks(gpu); });
     run("TestPageChangeAfterAReattach", [&] { TestPageChangeAfterAReattach(gpu); });
     run("TestReduceOverTheSnapshotBudget", [&] { TestReduceOverTheSnapshotBudget(gpu); });
     run("TestTurnToReduceLandsAFrozenSlide", [&] { TestTurnToReduceLandsAFrozenSlide(gpu); });
