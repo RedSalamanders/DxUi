@@ -77,6 +77,7 @@ public:
     DxUi::Tree* tree = nullptr;
     bool publish     = true;  // the delegate publishes its move inside the callback
     bool publishTwo  = false; // as two notifications: the row taken out, then put back at its new place
+    bool applyToggle = true;  // false: the delegate applies an expand or collapse later (nothing changes, nothing is published)
     size_t drops     = 0u;
     size_t dropCalls = 0u; // the model calls the Tree made from the release to the callback
     size_t callsAtUp = 0u;
@@ -116,6 +117,8 @@ public:
     }
     void OnTreeToggleExpanded(uint64_t itemId, bool expanded) override
     {
+        if (! applyToggle)
+            return;
         if (Node* const node = Find(roots, itemId))
             node->expanded = expanded;
         Flatten();
@@ -1374,6 +1377,121 @@ inline void TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock(GraphicsFixture&
     CheckFadeOutOfViewLandsAndFreesItsBlock(gpu, "selection look", false);
 }
 
+// ---- 16. A turning chevron scrolled out of view lands at its settle, unseen, and its block goes -----------------------------
+// The cases: the chevron alone (the delegate applies the edit later, so no rows move), and beside the rows' expansion slide
+// for an expand and for a collapse. Whether the block is still held after two seconds is read from the next motion: a hover
+// fill allocates the block anew only when the Tree holds none.
+struct ChevronCase
+{
+    const char* what;
+    uint64_t item;
+    bool expand;
+    bool apply;
+};
+inline bool CheckChevronOutOfViewLands(GraphicsFixture& gpu, const ChevronCase& scenario)
+{
+    const bool previousRegions = DxUi::Detail::PaintRegionsEnabled();
+    DxUi::Detail::SetPaintRegionsEnabledForTest(true);
+    const auto restoreRegions = wil::scope_exit([previousRegions]() noexcept { DxUi::Detail::SetPaintRegionsEnabledForTest(previousRegions); });
+    Model model;
+    model.applyToggle = scenario.apply;
+    TreeView view(gpu, model);
+    const auto toggle   = [&](bool expand) { static_cast<void>(view.tree->RequestExpandedState(*model.IndexOf(scenario.item), expand)); };
+    const auto scrollTo = [&](double offset)
+    {
+        view.tree->DebugSetVerticalScrollOffset(offset);
+        view.view.MarkDirty();
+        view.Frame();
+    };
+    const auto rest = [&]
+    {
+        scrollTo(0.0);
+        static_cast<void>(view.Settle());
+        toggle(! scenario.expand);
+        view.Frame();
+        static_cast<void>(view.Settle());
+    };
+    struct Round
+    {
+        ptrdiff_t unseen = 0;
+        ptrdiff_t probe  = 0;
+        uint64_t ticks   = 0u;
+        uint64_t painted = 0u;
+        uint64_t lastMs  = 0u; // the last tick that freed memory, after the scroll
+        bool scheduled   = false;
+    };
+    const auto run = [&]
+    {
+        Round round;
+        toggle(scenario.expand);
+        view.Frame();
+        view.Advance(16u);
+        scrollTo(600.0);
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            const uint64_t startMs = view.clockMs;
+            for (int frame = 0; frame < 125; ++frame)
+            {
+                view.clockMs += 16u;
+                if (view.TickRequested())
+                {
+                    const ptrdiff_t kept = KeptBytes([&] { static_cast<void>(view.view.AdvanceAnimation(view.clockMs)); });
+                    round.unseen += kept;
+                    if (kept < 0)
+                        round.lastMs = view.clockMs - startMs;
+                }
+                view.Frame();
+            }
+            const auto counted = work.Delta().frame;
+            round.ticks        = counted.tickCalls;
+            round.painted      = counted.pixelsPainted;
+        }
+        round.scheduled = view.TickRequested();
+        round.probe     = KeptBytes([&] { view.Pointer(DxUi::PointerAction::Move, view.RowPoint(view.tree->GetFirstVisibleItemIndex() + 3u)); });
+        view.Pointer(DxUi::PointerAction::Leave, D2D1::Point2F(0.0f, 0.0f));
+        view.Frame();
+        static_cast<void>(view.Settle());
+        rest();
+        return round;
+    };
+    static_cast<void>(run()); // warm
+    const Round round = run();
+    std::cout << std::format("Tree chevron out of view ({}): in the two seconds after the scroll {} tick(s), {} pixel(s) painted, {} live byte(s) "
+                             "kept by the ticks, last freed after {} ms (0: never), scheduled {}; the next motion then keeps {} live byte(s)\n",
+                             scenario.what,
+                             round.ticks,
+                             round.painted,
+                             round.unseen,
+                             round.lastMs,
+                             round.scheduled,
+                             round.probe)
+              << std::flush;
+    bool landed = round.probe >= 500 && ! round.scheduled;
+    if (! scenario.apply)
+        landed = landed && round.ticks <= 2u && round.painted == 0u && round.unseen <= -500 && round.lastMs != 0u && round.lastMs <= 700u;
+
+    // Shown again before its settle, the chevron goes on turning: frames are asked, and it lands.
+    toggle(scenario.expand);
+    view.Frame();
+    view.Advance(16u);
+    scrollTo(600.0);
+    view.Advance(16u);
+    scrollTo(0.0);
+    Check(view.view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+          "a turning chevron scrolled back into view before its settle asks its frames again");
+    static_cast<void>(view.Settle());
+    Check(! view.TickRequested(), "and lands");
+    return landed;
+}
+inline void TestTreeChevronOutOfViewLandsAndFreesItsBlock(GraphicsFixture& gpu)
+{
+    const ChevronCase cases[]{
+        {"chevron alone", 108u, true, false}, {"expand with sliding rows", 108u, true, true}, {"collapse with sliding rows", 112u, false, true}};
+    bool landed = true;
+    for (const ChevronCase& scenario : cases)
+        landed = CheckChevronOutOfViewLands(gpu, scenario) && landed;
+    Check(landed, "a Tree's turning chevron out of view lands at its settle, unseen, and its block goes");
+}
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -1395,6 +1513,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeLookLandingDropsTheTreeAtASelection", &TestTreeLookLandingDropsTheTreeAtASelection},
     {L"TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock", &TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock},
     {L"TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock", &TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock},
+    {L"TestTreeChevronOutOfViewLandsAndFreesItsBlock", &TestTreeChevronOutOfViewLandsAndFreesItsBlock},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

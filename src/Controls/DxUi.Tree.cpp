@@ -960,6 +960,8 @@ struct Tree::Motion final
     Detail::AnimatedFloat verticalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
     std::array<Detail::AnimatedFloat, kChevronSlots> chevron{};
     std::array<uint64_t, kChevronSlots> chevronItem{};
+    // Whether the last paint drew the row of a slot's turning chevron (W3.4, as the fills and the looks below).
+    std::array<bool, kChevronSlots> chevronPainted{};
     std::array<Detail::AnimatedFloat, kHoverSlots> hover{};
     std::array<uint64_t, kHoverSlots> hoverItem{};
     // The visible row a fill was last laid on (at its start, then by each paint that draws it), which its frames repaint, and
@@ -976,11 +978,14 @@ struct Tree::Motion final
     std::array<size_t, kSelectionSlots> selectionRow{};
     std::array<bool, kSelectionSlots> selectionPainted{};
 
-    // When the last of the moving hover fills and selection looks the last paint did not draw settles, in whole milliseconds of
-    // the animation clock; 0 for none.
-    [[nodiscard]] uint64_t UnseenFadeSettleMs() const noexcept
+    // When the last of the turning chevrons, moving hover fills and selection looks the last paint did not draw settles, in
+    // whole milliseconds of the animation clock; 0 for none.
+    [[nodiscard]] uint64_t UnseenSettleMs() const noexcept
     {
         uint64_t settleMs = 0u;
+        for (size_t slot = 0u; slot < kChevronSlots; ++slot)
+            if (! chevron[slot].IsAtRest() && ! chevronPainted[slot])
+                settleMs = (std::max)(settleMs, (chevron[slot].SettleUs() + 999u) / 1'000u);
         for (size_t slot = 0u; slot < kHoverSlots; ++slot)
             if (! hover[slot].IsAtRest() && ! hoverPainted[slot])
                 settleMs = (std::max)(settleMs, (hover[slot].SettleUs() + 999u) / 1'000u);
@@ -2371,12 +2376,17 @@ void Tree::Paint(ControlHost& host) const
     // Reduced motion schedules no frames, so it never paints a transition: the rows stand in their final places at once.
     const bool animateTreeExpansion                 = ! theme.reducedMotion && HasActiveTreeExpansionAnimation() && _layoutTransition->rowCount == itemCount;
     const std::optional<size_t> hoveredVisibleIndex = _hoveredVisibleIndex;
-    // Whether this paint draws a row whose chevron still turns (W3.4): only those keep the Tree's ticks.
+    // Whether this paint draws a row whose chevron still turns (W3.4): only those keep the Tree's ticks. Each slot records
+    // whether this paint drew its row: a turning chevron it did not draw gets one tick at its settle (the end of this paint).
     bool paintedTurningChevron = false;
-    const auto isTurning       = [this, nowTickMs, &theme](uint64_t itemId) noexcept
+    if (_motion && ! verifierPaint)
+        _motion->chevronPainted.fill(false);
+    const auto isTurning = [this, nowTickMs, &theme, verifierPaint](uint64_t itemId) noexcept
     {
         // W5.4: a chevron turns until its spring.control field lands.
         const Detail::AnimatedFloat* const chevron = ! theme.reducedMotion && _motion ? _motion->TurningChevron(itemId) : nullptr;
+        if (chevron && ! verifierPaint)
+            _motion->chevronPainted[static_cast<size_t>(chevron - _motion->chevron.data())] = true;
         return chevron && Detail::AnimationClockUs(nowTickMs) < chevron->SettleUs();
     };
     // W5.4: a row's hover fill (0 none, 1 the hover fill): the fill moving for its item while it moves toward the row's own
@@ -2628,7 +2638,7 @@ void Tree::Paint(ControlHost& host) const
                 return true;
             const bool failed     = state == ModelRowState::Failed;
             const bool current    = _focusedItemId && _focusedItemId.value() == item.id;
-            paintedTurningChevron = paintedTurningChevron || isTurning(item.id); // its chevron (identity and structure) turns too
+            paintedTurningChevron = isTurning(item.id) || paintedTurningChevron; // its chevron (identity and structure) turns too
             if (! failed)
             {
                 pendingLow     = paintedPending ? (std::min)(pendingLow, visibleIndex) : visibleIndex;
@@ -2684,7 +2694,7 @@ void Tree::Paint(ControlHost& host) const
         const bool hovered           = hoveredVisibleIndex && hoveredVisibleIndex.value() == static_cast<size_t>(visibleIndex);
         const bool keyboardFocused   = current && HasFocus() && host.IsKeyboardFocusVisible();
         const float expanderProgress = theme.reducedMotion ? (item.expanded ? 1.0f : 0.0f) : GetExpanderProgress(item.id, item.expanded, nowTickMs);
-        paintedTurningChevron        = paintedTurningChevron || isTurning(item.id);
+        paintedTurningChevron        = isTurning(item.id) || paintedTurningChevron;
         const auto nominal           = g_treeNominalTextBox ? ComputeItemLayoutMetrics(host, contentRect, 0.0f, item) : TreeItemLayoutMetrics{};
         DrawTreeRow(host,
                     theme,
@@ -2938,11 +2948,11 @@ void Tree::Paint(ControlHost& host) const
                                     ShownScrollbarHot(&host, _motion ? &_motion->verticalThumbHot : nullptr, targets.thumb));
         PaintScrollbar(host, track, GetVerticalThumbRect(), visuals, ResolveScrollbarVisuals(theme, targets, targets.track, targets.thumb));
     }
-    // A moving fill or look this paint does not draw (its row scrolled out of view) asks no frames (W3.4) but one tick at its
-    // settle, which lands it unseen so that the block goes.
+    // A turning chevron, moving fill or look this paint does not draw (its row scrolled out of view) asks no frames (W3.4) but
+    // one tick at its settle, which lands it unseen so that the block goes.
     if (verifierPaint || ! guard.IsCurrent())
         return;
-    const uint64_t unseenSettleMs = _motion ? _motion->UnseenFadeSettleMs() : 0u;
+    const uint64_t unseenSettleMs = _motion ? _motion->UnseenSettleMs() : 0u;
     if (unseenSettleMs != 0u)
         MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
 }
@@ -3050,8 +3060,8 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
     // W5.4: the motion block's scrollbar fields (the hot colour) advance in one call, which repaints the Tree on a frame where
     // one moves and asks their next wake; under reduced motion they land. The chevrons' fields land at their landing instant
     // (at once under reduced motion) and ask no wake of their own: a chevron the last paint did not draw (its row collapsed
-    // away or scrolled out of the viewport) needs no frames (W3.4), its field is sampled on the host's clock, and the paint
-    // that shows its row again asks for ticks if it still turns. Once every field rests the block goes.
+    // away or scrolled out of the viewport) needs no frames (W3.4), only one tick at its settle that lands it (below); the
+    // paint that shows its row again asks for ticks if it still turns. Once every field rests the block goes.
     bool fieldsMoving          = false;
     bool chevronsTurning       = false;
     bool chevronLanded         = false;
@@ -3177,9 +3187,9 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
     }
 
     const bool more = hasActiveAnimation || scrollMoving || fieldsMoving || hoverFading || selectionFading || reorderGliding;
-    // A fill or look the last paint did not draw asks one tick at its settle, which lands it unseen and lets the block go; a
-    // frame asked for anything that still moves ticks it before that.
-    const uint64_t unseenSettleMs = _motion && ! more && GetHost() == &host ? _motion->UnseenFadeSettleMs() : 0u;
+    // A chevron, fill or look the last paint did not draw asks one tick at its settle, which lands it unseen and lets the block
+    // go; a frame asked for anything that still moves ticks it before that.
+    const uint64_t unseenSettleMs = _motion && ! more && GetHost() == &host ? _motion->UnseenSettleMs() : 0u;
     if (unseenSettleMs != 0u)
     {
         const std::weak_ptr<int> lifetime = GetLifetimeToken();

@@ -193,7 +193,8 @@ every transition that ended meanwhile shows its end (the window's own visibility
 that frame tests every motion request once). A wake that runs before that frame ticks them at its own time instead.
 
 Inside a `Tree`, a chevron whose row the last paint did not draw (collapsed away, or scrolled out of the Tree's viewport)
-keeps no frames; the paint that draws its row again asks for them.
+keeps no frames: one that is still turning asks one tick at its settle, which lands it unseen; the paint that draws its row
+again before that asks for its frames again.
 
 Hosts: a native host's "visible" is the [frame schedule](#frame-schedule)'s (minimized, hidden, hidden through an ancestor
 or `SetNativePresentationVisible(false)` hold everything, and a settle that comes due meanwhile fires once on show); a window

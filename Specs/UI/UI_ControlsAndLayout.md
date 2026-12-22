@@ -400,7 +400,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     the rotation shows, and lands about 420 ms after the change; its resting angles are unchanged. A change makes one
     start; its frames repaint the `Tree` as the old turn's did, the landing frame included, and only while the last paint
     drew a turning chevron ("Unseen motion" of `Rendering_Win32Host.md`: a chevron collapsed away or scrolled out of the
-    viewport keeps no frames and is sampled on the host's clock when shown again). Under reduced motion, before the first
+    viewport keeps no frames, asks one tick at its settle, which lands it unseen, and is sampled on the host's clock when
+    shown again before that). Under reduced motion, before the first
     paint, without a host, disabled or hidden, the chevron shows its state at once (one landing) and asks for no tick; a
     refused toggle lands its chevron where the model puts it. The rows' expand and collapse glide is unchanged ("Tree
     expansion and collapse motion").
