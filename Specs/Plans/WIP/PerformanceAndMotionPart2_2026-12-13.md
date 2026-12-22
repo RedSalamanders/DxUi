@@ -2964,6 +2964,14 @@ the corrections.
     Corrected (`69818a690` the `ComboBox` and the `TextField`; `6413dda5b` the layers file, the menu's clip, the
     Markdown syntax file's handler and the `Grid`'s test pass). Still open beside them, as said above: the width of the
     `ComboBox`'s accent, and the run of the `Menu` suite.
+  - Seen on 22 December 2026 while this section was reconciled with the remediation record (each open bullet was
+    matched to its correction, its commit checked to be in the history and the source looked at), not from the audit
+    and not changed: the glide back of `TabControl::CancelTabReorderDrag` reads the control after releasing the pointer
+    capture, with no lifetime check between. On an embedded host the release reaches the embedding window's procedure
+    (`WM_CAPTURECHANGED`), which is the application's: one that destroys the control there would be read after it. The
+    shape is old and general (every control that releases a capture and then reads itself has it), and the reach is
+    very narrow. A rule for it belongs to the input specification, not to this branch: to put to the developer with the
+    other low points, not started.
 
 ## B — Compositor (moved)
 
