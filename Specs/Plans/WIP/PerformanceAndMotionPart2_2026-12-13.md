@@ -3252,16 +3252,99 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
           forms, and the guide does not present `reducedMotionForm` yet.
       - [ ] Slice 5 with the rest of slice 6 (the controls, the `Grid` and the `Tree` keep their colour and opacity
-        fades under `Reduce`, movements land, loops rest): a worker is on it since 22 December 2026, in two commits.
-        The first names the class of motion at each place that decides whether a motion lands (the two landing rules
-        take a class; the direct questions to the policy ask for a class; the render effects are judged by what they
-        move, not by the token the caller names) and changes no behaviour. The second makes `Detail::ThemeMotionPolicy`
-        read the form, with the control motion catalog run under `Reduce` in the three themes and a theme that turns
-        between the forms in mid-motion. Slice 6 no longer waits: the corrections of the two rows glides are in.
+        fades under `Reduce`, movements land, loops rest): on the branch since 22 December 2026 in a first form
+        (`0256f2b09`, `12c23a8f6`), which an independent review found incomplete (below). Slice 6 no longer waits: the
+        corrections of the two rows glides are in.
+        - [x] First commit (`0256f2b09`), no behaviour changed: `Detail::MotionLandsAtOnce` and
+          `Detail::StateChangeLandsAtOnce` take the class of what they move, with no default, so the compiler makes
+          every caller name one (42 landing rules); every direct question to the policy names a class
+          (`ShouldAnimate()` stays in one place, the field the `ThroughputGraph` reports); the render effects are
+          judged by what they move, whatever token the application names (a transform and a clip are movements, an
+          opacity is a fade: `Detail::PolicyOfClass`, `Detail::MovedAs`); the `Slider`'s thumb size is a movement
+          although on `spring.micro`. No test was changed. The worker's runs: eleven suites and four groups of
+          `Embedded` in Debug, `Animation`, `Grid`, `Tree` and `ComboBox` in Release, all passing.
+        - [x] Second commit (`12c23a8f6`): `Detail::ThemeMotionPolicy` reads the theme's form, so under `Reduce` a
+          colour or an opacity fades on its own token, a movement lands whatever its token, and loops rest.
+          `Tree::Tick` no longer returns where movements land (it would have stopped the `Tree`'s fades). The sizes
+          that a hover or press wash carried land while the wash fades: the `Toggle` knob's diameter, the `RadioButton`
+          dot, the `Button` text offset. The marking that kept `ThemeMotionPolicy` out of line (an internal compiler
+          error at Release link time) is gone: the worker's Release build links; the conductor's Release build of the
+          merged tip is owed.
+        - [x] The control motion catalog under `Reduce`, 86 rows in three themes (246 runs), 0 wrong: Light 65 rows
+          fade, 17 land, 2 loops rest, 2 land by rule; Dark 61, 17, 2, 0; High Contrast 39, 17, 2, 22. A theme that
+          turns in mid-motion, on a `Toggle`: full motion to `Reduce` lands the knob at the next tick and the wash goes
+          on; `Reduce` to full motion changes nothing in flight; `Reduce` to `Remove` lands the fade at the next tick;
+          `Remove` to `Reduce` starts nothing.
+        - [x] Seen failing first, on the first commit: the policy a theme gives, a `Button` hover, an opacity, the
+          `Toggle`, the theme turns, the catalog (161 of 246 runs) and the render effects group. The movement and loop
+          clauses pass there by nature: the worker made `MotionPolicy::Allows` permit everything under `Reduce` and saw
+          them fail (a transform and a clip, the wheel, the `Toggle`, the theme turns, the catalog in 63 runs, the
+          `Grid` rows glide, the `Tree` reorder glide and expansion, the `Grid` pulse), then restored it.
+        - [x] The conductor's own Debug build of the merged tip, 22 December 2026: `Animation`, `Control` and
+          `NewControls` pass whole; the page transitions, render effects, unseen motion and animation request groups of
+          `Embedded` pass; the catalog shows the same counts. The control motion group stopped at one clause of a test
+          added on the branch after the worker's base ("strip: the focus ring lands at once", in the `TabControl` page
+          change test): under `Reduce` the ring is a colour in place and fades. The conductor rewrote the clause to the
+          rule (`0bbe37671`), with a comment of `DxUi.PageTransition.h` that the change made false; the group then
+          passes. Quick checks: all 7 exit 0.
+        - [x] Independent review, 22 December 2026 (read only): no blocker. It found nothing that behaves differently
+          under `Remove` or under full motion but one frame (below); no geometry that still travels under `Reduce` (the
+          sizes on fade tokens, the transforms, the clips, the marks, the chevrons, the glides and the scrolls land);
+          no field that reports motion after it landed and no fade that goes unreported; no new read after a call into
+          the application. The conductor checked each medium finding below against the code.
+          - [ ] Medium: the `Slider` loses its hover and press colour under `Reduce`. One level carries the thumb's
+            diameter and the chrome disc's colour; named a movement for the size, it lands the colour too, where a
+            `Button` beside it fades. The catalog rows expect that landing.
+          - [ ] Medium: the checked colours of the `Toggle` (track and knob), the `Checkbox` (indicator) and the
+            `RadioButton` (circle) land under `Reduce`, because they ride the field that moves the knob or the dot, on
+            `spring.control`. On the `Checkbox` that field carries colours only. By the rule (what counts is what
+            moves, not the field nor its token) they are colours in place. Put to the developer (below), and built on
+            the conductor's recommendation as a commit of its own, which is not taken if the answer is to land.
+          - [ ] Medium: in a panel whose layout transition is on, an inserted child's fade and a removed child's fade
+            land with the glides (every question the recorder and the panels' glide put to the policy asks for a
+            movement), against the recorder's own header, which says that the reduce form lands the offsets and keeps
+            the fades. The conductor's choice: the header's rule is built (the offsets land; an inserted child fades in
+            at its place with its size at its end); for a removed child the worker establishes from a picture at the
+            middle of the fade whether it reads as a cross-fade in place or is hidden under the children that took its
+            place, and lands it in the second case.
+          - [ ] Medium, texts: the new fragment says that the controls keep their hover, press and focus fades (false
+            of the `Slider`) and that `SetOpacity` fades whatever it is given (false of `PropertyMotion::Immediate`);
+            the design system's sentence and the comment on `ThemePalette::reducedMotionForm` say that colours and
+            opacities keep their fades, false of the three points above.
+          - [ ] Low: one frame differs under `Remove`. When a theme turns from full motion to `Remove` while a wash is
+            in flight and a paint runs before the next tick, the three sizes are drawn at their end with the colours
+            part way; the next tick lands all. The three corrections must apply under `Reduce` only.
+          - [ ] Low, tests: the three sizes have no test that can fail (the `Toggle` test reads the knob's travel, not
+            its diameter); the transform, clip and wheel tests, the `Tree` block and two cases of the `Grid` rows glide
+            pass on the code before the change (guards, shown able to fail only by the worker's mutation); the `Slider`
+            clause of the theme turn test was not seen failing; the test that the change removed also checked `Remove`
+            itself for a hover in flight (the value after the theme is set, the kind of wake, nothing asked after the
+            landing), which its replacement does not.
+          - Low, a suspicion the review did not confirm, the same under full motion: the `Grid`'s previous sort column
+            keeps its glyph's room until the fade lands, so its title may take its room at the end of the fade. Not
+            looked at further.
+          - Not read by the review: the bodies of four changed test files, `ProgressBar::Tick` and
+            `ThroughputGraph::Tick` line by line, High Contrast beyond the landing rules.
+        - [ ] Two correction workers are on the review's points since 22 December 2026: one on the `Slider`, the frame
+          under `Remove`, the tests and the texts, then the checked colours as a second commit; one on the panels'
+          fades.
+        - [ ] Not done: the conductor's Release build and the sanitizer on the merged tip (the next round). The worker
+          ran no focus-taking suite: the menus' motion under `Reduce` is covered by the catalog alone.
       - [ ] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
         own: it holds under every form, full motion included.
-      - [ ] Slices 7 and 8: not started. Slice 8 also owes the per-control sentences on reduced motion in the controls
-        specification and the guide, which the change above makes inexact for `Reduce`; that worker lists them.
+      - [ ] Slices 7 and 8: not started. Slice 7 waits for the two correction workers above (its gate counts the frames
+        asked under `Reduce`, which they change). Slice 8 also owes the per-control sentences on reduced motion in the
+        controls specification and the guide, which the change above makes inexact for `Reduce` (they stay true of
+        `Remove`):
+        - the guide (`docs/controls.md`): the render effects ("land at once when the user asks for reduced motion": an
+          opacity now fades), the scrolling paragraph, the `Grid` pulse and content fade ("none under reduced motion"),
+          and the rows of `ProgressBar`, `TextField`, `TooltipLayer`, `Grid` and `Expander`; the upgrade notes
+          (`docs/upgrade.md`), two sentences;
+        - the theme specification: the `MotionPolicy` sentence ("resolves immediately to the target when reduced motion
+          is enabled") and "Under reduced motion a retarget lands at once";
+        - the controls specification: every "under reduced motion" said of a colour or an opacity fade (thirteen places
+          by a line search of the worker, not read in full); those about movements, glides, scrolls and loops stay
+          true.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
@@ -3270,6 +3353,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       - `spring.control` lands under `Reduce` (a `Toggle` knob, a `Slider` thumb): it moves across pixels, and
         the gate's "ticks only for the fade duration" stays literal. The conductor reads the decision below
         as covering it (a knob's slide is a movement with no picture); told to the developer.
+      - [ ] Put to the developer on 22 December 2026: under `Reduce`, do the checked colours of a `Toggle`, a
+        `Checkbox` and a `RadioButton` fade while the knob, the dot and the marks land at once (the conductor's
+        recommendation: a colour in place fades, whatever field carries it), or land with them? Example: a `Toggle`
+        turned on shows its knob at the right at once and its track going from grey to the accent colour over about a
+        tenth of a second, as its hover wash does. Built on the recommendation as a commit of its own.
       - The `Reduce` page cross-fade lasts `curve.fade`'s 140 ms, not `curve.page`'s 250 ms that the test seam
         uses today: this is the item's own text ("a `curve.fade` cross-fade"), so it is not put as a question.
       - [x] Decided by the developer on 21 December 2026 ("Yes, land at once"): a spatial motion with no picture
