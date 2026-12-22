@@ -1171,29 +1171,178 @@ void TestWashSizesLandWhileColorsFadeUnderReduce()
     Require(failed == 0u, "under reduce a frame in the middle of a wash paints its size at its end and its color in between");
 }
 
-// The theme turns from full motion with a wash in flight and a frame is painted before the next tick lands it: under Remove
-// that frame is the one full motion paints there, its sizes and its colors part way together.
-void TestThemeTurnToRemovePaintsAWashInFlightAsItWas()
+// A Slider on a windowless host at a held clock, painted: the rectangles its paint draws the thumb and the touch halo in.
+struct SliderSizeScene final
 {
-    size_t failed = 0u;
-    for (const bool press : {false, true})
+    static constexpr uint64_t kStartMs = 1'000'000u;
+    enum class Change : uint8_t
     {
-        PaintedWashScene scene(MakeAnimatedTestThemePalette(true));
-        scene.Wash(press);
-        scene.Tick(16u);
-        const PaintedWashScene::Frame moving = scene.Capture();
-        scene.window.Host().SetTheme(PaintedWashScene::Plain(MakeReducedThemeForTest(DxUi::MotionMode::Remove)));
-        const PaintedWashScene::Frame turned = scene.Capture();
-        for (size_t index = 0u; index < PaintedWashScene::kNames.size(); ++index)
-            if (turned.carried[index] != moving.carried[index] || turned.color[index] != moving.color[index])
-            {
-                ++failed;
-                std::cout << "  " << (press ? "press" : "hover") << ", " << PaintedWashScene::kNames[index] << ": " << moving.carried[index] << " DIP, "
-                          << turned.carried[index] << " after the turn FAILED\n";
-            }
-        failed += turned.pixels == moving.pixels ? 0u : 1u;
+        Hover,
+        MousePress,
+        TouchPress,
+        TouchRelease,
+    };
+    static constexpr std::array<const char*, 4u> kNames{"hover", "mouse press", "touch press", "touch release"};
+    // Of a frame: the diameters, DIP, and the level of the colors (0 at rest, 1 hovered or pressed, as the control reports it).
+    struct Frame final
+    {
+        float thumb = 0.0f;
+        float halo  = 0.0f;
+        float hover = 0.0f;
+        float press = 0.0f;
+        float touch = 0.0f;
+    };
+    DxUi::WindowHost host;
+    DxUi::Slider* slider = nullptr;
+
+    explicit SliderSizeScene(const DxUi::ThemePalette& theme)
+    {
+        using namespace DxUi;
+        host.SetTheme(theme);
+        auto root = std::make_unique<Panel>();
+        slider    = root->AddChild<Slider>();
+        slider->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 48.0f));
+        slider->SetValue(50.0);
+        host.SetRoot(std::move(root));
+        MarkPaintedForTest(*slider);
+        Tick(0u);
     }
-    Require(failed == 0u, "the frame between a turn to remove and its tick paints a wash in flight as full motion painted it");
+    SliderSizeScene(const SliderSizeScene&)            = delete;
+    SliderSizeScene& operator=(const SliderSizeScene&) = delete;
+    SliderSizeScene(SliderSizeScene&&)                 = delete;
+    SliderSizeScene& operator=(SliderSizeScene&&)      = delete;
+    ~SliderSizeScene()
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    }
+    // Ticks at `offsetMs`; whether the host asks for more.
+    bool Tick(uint64_t offsetMs)
+    {
+        host.DebugSetAnimationClockForTest(kStartMs + offsetMs);
+        static_cast<void>(host.DebugAnimationTickForTest(kStartMs + offsetMs));
+        return host.DebugGetFrameScheduleWakeForTest().kind != 0u;
+    }
+    void Make(Change change)
+    {
+        const D2D1_RECT_F thumb    = slider->DebugGetThumbRect();
+        const D2D1_POINT_2F centre = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
+        if (change == Change::Hover)
+        {
+            slider->OnHoverChanged(host, true);
+            return;
+        }
+        host.DebugSetPointerDevice(change == Change::MousePress ? DxUi::PointerDevice::Mouse : DxUi::PointerDevice::Touch);
+        if (change == Change::TouchRelease)
+            Require(slider->OnMouseUp(host, centre, false, 0), "the touch drag ends");
+        else
+            Require(slider->OnMouseDown(host, centre, false, 0), "a press grabs the thumb");
+    }
+    [[nodiscard]] Frame Read() const
+    {
+        const auto width = [](const D2D1_RECT_F& rect) { return rect.right - rect.left; };
+        return Frame{width(slider->DebugGetThumbRect()),
+                     width(slider->DebugGetTouchHaloRect()),
+                     slider->DebugGetHoverAnimationProgress(),
+                     slider->DebugGetPressAnimationProgress(),
+                     slider->DebugGetTouchHaloProgress()};
+    }
+};
+
+// The theme turns to Remove with a wash in flight and a frame is painted before the next tick lands it: the sizes the wash
+// carries are at their end in that frame, so none goes back from it after a turn from Reduce; the colors are where they were, and
+// the tick lands them.
+void TestThemeTurnToRemoveNeverTakesAWashSizeBackFromItsEnd()
+{
+    using DxUi::MotionMode;
+    size_t failed = 0u;
+    for (const bool reduce : {true, false})
+    {
+        const DxUi::ThemePalette from = reduce ? MakeReducedThemeForTest(MotionMode::Reduce) : MakeAnimatedTestThemePalette(true);
+        const char* const turn        = reduce ? "Reduce to Remove, " : "Full to Remove, ";
+        for (const bool press : {false, true})
+        {
+            PaintedWashScene scene(from);
+            const PaintedWashScene::Frame start = scene.Capture();
+            scene.Wash(press);
+            scene.Tick(16u);
+            const PaintedWashScene::Frame before = scene.Capture();
+            scene.window.Host().SetTheme(PaintedWashScene::Plain(MakeReducedThemeForTest(MotionMode::Remove)));
+            const PaintedWashScene::Frame turned = scene.Capture();
+            scene.Tick(24u);
+            const PaintedWashScene::Frame landed = scene.Capture();
+            Require(scene.window.Host().DebugGetFrameScheduleWakeForTest().kind == 0u, "the tick after the turn lands the wash");
+            for (size_t index = 0u; index < PaintedWashScene::kNames.size(); ++index)
+            {
+                if (press && index == 3u)
+                    continue;                                                                        // the Slider's press is a drag: below
+                const bool carries = std::fabs(landed.carried[index] - start.carried[index]) > 0.5f; // the hover moves no Button text
+                const bool ended   = std::fabs(before.carried[index] - landed.carried[index]) < 0.1f;
+                const bool colors  = turned.color[index] == before.color[index] && turned.color[index] != landed.color[index];
+                const bool held    = carries == (press || index != 2u) && ended == (reduce || ! carries) &&
+                                     std::fabs(turned.carried[index] - landed.carried[index]) < 0.1f && colors;
+                failed += held ? 0u : 1u;
+                std::cout << "  " << turn << (press ? "press" : "hover") << ", " << PaintedWashScene::kNames[index] << ": " << before.carried[index] << ", "
+                          << turned.carried[index] << " after the turn, " << landed.carried[index] << " landed; its wash " << before.color[index] << ", "
+                          << turned.color[index] << ", " << landed.color[index] << (held ? "\n" : " FAILED\n");
+            }
+        }
+        using Change = SliderSizeScene::Change;
+        for (const Change change : {Change::Hover, Change::MousePress, Change::TouchPress, Change::TouchRelease})
+        {
+            SliderSizeScene scene(from);
+            if (change == Change::TouchRelease)
+            {
+                scene.Make(Change::TouchPress);
+                Require(! scene.Tick(2'000u), "the touch press has landed before its release");
+            }
+            const uint64_t atMs = change == Change::TouchRelease ? 2'000u : 0u;
+            scene.Make(change);
+            Require(scene.Tick(atMs + 16u), "the slider's wash is in flight when the theme turns");
+            const SliderSizeScene::Frame before = scene.Read();
+            scene.host.SetTheme(MakeReducedThemeForTest(MotionMode::Remove));
+            const SliderSizeScene::Frame turned = scene.Read();
+            const bool asks                     = scene.Tick(atMs + 24u);
+            const SliderSizeScene::Frame landed = scene.Read();
+            const auto isNear                   = [](float left, float right) { return std::fabs(left - right) < 0.01f; };
+            const bool held                     = isNear(turned.thumb, landed.thumb) && isNear(turned.halo, landed.halo) && ! asks &&
+                                                  (! reduce || (isNear(before.thumb, landed.thumb) && isNear(before.halo, landed.halo))) &&
+                                                  (reduce || ! isNear(before.thumb, landed.thumb) || ! isNear(before.halo, landed.halo));
+            failed += held ? 0u : 1u;
+            std::cout << "  " << turn << "the Slider's " << SliderSizeScene::kNames[static_cast<size_t>(change)] << ": thumb " << before.thumb << ", "
+                      << turned.thumb << ", " << landed.thumb << "; halo " << before.halo << ", " << turned.halo << ", " << landed.halo
+                      << (held ? "\n" : " FAILED\n");
+        }
+    }
+    Require(failed == 0u, "a size a wash carries is at its end from the turn to remove on, and its color lands with the next tick");
+}
+
+// The same turn with a RadioButton hovered and checked at the same time: its dot, which grows with both, is no smaller after it.
+void TestThemeTurnToRemoveKeepsAGrowingDotAtLeastAsLarge()
+{
+    // A white dot on a black circle, checked or not.
+    const auto plain = [](DxUi::ThemePalette theme)
+    {
+        theme.inputFill = theme.selectionFill = D2D1::ColorF(0.0f, 0.0f, 0.0f);
+        theme.selectionText                   = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+        return theme;
+    };
+    size_t failed = 0u;
+    for (const uint64_t atMs : {56u, 64u, 72u, 80u, 96u, 112u})
+    {
+        PaintedWashScene scene(plain(MakeAnimatedTestThemePalette(true)));
+        scene.radio->SetChecked(false);
+        scene.Tick(1'000u);
+        scene.radio->SetChecked(true);
+        ExposedToggle::Hover(*scene.radio, scene.window.Host());
+        scene.Tick(1'000u + atMs);
+        const float before = scene.Capture().carried[1];
+        scene.window.Host().SetTheme(plain(PaintedWashScene::Plain(MakeReducedThemeForTest(DxUi::MotionMode::Remove))));
+        const float turned = scene.Capture().carried[1];
+        const bool held    = turned >= before - 0.02f;
+        failed += held ? 0u : 1u;
+        std::cout << "  at " << atMs << " ms: " << before << " DIP, " << turned << " after the turn" << (held ? "\n" : " FAILED\n");
+    }
+    Require(failed == 0u, "a turn to remove takes no size from a dot that grows");
 }
 
 // A Button hover in flight when the theme turns to Remove: it shows what it showed until the next tick, which lands it and asks
@@ -1466,8 +1615,8 @@ void TestCheckedColorsFadeWhileTheirMarksLandUnderReduce()
     Require(failed == 0u, "under reduce a checked change fades its colors and shows the knob, the dot and the mark at their end");
 }
 
-// The theme turns between the forms with the checked change of a Toggle in flight: the token the change started on says what it
-// moves, so the knob never steps back.
+// The theme turns between the forms with a checked change in flight: the token the change started on says what it moves, so
+// neither the Toggle's knob nor the RadioButton's dot ever steps back.
 void TestThemeTurnsWithAToggleCheckedChangeInFlight()
 {
     using namespace DxUi;
@@ -1529,10 +1678,24 @@ void TestThemeTurnsWithAToggleCheckedChangeInFlight()
         const PaintedCheckedScene::Frame start = t.start;
         Require(isNear(t.turned.placed[0], start.placed[0] + knobGoes) && t.turned.color[0] == t.before.color[0],
                 "Reduce to Remove: until the next tick the knob stays at its place");
+        Require(t.turned.placed[1] == t.before.placed[1] && t.turned.color[1] == t.before.color[1], "Reduce to Remove: and the dot has its size");
         Require(! scene.Tick(40u), "Reduce to Remove: the next tick lands the fade");
         const PaintedCheckedScene::Frame landed = scene.Capture();
+        Require(isNear(t.before.placed[1], landed.placed[1]) && landed.placed[1] > 8.0f, "Reduce to Remove: the size it has at its end");
         static_cast<void>(scene.Tick(2'000u));
         Require(landed.color[0] == scene.Capture().color[0], "Reduce to Remove: the colors are at their end");
+    }
+    {
+        PaintedCheckedScene scene(full, false);
+        const Turned t                         = turn(scene, remove);
+        const PaintedCheckedScene::Frame start = t.start;
+        Require(t.before.placed[0] > start.placed[0] + 0.7f && t.before.placed[0] < start.placed[0] + knobGoes - 0.7f, "with full motion the knob travels");
+        Require(t.turned.placed[0] == t.before.placed[0] && t.turned.placed[1] == t.before.placed[1] && t.turned.color == t.before.color,
+                "Full to Remove: the turn itself moves neither the knob nor the dot");
+        Require(! scene.Tick(40u), "Full to Remove: the next tick lands the change");
+        const PaintedCheckedScene::Frame landed = scene.Capture();
+        Require(isNear(landed.placed[0], start.placed[0] + knobGoes) && landed.placed[1] > t.before.placed[1] + 0.7f,
+                "Full to Remove: the knob and the dot are at their end");
     }
     {
         PaintedCheckedScene scene(remove, false);
@@ -3331,7 +3494,8 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestRenderTransformAndClipLandAtOnceUnderReduce);
     DXUI_RUN_TEST(TestToggleWashAndCheckedColorsFadeUnderReduce);
     DXUI_RUN_TEST(TestWashSizesLandWhileColorsFadeUnderReduce);
-    DXUI_RUN_TEST(TestThemeTurnToRemovePaintsAWashInFlightAsItWas);
+    DXUI_RUN_TEST(TestThemeTurnToRemoveNeverTakesAWashSizeBackFromItsEnd);
+    DXUI_RUN_TEST(TestThemeTurnToRemoveKeepsAGrowingDotAtLeastAsLarge);
     DXUI_RUN_TEST(TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove);
     DXUI_RUN_TEST(TestThemeTurnsBetweenTheMotionForms);
     DXUI_RUN_TEST(TestCheckedColorsFadeWhileTheirMarksLandUnderReduce);

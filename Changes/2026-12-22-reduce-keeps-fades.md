@@ -7,7 +7,8 @@
   - `SetRenderTransform` and `SetClip` land under `Reduce` whatever `PropertyMotion` they are given; `SetOpacity`
     fades under each of them but `PropertyMotion::Immediate`, which lands at once.
   - A size or a place that changes with a wash is at its end from the first frame of the fade: the `Toggle`'s knob, the
-    `RadioButton`'s dot, a pressed `Button`'s text, the `Slider`'s thumb.
+    `RadioButton`'s dot, a pressed `Button`'s text, the `Slider`'s thumb. It stays there when the theme turns to `Remove`
+    during the fade; after a turn from full motion during a wash the next frame shows it at its end.
   - The checked colors of `Toggle`, `Checkbox` and `RadioButton` fade too, on `spring.micro`, while the knob, the dot
     and the marks are at their end from the first frame.
   - A child added to a `StackPanel`, `FlexPanel` or `FormPanel` whose layout transition is on fades in at its final

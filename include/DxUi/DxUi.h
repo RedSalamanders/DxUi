@@ -3623,8 +3623,8 @@ private:
     [[nodiscard]] float MotionValueOf(MotionField field) const noexcept;
     // A field's value at its last Tick, as the Debug… readers report it (the start before any Tick), as Button's do.
     [[nodiscard]] float DebugMotionValueOf(MotionField field) const noexcept;
-    // The Thumb level the thumb's diameter and the touch halo's size are drawn at: its target under MotionMode::Reduce, where
-    // only the colors of the level fade (W5.14), else its value.
+    // The Thumb level the thumb's diameter and the touch halo's size are drawn at: its target where the motion
+    // policy refuses movements (under MotionMode::Reduce only the colors of the level fade, W5.14), else its value.
     [[nodiscard]] float ThumbSizeLevel() const noexcept;
     // Moves the Thumb field to the level `target`, or the Focus field to 1 or 0, under spring.micro: at once with no motion
     // without a host, before the first paint on it, on a hidden or disabled slider, under MotionMode::Remove, and in High

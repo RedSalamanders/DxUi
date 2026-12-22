@@ -4748,9 +4748,11 @@ void Button::Paint(ControlHost& host) const
                                     0.0f);
     };
     ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
-    // The text's offset is a movement: under MotionMode::Reduce, where the wash fades, it is at its end. (Under Remove the next
-    // tick lands both; a frame painted before it shows both part way.)
-    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && Detail::HostMotionPolicy(host).Mode() == MotionMode::Reduce)
+    // The text's offset is a movement. Wherever the policy refuses movements, a size or a place that a wash carries is at its
+    // end: under MotionMode::Reduce while the colors fade, and under Remove in a frame painted between a turn of the theme and the
+    // tick that lands the colors. (A size at its end one frame before its color is a landing one frame early; a size that goes
+    // back from its end, as it would when the theme turns from Reduce to Remove, is a step back.)
+    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
     {
         const ButtonVisualStyle ended = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, false);
         style.textOffsetXDip          = ended.textOffsetXDip;
@@ -5573,10 +5575,10 @@ void Toggle::Paint(ControlHost& host) const
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     // Knob diameter by state, 12 rest, 14 hover, 10 pressed (spec §3.5), continuous with the hover and press progress (W5.4).
-    // A size is a movement: under MotionMode::Reduce, where the wash fades, it is at its end (as Button::Paint's text offset).
+    // A size is a movement: where the policy refuses movements it is at its end (the rule at Button::Paint's text offset).
     if (IsEnabled())
     {
-        const bool sizeMoves  = Detail::HostMotionPolicy(host).Mode() != MotionMode::Reduce;
+        const bool sizeMoves  = Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
         const float hoverSize = sizeMoves ? hoverProgress : MotionRestProgress(MotionField::Hover);
         const float pressSize = sizeMoves ? pressProgress : MotionRestProgress(MotionField::Press);
         style.knobDiameter    = std::lerp(12.0f + 2.0f * hoverSize, 10.0f, Detail::ClampProgress(pressSize));
@@ -5980,16 +5982,17 @@ void RadioButton::Paint(ControlHost& host) const
                                     checkedProgress);
     };
     RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
-    // The dot's size is a movement: under MotionMode::Reduce, where the wash fades, it is at its end (as Button::Paint's text
+    // The dot's size is a movement: where the policy refuses movements it is at its end (the rule at Button::Paint's text
     // offset), and so it is while the checked change is a fade of the colors alone.
     const float dotPlace = CheckedPlaceProgress(host);
-    const bool reduced   = Detail::HostMotionPolicy(host).Mode() == MotionMode::Reduce;
+    const bool reduced   = ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
     if ((reduced && (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress))) || CheckedFades())
     {
         const auto sized      = resolveWith(reduced ? hoverRest : hoverProgress, focusRest);
         const float pressSize = reduced ? MotionRestProgress(MotionField::Press) : Detail::ClampProgress(pressProgress);
-        const bool dotShown   = dotPlace >= 0.5f;
-        style.dotDiameterDip  = std::lerp(sized(false, dotShown).dotDiameterDip, sized(true, dotShown).dotDiameterDip, pressSize);
+        // Of the look the change goes to: half way of a dot that still grows, the size of the look it leaves is the smaller one.
+        const bool dotShown  = MotionRestProgress(MotionField::Checked) >= 0.5f;
+        style.dotDiameterDip = std::lerp(sized(false, dotShown).dotDiameterDip, sized(true, dotShown).dotDiameterDip, pressSize);
     }
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
@@ -8227,8 +8230,9 @@ float Slider::DebugMotionValueOf(MotionField field) const noexcept
 
 float Slider::ThumbSizeLevel() const noexcept
 {
+    // Where the policy refuses movements a size is at its end (the rule at Button::Paint's text offset).
     const ControlHost* const host = GetHost();
-    return host && Detail::HostMotionPolicy(*host).Mode() == MotionMode::Reduce ? MotionRest(MotionField::Thumb) : MotionValueOf(MotionField::Thumb);
+    return host && ! Detail::HostMotionPolicy(*host).Allows(MotionClass::Spatial) ? MotionRest(MotionField::Thumb) : MotionValueOf(MotionField::Thumb);
 }
 
 void Slider::MoveMotion(MotionField field, float target) noexcept
@@ -8626,7 +8630,8 @@ void Slider::Paint(ControlHost& host) const
             thumbFill = look.press > 0.0f ? Detail::MixMotionColor(theme.accentHover, theme.accentPressed, look.press)
                                           : Detail::MixMotionColor(theme.accent, theme.accentHover, look.hover);
     }
-    // The halo's opacity fades with the level; the High Contrast ring has none, only its size.
+    // The halo's opacity fades with the level of a press. (Of a release under MotionMode::Reduce nothing shows: the halo's size is
+    // at rest at once, and the opaque chrome disc covers the rest of the fade.) The High Contrast ring has none, only its size.
     const float touch           = theme.highContrast ? ResolveSliderThumbLook(ThumbSizeLevel()).halo : look.halo;
     const float trackRadius     = kSliderTrackThicknessDip * 0.5f;
     const D2D1_COLOR_F noStroke = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
