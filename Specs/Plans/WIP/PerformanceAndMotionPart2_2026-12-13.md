@@ -3914,6 +3914,21 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] A worker builds it since 22 December 2026, in four commits (the state colours land; the colours a
           movement carries are painted at their end; the catalog's rows; the texts), on the tip that holds the
           follow-up on the `Slider` and the checked colours.
+          - [ ] Stopped by a reboot on 22 December 2026, UNFINISHED and NOT on this branch: one commit of work in
+            progress on the worker's branch `pm2/high-contrast-colors-land` (fifteen files: the state colours land,
+            with the catalog's expectations they need). None of the four commits is finished. By the worker's report,
+            in Debug only and not checked by the conductor: its new tests for a wash, a travel and a turn of the theme
+            fail on the unchanged library; in High Contrast under `Reduce` the catalog's rows go from 43 that fade, 13
+            that land, 2 loops at rest and 22 that land by rule, to 3, 17, 2 and 58; Light and Dark unchanged.
+          - [ ] TO EXAMINE before anything of it is accepted: with the change, `Animation` failed in its only whole run
+            (on the window host, the release of the row "NumericStepper decrease button press" gave 2 landings where 1
+            was expected), and the worker then made the catalog's check for the release of a press row accept "at
+            least" the expected number, saying the second landing is the hover: its guess, not verified. That is a
+            weakened check; the real cause comes first. `Animation` has not been run whole since.
+          - Not done: the colours a movement carries (`Toggle`, `Checkbox`, `RadioButton`, the `PageIndicator` dot),
+            prepared and not applied; the texts, prepared and never run; the other suites and groups, Release and the
+            sanitizer; a tooltip check and a page cross-fade check in High Contrast under full motion; the `MenuBar`
+            item and the menu popup highlight, owed to a focus-taking run. A fresh worker continues from that commit.
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
