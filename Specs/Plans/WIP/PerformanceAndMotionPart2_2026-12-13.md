@@ -63,6 +63,10 @@ The developer's decisions, in the developer's words where they have a name; each
   of two audits, of this branch and of `main`, are verified against the code, and those that hold are corrected on
   this branch, each with its test, BEFORE any other item of this plan is started. The two audits are merged in
   [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md), which holds each finding's status.
+  Done on 22 December 2026: the corrections are on this branch and proven on the merged tip (that file's last
+  section). Left there, each with its reason: the measurement files and the prepared rows (the developer's
+  decisions), the `Expander`'s stale visibility, the `ComboBox` accent's width at tiny sizes, and the audits'
+  simplifications (none started). The plan goes on from there.
 - **Default presentation mode**: still the developer's to decide (`A5` of part 1; `W5.9`–`W5.11`).
 
 ## Order of work
@@ -3011,8 +3015,23 @@ the corrections.
       reads outside the `Grid` and the `Tree` routed through the policy; (4) pages under `Reduce` and the tile;
       (5) fades kept under `Reduce`; (6) the `Grid` and the `Tree`; (7) the counter and the gate; (8) the
       normative texts, the tokens and the guideline.
-    - [ ] Slices 1 and 2: a worker has them since 21 December 2026, as two commits, tests first. They touch no
-      file of the `Grid`, the `Tree` or the compositor layers. Until slice 5, `Reduce` shows as `Remove` does.
+    - [ ] Slices 1 and 2 are on the branch since 22 December 2026, integrated once the audit corrections were proven:
+      `7e94bd618` (the type) and `26a03ca46` (the scan). They touch no file of the `Grid`, the `Tree` or the compositor
+      layers. Until slice 5, `Reduce` shows as `Remove` does.
+      - The type: public `MotionMode` and `MotionClass` in `include/DxUi/FrameRuntime.h`, the field
+        `ThemePalette::reducedMotionForm` (`Remove` by default, read only while `reducedMotion` is on) and the header
+        capability `DXUI_HAS_MOTION_MODES` in `include/DxUi/DxUi.h`; one fragment. Read in the worker's logs: its three
+        new tests (`TestMotionPolicyModesAndClasses`, `TestMotionValuesUnderReduceFollowTheirClass`,
+        `TestButtonHoverLandsAtOnceUnderReduce`) did not compile before (the policy header did not exist: a weak
+        "before") and pass after in Debug, in Release and under the sanitizer; `Animation`, `Control`, `NewControls`
+        and `Embedded` pass whole in Debug on its base. Its experiment: with every reduced theme forced to `Reduce`,
+        the suites `ComboBox`, `Control`, `EditorControls`, `Grid`, `NewControls`, `Tooltip` and `Tree` pass unchanged,
+        and `Animation` fails only in the test of the policy's own mode: `Reduce` shows as `Remove` does.
+      - The scan: kind `R` of the motion core's tooling test, 11 of 18 before its code and 18 of 18 after. On the
+        merged tip it finds 43 functions and 60 places, exactly its allow list: the audit corrections added no direct
+        read of reduced motion.
+      - [ ] Owed: an independent review of the public addition (started on 22 December 2026, read only), and the suites
+        on the merged tip in the three configurations, with the next round.
     - [ ] Slices 3 to 8: not started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
