@@ -2,6 +2,7 @@
 
 #include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.RetainedCaches.h"
 #include "TextClipboard.h"
 #include "TextStoreTarget.h"
@@ -2168,7 +2169,7 @@ void ControlHost::Detach(bool processExit) noexcept
 void ControlHost::SetTheme(const ThemePalette& palette) noexcept
 {
     const bool densityChanged       = _palette.density != palette.density;
-    const bool reducedMotionChanged = _palette.reducedMotion != palette.reducedMotion;
+    const bool reducedMotionChanged = Detail::ThemeMotionPolicy(_palette).Mode() != Detail::ThemeMotionPolicy(palette).Mode();
     // Density changes hit geometry. A theme assigned while painting also invalidates that mixed-palette frame;
     // ordinary color-only changes keep paint-dirty pointer dispatch available until preparation.
     if (densityChanged || IsRenderStageActive())
@@ -3365,7 +3366,7 @@ bool ControlHost::IsCaretOwner(const Control& control) const noexcept
 bool ControlHost::CaretBlinks() const noexcept
 {
     const CaretClock& clock = _caretClock;
-    return clock.editable && clock.blinkTimeMs != 0u && clock.blinkTimeMs != INFINITE && ! _palette.reducedMotion;
+    return clock.editable && clock.blinkTimeMs != 0u && clock.blinkTimeMs != INFINITE && Detail::ThemeMotionPolicy(_palette).Allows(MotionClass::Loop);
 }
 
 namespace

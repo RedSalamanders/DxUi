@@ -3,6 +3,7 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.PointerContacts.h"
 
 #include <Windows.h>
@@ -707,7 +708,7 @@ bool ScrollFeelAccess::AdvanceScrollPanel(ScrollPanel& panel, ControlHost& host,
                    static_cast<double>(panel._scrollOffsetDip),
                    static_cast<double>(panel.GetScrollableExtent()),
                    static_cast<double>((std::max)(0.0f, bounds.bottom - bounds.top)));
-    static_cast<void>(panel._scrollFeel->vertical.Advance(nowTickMs * 1'000u, MotionPolicy{host.GetTheme().reducedMotion}));
+    static_cast<void>(panel._scrollFeel->vertical.Advance(nowTickMs * 1'000u, Detail::ThemeMotionPolicy(host.GetTheme())));
     panel.ApplyScrollMotion(host, nowTickMs * 1'000u);
     return ! lifetime.expired() && panel._scrollFeel && panel._scrollFeel->vertical.IsMoving();
 }

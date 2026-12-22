@@ -2,6 +2,7 @@
 
 #include "DxUi.AccessibilityTextUnits.h"
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.RetainedCaches.h"
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichEditorAccessibilityAccess.h"
@@ -15533,7 +15534,7 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
         }
     }
     // The expansion animates in the Tree that changed: it asks for its own ticks.
-    if (stateChanged && ! host->GetTheme().reducedMotion && ! lifetime.expired())
+    if (stateChanged && Detail::ThemeMotionPolicy(host->GetTheme()).Allows(MotionClass::Spatial) && ! lifetime.expired())
     {
         MotionScheduleAccess::RequestTree(*host, *tree);
     }

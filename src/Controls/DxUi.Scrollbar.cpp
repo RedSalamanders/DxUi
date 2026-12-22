@@ -34,8 +34,9 @@ namespace
     visuals.track = theme.scrollbarTrack;
     visuals.thumb = theme.scrollbarThumb;
 
-    const float resolvedTrackStrength = ClampUnit(theme.reducedMotion ? targets.track : trackHotStrength);
-    const float resolvedThumbStrength = ClampUnit(theme.reducedMotion ? targets.thumb : thumbHotStrength);
+    const bool hotColorsFade          = Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade);
+    const float resolvedTrackStrength = ClampUnit(hotColorsFade ? trackHotStrength : targets.track);
+    const float resolvedThumbStrength = ClampUnit(hotColorsFade ? thumbHotStrength : targets.thumb);
 
     if (resolvedTrackStrength > 0.0f)
     {

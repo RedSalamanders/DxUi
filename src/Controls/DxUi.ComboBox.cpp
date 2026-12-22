@@ -1272,7 +1272,8 @@ void ComboBox::PaintOverlay(ControlHost& host) const
     // A highlight in flight mixes the row's fill and its text between their looks without and with the highlight (the text turns
     // with its fill), drawn through the paint's transition brushes. This paint records the row it lays each moving highlight on
     // (its frames repaint that row) and whether it drew it, and asks the frames of a highlight it shows again (W3.4).
-    const bool highlightsMove = ! theme.reducedMotion && ! theme.highContrast && ! theme.rainbowMode && ! PopupMaterialBlurs(theme) && _motion &&
+    const bool highlightsMove = Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade) && ! theme.highContrast && ! theme.rainbowMode &&
+                                ! PopupMaterialBlurs(theme) && _motion &&
                                 std::ranges::any_of(_motion->highlight, [](const Detail::AnimatedFloat& highlight) noexcept { return ! highlight.IsAtRest(); });
     bool highlightPaintedBefore = false;
     if (_motion && ! verifierPaint)
@@ -2420,9 +2421,9 @@ bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
     if (_motion && GetHost() == &host)
     {
         const ThemePalette& theme = host.GetTheme();
-        const bool lands          = theme.reducedMotion || theme.highContrast || theme.rainbowMode || PopupMaterialBlurs(theme) || ! _open;
-        const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
         const MotionPolicy policy = Detail::HostMotionPolicy(host);
+        const bool lands          = ! policy.Allows(MotionClass::Fade) || theme.highContrast || theme.rainbowMode || PopupMaterialBlurs(theme) || ! _open;
+        const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
         for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
         {
             Detail::AnimatedFloat& highlight = _motion->highlight[slot];

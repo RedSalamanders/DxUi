@@ -35,7 +35,7 @@ namespace
 // theme's reduced motion says.
 [[nodiscard]] MotionPolicy GlidePolicy(const ControlHost& host) noexcept
 {
-    return MotionPolicy{host.GetTheme().reducedMotion && Detail::LayoutGlideFrozenProgress() < 0.0f};
+    return Detail::LayoutGlideFrozenProgress() < 0.0f ? Detail::ThemeMotionPolicy(host.GetTheme()) : MotionPolicy{false};
 }
 } // namespace
 

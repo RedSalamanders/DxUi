@@ -6622,7 +6622,7 @@ void ProgressBar::OnBoundsChanged() noexcept
 D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& theme) const noexcept
 {
     const ProgressTrack progressTrack = ComputeProgressTrack(GetBounds(), true, _trackHeightDip);
-    auto rect = ComputeIndeterminateSegmentRect(progressTrack.rect, ResolveIndeterminatePhase(MotionPolicy{theme.reducedMotion}, GetShownSweepPhase()));
+    auto rect = ComputeIndeterminateSegmentRect(progressTrack.rect, ResolveIndeterminatePhase(Detail::ThemeMotionPolicy(theme), GetShownSweepPhase()));
     if (IsRightToLeft())
     {
         const auto bounds = GetBounds();
@@ -7630,7 +7630,7 @@ ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
 void ThroughputGraph::Paint(ControlHost& host) const
 {
     const ThemePalette& palette = host.GetTheme();
-    _lastReducedMotion          = palette.reducedMotion;
+    _lastReducedMotion          = ! Detail::ThemeMotionPolicy(palette).ShouldAnimate();
     _lastHighContrast           = palette.highContrast;
     _lastBandPaintMetrics       = {};
 
@@ -15735,7 +15735,7 @@ namespace
 }
 [[nodiscard]] MotionPolicy ScrollMotionPolicy(const ControlHost& host) noexcept
 {
-    return MotionPolicy{host.GetTheme().reducedMotion};
+    return Detail::ThemeMotionPolicy(host.GetTheme());
 }
 } // namespace
 

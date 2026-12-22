@@ -233,60 +233,12 @@
       "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
     },
     {
-      "file": "src/Controls/DxUi.Accessibility.cpp",
-      "symbol": "AccessibilityProvider::ExecuteExpandOnWindowThread",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.ComboBox.cpp",
-      "symbol": "ComboBox::PaintOverlay",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.ComboBox.cpp",
-      "symbol": "ComboBox::Tick",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.Controls.cpp",
-      "symbol": "ProgressBar::DebugGetIndeterminateSegmentRect",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
       "file": "src/Controls/DxUi.Controls.cpp",
       "symbol": "ThroughputGraph::GetDebugState",
       "identifier": "reducedMotion",
       "kind": "R",
       "count": 1,
       "reason": "write: fills the debug state's own field of that name from a member; it reads no theme"
-    },
-    {
-      "file": "src/Controls/DxUi.Controls.cpp",
-      "symbol": "ThroughputGraph::Paint",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.Controls.cpp",
-      "symbol": "ScrollMotionPolicy",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
     },
     {
       "file": "src/Controls/DxUi.Menu.cpp",
@@ -305,76 +257,12 @@
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
-      "file": "src/Controls/DxUi.PanelLayoutGlide.cpp",
-      "symbol": "GlidePolicy",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.RichTextEditor.cpp",
-      "symbol": "RichTextEditor::InvokeSemanticCodeCopy",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.RichTextEditor.cpp",
-      "symbol": "RichTextEditor::Tick",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 2,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.RichTextEditor.cpp",
-      "symbol": "RichTextEditor::OnMouseWheel",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.Scrollbar.cpp",
-      "symbol": "ResolveScrollbarVisuals",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 2,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.ScrollMotion.cpp",
-      "symbol": "ScrollFeelAccess::AdvanceScrollPanel",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
       "file": "src/Controls/DxUi.Theme.cpp",
       "symbol": "MakeDefaultThemePalette",
       "identifier": "reducedMotion",
       "kind": "R",
       "count": 1,
       "reason": "write: the system setting (SPI_GETCLIENTAREAANIMATION) turns reduction on in the default theme"
-    },
-    {
-      "file": "src/Controls/DxUi.WindowHost.cpp",
-      "symbol": "ControlHost::SetTheme",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 2,
-      "reason": "routed through the policy in a later change of W5.14"
-    },
-    {
-      "file": "src/Controls/DxUi.WindowHost.cpp",
-      "symbol": "ControlHost::CaretBlinks",
-      "identifier": "reducedMotion",
-      "kind": "R",
-      "count": 1,
-      "reason": "routed through the policy in a later change of W5.14"
     }
   ]
 }

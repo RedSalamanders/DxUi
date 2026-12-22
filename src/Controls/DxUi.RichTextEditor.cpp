@@ -2,6 +2,7 @@
 
 #include "DxUi.Internal.h"
 #include "DxUi.MarkdownLabels.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.PaintIndex.h"
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichCodeInk.h"
@@ -3811,7 +3812,7 @@ HRESULT RichTextEditor::InvokeSemanticCodeCopy(ControlHost& host, const std::sha
             _state->codeCopyFeedback.reset();
             if (copied)
             {
-                const bool animate       = ! host.GetTheme().reducedMotion;
+                const bool animate       = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Fade);
                 _state->codeCopyFeedback = State::CodeCopyFeedback{element, host.GetAnimationTickMs(), animate ? 0.f : 1.f};
                 if (animate)
                     host.RequestAnimation(*this);
@@ -6590,7 +6591,7 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
                                    static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
                                    static_cast<double>(info->viewportHeightDip));
             const uint64_t nowUs = nowTickMs * 1'000u;
-            state.scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+            state.scrollFeel->vertical.Advance(nowUs, Detail::ThemeMotionPolicy(host.GetTheme()));
             const auto lifetime = GetLifetimeToken();
             ApplyWheelScrollMotion(host, nowUs);
             if (lifetime.expired() || GetHost() != &host)
@@ -6626,7 +6627,8 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         constexpr uint64_t animationMs = 160u;
         const auto elapsed             = nowTickMs < feedback->started ? 0u : (std::min)(nowTickMs - feedback->started, animationMs);
-        const float progress           = host.GetTheme().reducedMotion ? 1.f : static_cast<float>(elapsed) / static_cast<float>(animationMs);
+        const bool fades               = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Fade);
+        const float progress           = fades ? static_cast<float>(elapsed) / static_cast<float>(animationMs) : 1.f;
         copyChanged                    = std::exchange(feedback->progress, progress) != progress;
         copyAnimating                  = progress < 1.f;
     }
@@ -9476,7 +9478,7 @@ bool RichTextEditor::OnMouseWheel(ControlHost& host, D2D1_POINT_2F, float delta,
         if (! feel.vertical.Wheel(Detail::WheelScrollDip(delta, lines, static_cast<double>(kRichTextWheelLineDip)),
                                   Detail::IsFractionalWheelDelta(delta),
                                   nowUs,
-                                  MotionPolicy{host.GetTheme().reducedMotion}))
+                                  Detail::ThemeMotionPolicy(host.GetTheme())))
             return false;
         ApplyWheelScrollMotion(host, nowUs);
         return true;
