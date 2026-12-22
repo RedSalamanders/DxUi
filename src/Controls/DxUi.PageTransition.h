@@ -82,8 +82,9 @@ void SetPageLiveLayerForTest(bool always) noexcept;
 struct PageTransitionAccess final
 {
     // Whether a page change made now on `control` (a PageHost or a TabControl) is made while it is not shown: itself or an ancestor
-    // hidden, its embedded view hidden, or its native window's frames suspended (hidden, minimized, its presentation or its
-    // redraw off). Such a change lands at once and holds nothing, under every form of motion.
+    // hidden, its embedded view hidden or of no size, or its native window not visible (hidden, never shown, hidden through an
+    // ancestor window, minimized) or with its presentation or its redraw off. The window is asked itself, at the call. One that is
+    // only occluded is shown. Such a change lands at once and holds nothing, under every form of motion.
     [[nodiscard]] static bool IsNotShown(const ControlHost& host, const Control& control) noexcept;
     // The pixel bytes of the snapshots the PageHost holds now (0 outside a transition).
     [[nodiscard]] static uint64_t SnapshotBytes(const PageHost& pageHost) noexcept;

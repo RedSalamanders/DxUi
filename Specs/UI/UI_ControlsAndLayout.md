@@ -879,15 +879,18 @@ the flight ends where the target is drawn at rest.
   page is never drawn at its old bounds). A `PageHost` hidden during a transition (itself or an ancestor) lands it at
   once: its outgoing page is detached and its snapshots and their context are released, so a hidden `PageHost` holds
   nothing of a transition, and shown again it shows its page at rest. A page change made while the `PageHost` is not shown
-  (itself or an ancestor hidden, its embedded view hidden, its native window hidden, minimised or with its presentation or
-  redraw turned off) lands at once under every form of motion: the page that leaves is detached and destroyed inside
-  `SetPage`, one landing is recorded, no snapshot is made and no tick is asked, and shown again it shows its page at rest. A
+  lands at once under every form of motion: the page that leaves is detached and destroyed inside `SetPage`, one landing is
+  recorded, no snapshot is made and no tick is asked, and shown again it shows its page at rest. Not shown is: itself or an
+  ancestor hidden; its embedded view hidden or of no size; its native window not visible (hidden, never shown, hidden through
+  an ancestor window, minimised) or with its presentation or its redraw turned off. The window is asked at the call, so a
+  change made as soon as it is shown again animates. A window that is only occluded is shown. A
   native window hidden or minimised in mid-flight, or whose presentation is turned off, lands the transition the same way
   at its unseen release (W10.1,
   [Rendering_Win32Host.md, "Video memory"](../Rendering/Rendering_Win32Host.md#video-memory)): no snapshot is held while it
-  is unseen, and shown again it shows the page at rest. A window only occluded, or hidden only through an ancestor, sends its
-  controls no notification: the snapshots are held until the window paints again; that frame draws the transition at the
-  time elapsed since it started (its end, after a long absence) and the tick after it lands the transition.
+  is unseen, and shown again it shows the page at rest. A transition that began while the window was shown is not told when the
+  window becomes occluded, or hidden only through an ancestor window: its snapshots are held until the window paints again
+  (or the page changes); that frame draws the transition at the time elapsed since it started (its end, after a long
+  absence) and the tick after it lands the transition.
 - **Reduced motion.** While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm` selects what a page change
   does (W5.14). `Remove`, the default: it lands at once, makes no snapshot and asks for no tick. `Reduce`: the two pages
   cross-fade in place on `curve.fade` (140 ms), with no offset or transform in any frame and no connected flight; the
@@ -949,8 +952,9 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
   `TabControl` are not repainted by the fade.
 - **At once, with no picture.** The page changes as before, with one landing recorded and nothing asked, under the `Remove`
   form of reduced motion (the default form), before the control's first paint, with no host, on a hidden or disabled control,
-  below a hidden ancestor, in an embedded view that is hidden, in a window that is hidden or minimised or whose presentation
-  or redraw is turned off, for a control outside the view, when no page leaves or none arrives, when the content
+  below a hidden ancestor, in an embedded view that is hidden or of no size, in a native window that is not visible (hidden,
+  never shown, hidden through an ancestor window, minimised) or whose presentation or redraw is turned off (a window that is
+  only occluded is shown), for a control outside the view, when no page leaves or none arrives, when the content
   rectangle is empty, when the last paint's transform was not a translation, and when the picture does not fit the budget
   (`Detail::PageSnapshotBudget()`, 16 MiB; a 1280x720 content area is 3.4 MiB at 100%, 10.3 MiB at 175%) or cannot be made.
   A page that is hidden is never painted live.

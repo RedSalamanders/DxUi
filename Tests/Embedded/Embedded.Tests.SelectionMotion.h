@@ -1677,12 +1677,14 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
                 "over the budget: the page lands at once");
         require(! asks(fade), "over the budget: no tick is asked");
     }
-    // Not shown (itself, an ancestor or its view hidden) under both forms, or not painted yet: at once, with no picture and no tick.
+    // Not shown (itself, an ancestor or its view hidden, its view of no size) under both forms, or not painted yet: at once, with no
+    // picture and no tick.
     enum class How : uint8_t
     {
         Hidden,
         AncestorHidden,
         ViewHidden,
+        ViewEmpty,
         NotPainted,
     };
     struct Case
@@ -1696,6 +1698,8 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
                                       Case{How::AncestorHidden, false},
                                       Case{How::ViewHidden, true},
                                       Case{How::ViewHidden, false},
+                                      Case{How::ViewEmpty, true},
+                                      Case{How::ViewEmpty, false},
                                       Case{How::NotPainted, true}})
     {
         PageFadeScene fade;
@@ -1720,6 +1724,8 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
             panel->SetVisible(false);
         else if (how == How::ViewHidden)
             view.SetVisible(false);
+        else if (how == How::ViewEmpty)
+            Hr(view.Prepare(0u, 0u, 96.0f), "TabControl: a view of no size");
         const MotionToken token = reduced ? MotionToken::CurveFade : MotionToken::CurvePage;
         probe.Clear();
         const uint64_t made = DxUi::Detail::Work().memory.pageSnapshotBytes;

@@ -2961,7 +2961,7 @@ protected:
 class PictureScene final
 {
 public:
-    explicit PictureScene(PictureHolder holder) : _window(Mode::HwndSwapChain, true), _holder(holder)
+    explicit PictureScene(PictureHolder holder, bool shown = true) : _window(Mode::HwndSwapChain, true), _holder(holder)
     {
         auto theme          = _window.Host().GetTheme();
         theme.reducedMotion = false;
@@ -3001,8 +3001,9 @@ public:
                 break;
         }
         _window.Host().SetRoot(std::move(root));
-        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(_window.Hwnd(), SIZE{480, 320}), "the picture scene is shown off-screen without activation");
-        _window.PumpMessages();
+        if (! shown)
+            return;
+        Show();
         if (_stack)
         {
             // The glide pictures a removed child only once its panel was laid out and painted with the glide on, in its host.
@@ -3031,6 +3032,30 @@ public:
     [[nodiscard]] AttachedHostWindow& Window() noexcept
     {
         return _window;
+    }
+    void Show()
+    {
+        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(_window.Hwnd(), SIZE{480, 320}), "the picture scene is shown off-screen without activation");
+        _window.PumpMessages();
+    }
+    // Makes the scene's window a child of a plain top-level window, shown off-screen without activation, and returns that one.
+    HWND PutBelowParent()
+    {
+        _parent.reset(CreateWindowExW(
+            WS_EX_NOACTIVATE, L"STATIC", L"", WS_OVERLAPPEDWINDOW, -32000, -32000, 640, 480, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        Require(_parent != nullptr, "the scene's plain top-level window");
+        SetWindowLongPtrW(Hwnd(), GWL_STYLE, WS_CHILD | WS_VISIBLE);
+        SetParent(Hwnd(), _parent.get());
+        SetWindowPos(Hwnd(), nullptr, 0, 0, 480, 320, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        ShowWindow(_parent.get(), SW_SHOWNOACTIVATE);
+        Host().Invalidate();
+        _window.PumpMessages();
+        Settle();
+        return _parent.get();
+    }
+    [[nodiscard]] HWND Parent() const noexcept
+    {
+        return _parent.get();
     }
     // Starts the motion; its picture is made at once (the change, or the frame painted next, for the PageHost). The PageHost's
     // transition and the glide are held at half way by their diagnostics seams, so no frame before the hide lands them.
@@ -3099,6 +3124,7 @@ public:
     }
 
 private:
+    wil::unique_hwnd _parent; // outlives the scene's window, its child
     AttachedHostWindow _window;
     PictureHolder _holder;
     CollapsingTreeModel _model;
@@ -3185,18 +3211,35 @@ void TestVideoMemoryUnseenWindowLandsTransitionPictures()
     Require(failures == 0, "a window hidden, minimized or with its presentation off lands its motions' pictures and holds none while unseen");
 }
 
-// A page change made while the window is hidden, minimized or has its presentation off lands at once: nothing is started, held or
-// asked, the page that left a PageHost is gone when SetPage returns, and the first frame shown again is the new page at rest.
+// A page change made while the window shows nothing (hidden, minimized, its presentation or its redraw off, hidden only through an
+// ancestor window, or never shown) lands at once: nothing is started, held or asked, the page that left a PageHost is gone when
+// SetPage returns, and the first frame shown again is the new page at rest.
 void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
 {
     if (! Desktop())
         return;
-    int failures = 0;
-    for (const UnseenWay& way : UnseenWays())
+    int failures                = 0;
+    std::vector<UnseenWay> ways = UnseenWays();
+    ways.push_back({"redraw off", [](PictureScene& scene) { SendMessageW(scene.Hwnd(), WM_SETREDRAW, FALSE, 0); }, [](PictureScene& scene) {
+        SendMessageW(scene.Hwnd(), WM_SETREDRAW, TRUE, 0);
+    }});
+    ways.push_back({"parent hidden", [](PictureScene& scene) { ShowWindow(scene.PutBelowParent(), SW_HIDE); }, [](PictureScene& scene) {
+        ShowWindow(scene.Parent(), SW_SHOWNOACTIVATE);
+    }});
+    ways.push_back({"parent minimized", [](PictureScene& scene) { ShowWindow(scene.PutBelowParent(), SW_SHOWMINNOACTIVE); }, [](PictureScene& scene) {
+        ShowWindow(scene.Parent(), SW_SHOWNOACTIVATE);
+    }});
+    ways.push_back({"never shown", [](PictureScene&) {}, [](PictureScene& scene) { scene.Show(); }});
+    for (const UnseenWay& way : ways)
         for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost})
+        {
+            const bool neverShown = std::string_view(way.name) == "never shown";
+            // A TabControl never painted lands its page change for that reason alone, and a window never shown paints nothing.
+            if (neverShown && holder == PictureHolder::TabControl)
+                continue;
             OnCleanThread([&]
             {
-                PictureScene scene(holder);
+                PictureScene scene(holder, ! neverShown);
                 scene.Settle();
                 way.unseen(scene);
                 scene.Window().PumpMessages();
@@ -3206,7 +3249,9 @@ void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
                 const bool active    = pages && pages->HasActiveTransition();
                 const bool gone      = ! pages || leaves.expired();
                 const uint64_t bytes = scene.Bytes();
-                const bool asks      = scene.Host().DebugHasActiveAnimationSubscription();
+                // The selected tab's chrome moves on its own: a window that gets no message when its parent goes still wakes for it.
+                const bool chromeMoves = ! pages && scene.Parent();
+                const bool asks        = ! chromeMoves && scene.Host().DebugHasActiveAnimationSubscription();
                 way.seen(scene);
                 scene.Window().PumpMessages();
                 const bool plays                 = pages && pages->HasActiveTransition();
@@ -3231,7 +3276,41 @@ void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
                                          ok ? "" : "  FAIL");
                 failures += ok ? 0 : 1;
             });
-    Require(failures == 0, "a page changed in a window that is hidden, minimized or has its presentation off lands at once and holds nothing");
+        }
+    Require(failures == 0, "a page changed in a window that shows nothing lands at once and holds nothing");
+}
+
+// The window is asked itself: a window noticed hidden through its parent, then shown again with it, animates the page change made at
+// once, before any message, wake or paint told its host.
+void TestVideoMemoryPageChangeAsTheParentIsShownAgainAnimates()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost})
+        OnCleanThread([&]
+        {
+            PictureScene scene(holder);
+            const HWND parent = scene.PutBelowParent();
+            ShowWindow(parent, SW_HIDE);
+            scene.Host().RequestAnimation(*scene.Host().GetRoot()); // the host notices at a change of its schedule
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            scene.ChangePage();
+            const DxUi::PageHost* const pages = scene.Pages();
+            const uint64_t bytes              = scene.Bytes(); // a PageHost's picture is made by the next frame
+            const bool animates               = pages ? pages->HasActiveTransition() : bytes > 0u;
+            scene.Settle();
+            const bool landed = scene.Bytes() == 0u && (! pages || ! pages->HasActiveTransition());
+            const bool ok     = animates && landed;
+            std::cout << std::format("  [PAGE CHANGE] parent shown again {:<12}: animates {}, {} B held; then landed {}{}\n",
+                                     HolderName(holder),
+                                     animates,
+                                     bytes,
+                                     landed,
+                                     ok ? "" : "  FAIL");
+            failures += ok ? 0 : 1;
+        });
+    Require(failures == 0, "a page changed as the parent window is shown again animates");
 }
 
 // A picture held below an Expander whose collapse is in flight when the window goes unseen: the content left the logical tree at the

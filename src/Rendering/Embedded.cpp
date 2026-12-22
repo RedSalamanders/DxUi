@@ -392,11 +392,11 @@ void EmbeddedHost::Detach() noexcept
     _host._embeddedContext    = nullptr;
     PaintTreeAccess::AdvanceAttachmentEpoch(_host);
     _host.Detach();
-    _host._embedded              = false;
-    _host._embeddedViewHidden    = false;
-    _host._embeddedPublishedWake = {};
-    _host._embeddedNowTickMs     = nullptr;
-    _host._embeddedClockContext  = nullptr;
+    _host._embedded                  = false;
+    _host._embeddedViewHiddenOrEmpty = false;
+    _host._embeddedPublishedWake     = {};
+    _host._embeddedNowTickMs         = nullptr;
+    _host._embeddedClockContext      = nullptr;
     _textInputRevision += attachedState->revision + 1;
     const DWORD sharedStackThreadId = attachedState->sharedStackThreadId;
     _state.reset();
@@ -562,7 +562,7 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
     const auto attachmentIsCurrent    = [&]() noexcept { return _state.get() == attachedState && _attachmentRevision == attachmentRevision && ! _detaching; };
     const auto operationIsCurrent     = [&]() noexcept { return attachmentIsCurrent() && _operationRevision == operationRevision; };
     attachedState->visible            = visible;
-    _host._embeddedViewHidden         = ! visible;
+    _host._embeddedViewHiddenOrEmpty  = ! visible || attachedState->zeroSized;
     if (! visible)
     {
         if (attachedState->wakeSchedule == State::WakeSchedule::RecoveryPending)
@@ -1042,8 +1042,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
     // Leaves ContentPending and, since W10.2, ContentWaiting: this preparation decides again whether a control still waits.
     if (s.IsContentPending())
         s.ResetSurfaceReadiness();
-    const bool wasZeroSized = s.zeroSized;
-    s.zeroSized             = ! width || ! height;
+    const bool wasZeroSized          = s.zeroSized;
+    s.zeroSized                      = ! width || ! height;
+    _host._embeddedViewHiddenOrEmpty = ! s.visible || s.zeroSized;
     if (s.zeroSized != wasZeroSized)
         _host._animationTimelineRebase = true;
     if (! s.visible || s.zeroSized)

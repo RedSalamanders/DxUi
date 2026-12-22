@@ -2725,6 +2725,11 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
     return S_OK;
 }
 
+bool ControlHost::IsNativeWindowNotShown() const noexcept
+{
+    return ! _embedded && (! _nativePresentationVisible || _nativeRedrawSuppressed || (_hwnd && ! IsHostWindowEffectivelyVisible(_hwnd)));
+}
+
 bool ControlHost::IsNativePresentationVisible() const noexcept
 {
     return _nativePresentationVisible;

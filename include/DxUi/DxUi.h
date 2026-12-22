@@ -9261,9 +9261,12 @@ private:
     void PublishPreparedContent() noexcept;
     void CancelPreparedContent() noexcept;
     void CancelPreparedVisualContent(Control* subtree = nullptr) noexcept;
-    bool _embedded           = false;
-    bool _embeddedViewHidden = false;   // the EmbeddedHost's view is hidden (EmbeddedHost::SetVisible)
-    friend struct PageTransitionAccess; // library-internal: whether a page change is made while not shown; not API
+    bool _embedded                  = false;
+    bool _embeddedViewHiddenOrEmpty = false; // the EmbeddedHost's view is hidden (SetVisible) or has no size (Prepare)
+    friend struct PageTransitionAccess;      // library-internal: whether a page change is made while not shown; not API
+    // Whether the native window shows nothing now, asked of the window itself: the suspend latches below follow it only at a message,
+    // a wake or a schedule change. False for an embedded host; a host with no window is judged by its own switches alone.
+    [[nodiscard]] bool IsNativeWindowNotShown() const noexcept;
     void* _embeddedContext                      = nullptr;
     void (*_embeddedInvalidate)(void*) noexcept = nullptr;
     friend void ShutdownAllWindowHostsForProcessExit() noexcept;

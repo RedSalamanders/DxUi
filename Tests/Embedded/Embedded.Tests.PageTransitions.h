@@ -1095,8 +1095,8 @@ inline void TestReduceCrossFadesInHighContrast(GraphicsFixture& gpu)
     std::cout << "PASS W5.14 High Contrast cross-fades in place under Reduce\n";
 }
 
-// A PageHost that is not shown (itself or an ancestor hidden, or its view), under Reduce and under full motion: the page changes at
-// once, the page that left is gone when SetPage returns, and nothing is started, held or asked. Disabled, or given its second page
+// A PageHost that is not shown (itself, an ancestor or its view hidden, or its view of no size), under Reduce and under full motion:
+// the page changes at once, the page that left is gone when SetPage returns, and nothing is started, held or asked. Disabled, or given its second page
 // before any paint, under Reduce: it cross-fades as any other.
 inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
 {
@@ -1105,6 +1105,7 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
         Hidden,
         AncestorHidden,
         ViewHidden,
+        ViewEmpty,
         Disabled,
         NotPainted,
     };
@@ -1131,6 +1132,8 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
                                       Case{How::AncestorHidden, false},
                                       Case{How::ViewHidden, true},
                                       Case{How::ViewHidden, false},
+                                      Case{How::ViewEmpty, true},
+                                      Case{How::ViewEmpty, false},
                                       Case{How::Disabled, true},
                                       Case{How::NotPainted, true}})
     {
@@ -1151,8 +1154,14 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
                 view.pages->SetVisible(visible);
             else if (how == How::AncestorHidden)
                 panel->SetVisible(visible);
-            else
+            else if (how == How::ViewHidden)
                 view.view.SetVisible(visible);
+            else
+            {
+                view.width  = visible ? kWidth : 0u;
+                view.height = visible ? kHeight : 0u;
+                view.Frame();
+            }
         };
         if (how == How::Disabled)
             view.pages->SetEnabled(false);
@@ -1201,6 +1210,37 @@ inline void TestReduceWhileNotSeen(GraphicsFixture& gpu)
     Check(held, "W5.6 not shown: a page change lands at once, holds and asks nothing, and shows its page at rest");
     std::cout << "PASS W5.14 a page change that is not shown, or on a disabled or unpainted PageHost\n";
 }
+
+// A view hidden or emptied, then detached and attached again, is a new view that is shown: its page changes animate.
+inline void TestPageChangeAfterAReattach(GraphicsFixture& gpu)
+{
+    for (const bool hidden : {true, false})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        if (hidden)
+            view.view.SetVisible(false);
+        else
+            Hr(view.view.Prepare(0u, 0u, view.dpi), "reattach: a view of no size");
+        view.Change(1u, false);
+        Check(! view.pages->HasActiveTransition(), "reattach: a page change in a hidden or empty view lands at once");
+        view.view.Detach();
+        std::shared_ptr<DxUi::GraphicsDevice> graphics;
+        Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "reattach: graphics");
+        Hr(view.view.Attach(std::move(graphics), StoppedTestClock()), "reattach: attach");
+        auto panel = std::make_unique<DxUi::Panel>();
+        view.root  = panel.get();
+        view.pages = view.root->AddChild<DxUi::PageHost>();
+        view.pages->SetBounds(view.bounds);
+        view.pages->SetPage(MakePage(view.bounds, 0u));
+        view.view.Controls().SetRoot(std::move(panel));
+        view.Frame();
+        view.Change(1u, false);
+        Check(view.pages->HasActiveTransition() && AsksForATick(view), "reattach: a page change in the view attached again animates");
+        static_cast<void>(MsToLanding(view));
+    }
+    std::cout << "PASS W5.6 a page change in a view attached again after it was hidden or empty\n";
+}
+
 // A page over the snapshot budget under Reduce: both pages are painted live, no picture is made.
 inline void TestReduceOverTheSnapshotBudget(GraphicsFixture& gpu)
 {
@@ -2234,6 +2274,7 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestEarlyLandingChangesPageAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, true); });
     run("TestReduceCrossFadesInHighContrast", [&] { TestReduceCrossFadesInHighContrast(gpu); });
     run("TestReduceWhileNotSeen", [&] { TestReduceWhileNotSeen(gpu); });
+    run("TestPageChangeAfterAReattach", [&] { TestPageChangeAfterAReattach(gpu); });
     run("TestReduceOverTheSnapshotBudget", [&] { TestReduceOverTheSnapshotBudget(gpu); });
     run("TestTurnToReduceLandsAFrozenSlide", [&] { TestTurnToReduceLandsAFrozenSlide(gpu); });
     run("TestFlightEndsAtLaidOutTarget", [&] { TestFlightEndsAtLaidOutTarget(gpu); });

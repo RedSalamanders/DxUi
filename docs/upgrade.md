@@ -380,7 +380,10 @@ flies to its new place. A connected transition lasts until the flight lands (abo
 then a pointer inside the `PageHost` reaches nothing. At `SetPage` the outgoing page's input ends: its captures and
 contacts are cancelled, a focus inside it is cleared, its scrollers stop. The library sets no new focus: set it into
 the incoming page yourself. Snapshots take at most 16 MiB per `PageHost` (`EmbeddedStatistics::pageSnapshotBytes`); a
-larger page is painted live instead. A hidden page of a `PageHost` is no longer drawn. See [page
+larger page is painted live instead. A hidden page of a `PageHost` is no longer drawn. A `SetPage` made while the
+`PageHost` is not shown (itself or an ancestor hidden, its embedded view hidden or of no size, its window not visible,
+minimised or with its presentation or redraw off) lands inside the call: the page that leaves is destroyed before
+`SetPage` returns. Before, that page lived until the next show, which then played the transition. See [page
 transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
 
 ### Overlay materials

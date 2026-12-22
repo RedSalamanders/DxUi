@@ -2371,9 +2371,9 @@ void PageHost::Paint(ControlHost& host) const
             current->Paint(host);
         return;
     }
-    // A transition that began or lapsed while the page host was hidden received no ticks (a panel ticks only visible
-    // children): it resumes when it paints again, instead of holding the incoming page at progress 0 and refusing
-    // input until some other animation runs.
+    // A page change made while not shown lands and a hidden page host lands its transition, so neither is resumed here. A transition
+    // whose ticks nobody asks for any more (its request was cancelled, or the diagnostics freeze that held it was lifted) resumes
+    // when it paints, instead of holding the incoming page part way and refusing input until some other animation runs.
 #if DXUI_ENABLE_DIAGNOSTICS
     if (! PageTransitionAccess::ProgressFrozen(*this))
 #endif
@@ -11024,7 +11024,7 @@ TabControl::PageChange TabControl::PreparePageChange(std::optional<size_t> index
     if (! host || ! leaving || ! arriving || leaving == arriving || ! (area.right > area.left) || ! (area.bottom > area.top))
         return PageChange::None;
     // At once, with no picture (W5.6's Remove form and the shared rules): under Remove, a tab control not yet painted, disabled or
-    // not shown (itself, an ancestor, its view or its window hidden) or outside the view, a page that was not shown, a last
+    // not shown (PageTransitionAccess::IsNotShown) or outside the view, a page that was not shown, a last
     // paint whose transform was not a translation, no device context.
     ID2D1DeviceContext* const dc = host->GetDeviceContext();
     if (! IsEnabled() || PageTransitionAccess::IsNotShown(*host, *this) || ! PaintExtentAccess::HasPainted(*this) ||
