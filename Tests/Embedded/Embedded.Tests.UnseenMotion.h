@@ -15,7 +15,8 @@
 // - TestSchedulingIgnoresThePaintRegionSwitch: the same steps with paint regions off and on tick, hold and catch up alike.
 // - TestDisclosureLongDeltaLandsWhereTheClockSays: the application's clock is the motion clock, hitches included.
 // - TestTreeRowsOutOfViewNeedNoTicks: a Tree chevron whose row is collapsed away or scrolled out of the Tree's viewport keeps no
-//   frames; the paint that shows the row again asks for them.
+//   frames, only the one tick at its settle, which lands it unseen; the paint that shows the row again before that asks for
+//   its frames again.
 // - TestCatchUpCostWithAThousandHeldRequests: frames test nothing while nothing that can show a control changed; a scroll
 //   tests every motion request once.
 // - TestUnseenCaretCost: what a focused caret scrolled out of view costs per flip today (W3.2's rules stay untouched).
@@ -340,21 +341,30 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
     view.Frame();
     Check(tree->GetFirstVisibleItemIndex() > 0u, "the rows scrolled");
     {
+        // An application that presents every frame meanwhile: the chevron asks for none of them, only for the one tick at its
+        // settle (about 420 ms after the change), which would land it unseen.
         const WorkCounterScope out;
+        uint32_t frameRequests = 0u;
         for (uint64_t at = 6'032u; at <= 6'200u; at += 16u)
         {
-            if (view.View().GetAnimationRequest().kind == Kind::None)
-                break;
+            frameRequests += view.View().GetAnimationRequest().kind == Kind::Continuous ? 1u : 0u;
             static_cast<void>(view.Advance(at));
         }
-        Check(view.View().GetAnimationRequest().kind == Kind::None, "W3.4 (answer 6): a chevron scrolled out of the Tree's viewport keeps no frames");
+        const auto unseen = view.View().GetAnimationRequest();
+        std::cout << "  Tree chevron scrolled out: " << frameRequests << " frame request(s), " << out.Delta().frame.tickCalls << " tick(s) in 168 ms, then "
+                  << (unseen.kind == Kind::Deadline ? "a deadline at "
+                      : unseen.kind == Kind::None   ? "nothing requested, "
+                                                    : "every frame requested, ")
+                  << unseen.dueTickMs << " ms\n";
+        Check(frameRequests <= 1u && unseen.kind != Kind::Continuous, "W3.4 (answer 6): a chevron scrolled out of the Tree's viewport keeps no frames");
+        Check(unseen.kind == Kind::Deadline && unseen.dueTickMs > 6'200u && unseen.dueTickMs < 6'600u, "it asks only for the one tick at its settle");
         Check(out.Delta().frame.tickCalls <= 1u, "at most the tick that finds it gone");
     }
     // Scrolled back while it still turns: the paint that shows it asks for its ticks again.
     Wheel(view, 1'199.0f); // at once, as above
     view.Frame();
     Check(tree->GetFirstVisibleItemIndex() == 0u, "the rows scrolled back");
-    Check(view.View().GetAnimationRequest().kind != Kind::None, "W3.4: the paint that shows the turning chevron asks for frames again");
+    Check(view.View().GetAnimationRequest().kind == Kind::Continuous, "W3.4: the paint that shows the turning chevron asks for frames again");
 
     // Collapsed away: row 2's chevron turns, then its parent collapses with no slide (the delegate applies it later).
     for (uint64_t at = 6'216u; at < 6'800u && view.View().GetAnimationRequest().kind != Kind::None; at += 16u)
@@ -371,10 +381,22 @@ inline void TestTreeRowsOutOfViewNeedNoTicks()
     tree->NotifyDataChanged();
     view.Frame();
     const WorkCounterScope collapsed;
-    for (uint64_t at = 7'032u; at <= 7'200u && view.View().GetAnimationRequest().kind != Kind::None; at += 16u)
+    uint32_t frameRequests = 0u;
+    for (uint64_t at = 7'032u; at <= 7'200u; at += 16u)
+    {
+        frameRequests += view.View().GetAnimationRequest().kind == Kind::Continuous ? 1u : 0u;
         static_cast<void>(view.Advance(at));
-    Check(view.View().GetAnimationRequest().kind == Kind::None && collapsed.Delta().frame.tickCalls <= 1u,
-          "W3.4 (answer 6): a chevron whose row was collapsed away keeps no frames");
+    }
+    const auto gone  = view.View().GetAnimationRequest();
+    const auto early = collapsed.Delta().frame.tickCalls;
+    Check(frameRequests <= 1u && gone.kind != Kind::Continuous && early <= 1u, "W3.4 (answer 6): a chevron whose row was collapsed away keeps no frames");
+    Check(gone.kind == Kind::Deadline && gone.dueTickMs > 7'200u && gone.dueTickMs < 7'600u, "it asks only for the one tick at its settle");
+    // That tick lands it unseen and leaves nothing requested.
+    static_cast<void>(view.Advance(gone.dueTickMs));
+    const auto landing = collapsed.Delta().frame.tickCalls - early;
+    std::cout << "  Tree chevron collapsed away: " << frameRequests << " frame request(s), " << early << " tick(s) in 168 ms, a deadline at " << gone.dueTickMs
+              << " ms, " << landing << " tick(s) there\n";
+    Check(landing == 1u && view.View().GetAnimationRequest().kind == Kind::None, "the tick at its settle lands it unseen and nothing is left requested");
     std::cout << "PASS Tree chevrons out of view need no ticks\n";
 }
 
@@ -393,10 +415,11 @@ inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
     view.Frame();
     uint64_t at = 9'000u;
     static_cast<void>(view.Advance(at));
+    // The frames the view asks for: a deadline is not one of them, the application sleeps until it.
     const auto settle = [&]
     {
         int frames = 0;
-        for (; frames < 200 && view.View().GetAnimationRequest().kind != Kind::None; ++frames)
+        for (; frames < 200 && view.View().GetAnimationRequest().kind == Kind::Continuous; ++frames)
         {
             static_cast<void>(view.Advance(at += 16u));
             view.Frame();
@@ -409,13 +432,15 @@ inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
     view.Frame();
     const int springFrames = settle();
     Check(springFrames > 1 && tree->GetFirstVisibleItemIndex() > 0u, "W5.7: the whole notches scroll the rows over several frames");
+    Check(view.View().GetAnimationRequest().kind == Kind::None, "and the spring leaves nothing requested");
     Wheel(view, 1'200.0f);
     view.Frame();
     const int backFrames = settle();
     Check(backFrames > 1 && tree->GetFirstVisibleItemIndex() == 0u, "and whole notches back scroll the rows back over several frames");
+    Check(view.View().GetAnimationRequest().kind == Kind::None, "and the spring back leaves nothing requested");
 
     // Row 0's chevron turns (spring.control, about 420 ms) while it shows; the same notches then scroll it away. Once the spring lands, the frames
-    // stop: the chevron, still turning when the spring is shorter than it, keeps none of its own.
+    // stop: the chevron, still turning when the spring is shorter than it, keeps none of its own, only the one tick at its settle.
     Check(tree->RequestExpandedState(0u, true), "row 0's chevron turns");
     static_cast<void>(view.Advance(at += 16u));
     view.Frame();
@@ -423,10 +448,23 @@ inline void TestTreeRowsOutOfViewNeedNoTicksWithAWholeNotch()
     view.Frame();
     const int withChevron = settle();
     const bool meaningful = springFrames * 16 < 420;
+    const auto unseen     = view.View().GetAnimationRequest();
     std::cout << "  whole notch: spring alone " << springFrames << " frames (back " << backFrames << "), with the turning chevron scrolled away " << withChevron
-              << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "\n";
-    Check(view.View().GetAnimationRequest().kind == Kind::None && withChevron <= springFrames + 1,
+              << " frames; the chevron outlasts the spring: " << (meaningful ? "yes" : "no") << "; left requested: "
+              << (unseen.kind == Kind::Deadline ? "one deadline"
+                  : unseen.kind == Kind::None   ? "nothing"
+                                                : "every frame")
+              << "\n";
+    Check(unseen.kind != Kind::Continuous && withChevron <= springFrames + 1,
           "W3.4 with a whole notch: a chevron the spring scrolled away keeps no frames beyond the spring's");
+    Check(unseen.kind == (meaningful ? Kind::Deadline : Kind::None), "a chevron that outlasts the spring asks only for the one tick at its settle");
+    if (unseen.kind == Kind::Deadline)
+    {
+        const WorkCounterScope landing;
+        static_cast<void>(view.Advance(unseen.dueTickMs));
+        Check(landing.Delta().frame.tickCalls == 1u && view.View().GetAnimationRequest().kind == Kind::None,
+              "the tick at its settle lands it unseen and nothing is left requested");
+    }
     std::cout << "PASS Tree chevrons out of view need no ticks with a whole notch\n";
 }
 
