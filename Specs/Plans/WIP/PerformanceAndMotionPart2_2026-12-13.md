@@ -2695,6 +2695,15 @@ source file do not run at the same time.
   the Debug verifier as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten
   extent, changes what such a child shows today); grow the repaint extent of a control to what it draws (no
   change of picture, needs each control's natural size); or clip such a control to its bounds and reach.
+- [ ] `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (suite `Rendering`) fails under the sanitizer at
+  "gallery StackPanel tile keeps the removed item's picture": on 22 December 2026 at `61e35fb4a`, once in the whole
+  suite and then alone three times out of three on a quiet machine, with no sanitizer report. The suite passes in Debug
+  and in Release on the same commit. The check dates from 18 December 2026 (`3e5599659`, the gallery tile of `W5.5`),
+  and no round of the conductor had run `Rendering` under the sanitizer since. Suspected, not proven: the test takes
+  the item out before a paint of the sheet has finished under the sanitizer, and a panel keeps a removed child's
+  picture only once it has been painted (`PaintExtentAccess::CaptureRemovedChild` in
+  `src/Controls/DxUi.PanelLayoutGlide.cpp`). A worker proves the cause first, with a probe, and corrects the test only
+  if that is the cause. Until it passes, the tests after it in `Rendering` are unproven under the sanitizer.
 
 ### An audit of this branch (21 December 2026)
 
@@ -2796,11 +2805,13 @@ the corrections.
   only: no frame request beyond the one before the tick that finds the chevron gone, one deadline at the settle, 419 ms
   after the change in the run, and the tick there landing it with nothing left requested). Round b on `61e35fb4a`:
   `Embedded` passes whole in Debug, in Release and under the sanitizer. Round c on the same tip, for the suites the
-  first two did not run (`Theme`, `MenuExitLifetime`, `MultilineText`, `ReadOnly` and `Tooltip` in the three
-  configurations, `Foundation` and `Rendering` under the sanitizer too), was still running when this was written. Not
-  covered: the focus-taking suites (the `Menu` suite for the menu content's clip guard among them), the whole
-  `EditorControls` suite under the sanitizer (its slow test outlives the watchdog there), and the full validation,
-  which runs before a push.
+  first two did not run: `Theme`, `MenuExitLifetime`, `MultilineText`, `ReadOnly` and `Tooltip` pass in the three
+  configurations and `Foundation` passes under the sanitizer. `Rendering` FAILS under the sanitizer at one check of the
+  gallery sheet test (the `StackPanel` tile keeps no picture of its removed item), with no sanitizer report: it is not
+  one of the corrections' tests, its cause is not yet known, and it is the last bullet of the checks owed across items.
+  The suite stops there, so the tests after it in `Rendering` have not run under the sanitizer. Not covered: the
+  focus-taking suites (the `Menu` suite for the menu content's clip guard among them), the whole `EditorControls` suite
+  under the sanitizer (its slow test outlives the watchdog there), and the full validation, which runs before a push.
 - The verdicts in full (lines, reach, the correction proposed for each) are the conductor's working files, not
   in the repository. Corrections: one worker per source file, each with its test first; those in the control
   files come before the reduced-motion policy's slices 3 to 6, which edit the same files.
