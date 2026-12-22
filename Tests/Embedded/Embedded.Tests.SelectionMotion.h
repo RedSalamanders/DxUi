@@ -1733,7 +1733,7 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
             require(! asks(fade), "not shown: no tick is asked");
     }
     {
-        // The strip's movements land at once while the page fades.
+        // The strip's movements land at once and its focus ring, a color in place, fades while the page fades.
         PageFadeScene fade;
         BuildPageFade(fade, gpu);
         DxUi::ControlHost& host = ControlMotionCatalog::View(fade.scene).Controls();
@@ -1751,8 +1751,8 @@ inline bool TestTabControlPageChangeAroundReduce(GraphicsFixture& gpu)
         require(bytes(fade) == kPicture, "strip: a cross-fade is in flight");
         probe.Clear();
         host.SetFocusControl(fade.tabs, false);
-        require(StartsUnder(probe, *fade.tabs, MotionToken::SpringMicro) == 0u && StartsUnder(probe, *fade.tabs, MotionToken::SpringMicro, true) == 1u,
-                "strip: the focus ring lands at once");
+        require(StartsUnder(probe, *fade.tabs, MotionToken::SpringMicro) == 1u && StartsUnder(probe, *fade.tabs, MotionToken::SpringMicro, true) == 0u,
+                "strip: the focus ring fades");
         require(bytes(fade) == kPicture, "strip: the page fade goes on after the focus change");
         fade.tabs->SetSelectedIndex(0u); // a new fade, so the drag below starts under it
         const uint64_t startMs = fade.scene.clockMs;

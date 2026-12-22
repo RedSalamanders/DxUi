@@ -61,7 +61,8 @@ struct PageSnapshot
 {
     return mode == PageTransitionMode::Reduce ? MotionToken::CurveFade : MotionToken::CurvePage;
 }
-// The policy a page change's motion is judged by: the mode itself, where ThemeMotionPolicy lands every motion of a reduced theme.
+// The policy a page change's motion is judged by: that of the mode the change resolved to (ResolvePageTransitionMode), which a
+// test seam may set apart from the theme's own (ThemeMotionPolicy).
 [[nodiscard]] constexpr MotionPolicy PageChangePolicy(PageTransitionMode mode) noexcept
 {
     return MotionPolicy{mode != PageTransitionMode::Full, mode == PageTransitionMode::Reduce ? MotionMode::Reduce : MotionMode::Remove};
