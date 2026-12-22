@@ -3470,20 +3470,21 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             goes on with the knob at its end, a change reversed in mid-fade fades back, and the change after a landing
             travels as usual; from `Reduce` to `Remove` the next tick lands the colours; from `Remove` to `Reduce`
             nothing starts.
-          - [ ] Medium, corrected in a first form on 22 December 2026 (`d143a5adc`), which an independent review found
-            incomplete (below): in a panel whose layout transition is on, an inserted child's fade and a removed
-            child's fade landed with the glides, against the recorder's own header. Now under `Reduce` a child added to
-            a `StackPanel`, `FlexPanel` or `FormPanel` fades in on `curve.fade` at its final place and size, the other
-            children are at their places in the frame of the change, and frames are asked until the fade lands (140
-            ms), then none. A removed child is gone at once and no picture is made: the panel draws a removed child's
-            picture BELOW the children, and the worker's pictures at the middle of the fade (a temporary variant that
-            kept the picture, not committed) show 25 of 8,000 pixels of its place that differ from the end for a middle
-            child between opaque children, 311 of 8,000 between text labels (the old text under the new) and 7,996 of
-            8,000 only for a last child, which nothing covers. A theme that turns to `Reduce` in mid-glide lands every
-            place, size and picture at the next tick and lets the fades go on; a turn from `Reduce` to `Remove` lands
-            the fade at the next tick; a turn back to full motion changes nothing in flight. The bands (the `Tree`'s
-            expansion) are unchanged. The conductor reworded the commit's subject (only the added child fades),
-            rewrapped its fragment and corrected three comments that the worker could not reach.
+          - [x] Medium, corrected on 22 December 2026: a first form (`d143a5adc`), which an independent review found
+            incomplete, then a follow-up (`2c941c237`, `2f70e0a38`; below): in a panel whose layout transition is on,
+            an inserted child's fade and a removed child's fade landed with the glides, against the recorder's own
+            header. Now under `Reduce` a child added to a `StackPanel`, `FlexPanel` or `FormPanel` fades in on
+            `curve.fade` at its final place and size, the other children are at their places in the frame of the
+            change, and frames are asked until the fade lands (140 ms), then none. A removed child is gone at once and
+            no picture is made: the panel draws a removed child's picture BELOW the children, and the worker's pictures
+            at the middle of the fade (a temporary variant that kept the picture, not committed) show 25 of 8,000
+            pixels of its place that differ from the end for a middle child between opaque children, 311 of 8,000
+            between text labels (the old text under the new) and 7,996 of 8,000 only for a last child, which nothing
+            covers. A theme that turns to `Reduce` in mid-glide lands every place, size and picture at the next tick
+            and lets the fades go on; a turn from `Reduce` to `Remove` lands the fade at the next tick; a turn back to
+            full motion changes nothing in flight. The bands (the `Tree`'s expansion) are unchanged. The conductor
+            reworded the commit's subject (only the added child fades), rewrapped its fragment and corrected three
+            comments that the worker could not reach.
             - [x] Seen failing first: seven of the eight new tests of the panel glide group, and the recorder's new
               test, fail on the code before (the eighth, "a removal lands", is a guard). The worker's runs on the final
               code: the panel glide group in the three configurations; the expander, tree glide, grid rows glide, tree
@@ -3500,31 +3501,73 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               but for the stated exception; the `Tree`'s expansion, the `Grid` rows glide, the `Tree` reorder glide and
               the `Expander` are not reached; the fade asks its frames and stops; hit testing and UI Automation use the
               final rectangle.
-            - [ ] Medium, new with the fade, checked by the conductor in the code: after a turn from full motion to
-              `Reduce`, a paint with no tick before it (an embedded application that sets the theme, then prepares a
-              frame before it advances; a window paint that renders with no scheduled tick) still draws the glide in
-              flight: children off their layout, an added child below its size, the removed child's picture. Before the
-              fade, the glide stopped being drawn as soon as the theme was no longer full. The next tick lands it; a
-              turn to `Remove` is still drawn at rest at once.
-            - [ ] Low, new: after `Reduce` then full motion, a removed child's ghost that fades at its size shrinks in
+            - [x] Medium, new with the fade, checked by the conductor in the code, corrected (`2c941c237`): after a
+              turn from full motion to `Reduce`, a paint with no tick before it (an embedded application that sets the
+              theme, then prepares a frame before it advances; a window paint that renders with no scheduled tick)
+              still draws the glide in flight: children off their layout, an added child below its size, the removed
+              child's picture. Before the fade, the glide stopped being drawn as soon as the theme was no longer full.
+              The next tick lands it; a turn to `Remove` is still drawn at rest at once. Now, where the theme refuses
+              movements, a child is drawn at its layout and size with its opacity alone and a removed child's picture
+              is not drawn, from the first frame painted after the turn; the next tick or pass lands the recorder and
+              releases the pictures as before. The worker found one more thing there: the panel's cached painted extent
+              still held the glide's places, so the first paint after a turn, in either direction, marks it stale
+              (nothing is allocated for it). Seen failing first (the new test 43 of the panel glide group): 18,792
+              pixels at 96 DPI and 29,129 at 120 DPI differ from the settled look in the frame after the turn, 0 after
+              the correction; the extent's bottom for a child gliding in from outside the panel was 359 where the
+              settled value is 263. Under `Remove` nothing drawn changes.
+            - [x] Low, new: after `Reduce` then full motion, a removed child's ghost that fades at its size shrinks in
               one frame when a later change returns the scale's base to 0.92 while it is still in flight (the test for
-              fades in flight looks at the items, not at the ghosts). Found by reading, not reproduced.
-            - [ ] Low, texts: the exception under full motion is wider than its wording (while changes follow each
+              fades in flight looks at the items, not at the ghosts). Found by reading, then reproduced by the
+              follow-up worker in the recorder (`TestLayoutTransitionGhostKeepsItsSizeAfterReduce` fails on the code
+              before: "a ghost in flight does not change its size at a later change") and corrected (`2c941c237`): the
+              test for fades in flight counts the ghosts too.
+            - [x] Low, texts: the exception under full motion is wider than its wording (while changes follow each
               other within 140 ms, added children stay at their size and removed ones do not shrink) and neither the
               fragment nor the specification states it; "the next tick or change lands the bands" is not true of an
               items change; the public sentence "under reduced motion every change is drawn at once" remains at
-              `FormPanel` and `FlexPanel`, and one internal comment at the removed child's capture.
-            - [ ] Low, tests: for four of the eight causes that land the fade (hidden, an ancestor hidden, the root
+              `FormPanel` and `FlexPanel`, and one internal comment at the removed child's capture. Corrected
+              (`2c941c237`): the fragment and the specification state the exception as it is (after a turn from
+              `Reduce` back to full motion, for as long as each new change comes before the last fade has ended, added
+              items fade in with no growth and removed ones fade out with no shrinking) and say what a tick, a change
+              of items and a change of bands each land; the public comments of `FormPanel` and `FlexPanel` name the two
+              forms; the comment at the removed child's capture says "movements allowed (full motion)".
+            - [x] Low, tests: for four of the eight causes that land the fade (hidden, an ancestor hidden, the root
               replaced, out of its host) the panel is no longer drawn, so the test cannot see whether the fade landed;
               one expression of that test cannot be false; the UI Automation check compares the top and the height
               only; no test paints after the turn and before a tick, nor makes a second change under `Reduce` in
-              mid-glide with no tick between.
+              mid-glide with no tick between. Done (`2f70e0a38`, and the two new tests of `2c941c237`), but for what
+              the next bullet lists: the test of the landing causes reads the glide's bytes for "hidden", "an ancestor
+              hidden" and "out of its host" and shows the two hidden panels again before the fade's end; its DPI
+              expression is corrected (the new DPI comes with the frame, so no request is required there); the UI
+              Automation check compares the left and the width too; test 43 paints after the turn and before any tick,
+              test 44 makes a second change under `Reduce` with no tick between, and a recorder test makes that second
+              change at a velocity. Mutants, one build, the source restored after: with the landing suppressed the
+              landing test fails for the three causes; with the UI Automation rectangle narrowed and shifted the
+              rectangle test fails.
             - Not checked by the review: a child drawn by a compositor layer (it would appear with no fade, as under
               full motion); the motion probe's frozen progress together with `Reduce`. A panel only scrolled out of
               view runs its fade's ticks unseen, as full motion already does.
-            - [ ] A follow-up worker takes the review's points, in two commits (the frame after the turn and the
-              ghost's size, with the texts and comments; the tests made able to fail): at work since 22 December
-              2026.
+            - [x] A follow-up worker took the review's points in two commits (`2c941c237`, `2f70e0a38`, 22 December
+              2026). Its runs on its final code: the panel glide group in the three configurations; the expander, tree
+              glide, unseen motion, animation request and control motion groups and `Animation`, `Control` and
+              `NewControls` in Debug; the same five groups and `Animation` passed on its base. Not kept from the worker
+              rules: no notes file, a format run during a test run (that run was refused and made again), build outputs
+              deleted (the logs are kept).
+            - [x] The conductor's own Debug build of the tip with both commits (`2f70e0a38`), 22 December 2026:
+              `Animation`, `Control` and `NewControls` pass whole, and the panel glide, expander, tree glide, unseen
+              motion, animation request and control motion groups of `Embedded` pass (the catalog: 86 rows in three
+              themes, 246 runs, 0 failed). The conductor read both commits: the paint reads the theme at three places
+              (a child's drawn visual, a removed child's picture, the extent's refresh at a turn), and under `Remove`
+              the panel reads no glide at all, as before. No separate review was asked for it.
+            - [ ] Left by the follow-up, low: the recorder's new check of a second change under `Reduce` at a velocity
+              is not shown able to fail (the worker's mutant stopped at an older check of the same test), and test 44
+              passed before the correction, so that recorder check is the one that counts; the landing test has no
+              mutant for "own size changed", "setter off", "flow direction changed" and "DPI changed", and for "the
+              root replaced" only the panel's destruction can be checked; a window host's paint with no tick before it
+              is not tested (it runs the same paint code as the embedded view, which is). The recorder's new tests ran
+              in Debug only: Release and the sanitizer are owed to the conductor's round on the merged tip.
+            - Left as it is: `Reduce` then full motion again with no tick between. The recorder never landed, so the
+              old glide is drawn again until the next tick; the painted extent follows it (tested).
             - [ ] Open, a choice of the conductor told to the developer: a removed child that nothing covers (the last
               one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true cross-fade for
               every removal needs the pictures drawn above the children.
