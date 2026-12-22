@@ -3449,8 +3449,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               full motion); the motion probe's frozen progress together with `Reduce`. A panel only scrolled out of
               view runs its fade's ticks unseen, as full motion already does.
             - [ ] A follow-up worker takes the review's points, in two commits (the frame after the turn and the
-              ghost's size, with the texts and comments; the tests made able to fail): its brief is written, and it
-              starts when a worker ends.
+              ghost's size, with the texts and comments; the tests made able to fail): at work since 22 December
+              2026.
             - [ ] Open, a choice of the conductor told to the developer: a removed child that nothing covers (the last
               one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true cross-fade for
               every removal needs the pictures drawn above the children.
@@ -3524,8 +3524,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               of the checked change's theme turn test: guards); a mark and a dot that leave are not read in their first
               frame; the `Checkbox` dash has no painted test under `Reduce`.
           - [ ] A follow-up worker takes these points in three commits (the sizes' rule; the mark that appears, after
-            its measurement; the `Slider`'s tests): its brief is written, and it starts when a worker ends. The High
-            Contrast change comes after it (the same functions).
+            its measurement; the `Slider`'s tests): at work since 22 December 2026. The High Contrast change comes
+            after it (the same functions).
         - [x] Two correction workers took the review's points on 22 December 2026 and both handed back: the panels'
           fades (above) and the `Slider` with the checked colours (just above). The design system's sentence, the
           fragment of the fades and the comment on `reducedMotionForm` hold the panels' clause since `373e0a34d`.
