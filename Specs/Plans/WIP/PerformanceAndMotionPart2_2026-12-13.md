@@ -2911,12 +2911,33 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         read of reduced motion.
       - The independent review (22 December 2026, read only; the conductor checked its first two faults and its first
         weakness in the code). Its verdict: changes are needed first.
-        - [ ] Fault, new: `Reduce` does not show as `Remove`. The motion core now asks the class of a motion's token,
-          so a path with no outer gate plays under a `Reduce` theme: an application's `SetOpacity` with a fade token
-          fades, and its `SetRenderTransform` with a fade token or the micro spring moves the control. A fade already
-          running when the theme turns to `Reduce` plays to its end, where `Remove` lands it at the next tick. The
-          fragment and the public `PropertyMotion` comment say otherwise. Being corrected: a policy built from a theme
-          takes the `Remove` form until the controls follow the form, with tests on both hosts that fail first.
+        - [x] Fault, new, corrected (`af0363876`): `Reduce` did not show as `Remove`. The motion core asks the class of
+          a motion's token, so a path with no outer gate played under a `Reduce` theme: an application's `SetOpacity`
+          with a fade token faded, and its `SetRenderTransform` with a fade token or the micro spring moved the
+          control. A fade already running when the theme turned to `Reduce` played to its end, where `Remove` lands it
+          at the next tick. The fragment and the public `PropertyMotion` comment said otherwise. The correction: a
+          policy built from a theme takes the `Remove` form (`Detail::ThemeMotionPolicy`, the one place that decides
+          it); the field is kept and documented as not read yet.
+          - The tests, each failing on the base (logs kept by the worker, read by the conductor). Window host: an
+          opacity set under a `Reduce` theme showed 1 for a target of 0.5 and asked for every frame, now shows 0.5 and
+          asks nothing; a render transform, with the fade curve and with the micro spring, showed 0 for a target of 40,
+          now 40; a `Button` hover in flight at 0.499 when the theme turns to `Reduce` went on to 0.597 at the next
+          tick where `Remove` gives 1, now 1 under both, nine fields compared. Embedded host: the same three effects
+          showed 1, 0 and 0 with a frame asked, now 0.5, 40 and 40 with none.
+          - One older expectation changed with it: the mapping test asserted that a theme gives a `Reduce` policy,
+          which is what the correction removes; it now asserts `Remove` or `Full`. The rows on the policy type itself
+          are untouched.
+          - Found on the way: with the constant form inlined into its callers, the Release build stopped in the
+          compiler (MSVC 14.52.37025, internal error C1001 in the `Tree` and `ComboBox` sources at link-time code
+          generation, then LNK1000; twice, the same address; not memory). Two other ways to write the line stopped it
+          too. The function is therefore marked not to be inlined, with a comment that says why and when to drop it.
+          Its cost (one call for each policy built) is not measured.
+          - The worker's runs: `Animation`, `Control` and `NewControls` whole in Debug and the four `Embedded` groups
+          (render effects, control motion, unseen motion, animation request) before the marking was added; on the final
+          commit `Animation` whole in Release and the new and the mapping tests in Debug and under the sanitizer. The
+          conductor's quick checks pass on the merged commit.
+          - [ ] Not done: the whole suites again after the marking, and a Release build of the merged tip with the two
+          routing changes that follow (the crash may come back near these policies): both with the next round.
         - [x] Fault, new, corrected (`a62625a3d`): the scan allowed a function by name and never compared the number of
           its reads: the reviewer added two reads to `Grid::Tick` and got 0 findings, removed one and got 0 too. Each
           allowed function now has a count, compared exactly: more reads is a finding, fewer says that the list is
@@ -2931,12 +2952,19 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           addition (`docs/upgrade.md` for the additive surface and the structure that grew, the consumer fixture of the
           API revision, `docs/controls.md` for the `PropertyMotion` sentence, the theme and the controls
           specifications, the motion note of the tokens).
-        - [ ] Weakness: the new field sat before `rainbowMode`, where `docs/upgrade.md` says that grown public
-          structures gain fields at their end. It moves to the end with the first correction.
+        - [x] Weakness, corrected (`af0363876`): the new field sat before `rainbowMode`, where `docs/upgrade.md` says
+          that grown public structures gain fields at their end. It is now the last field of `ThemePalette`. No
+          positional or designated initialisation of the structure was found in the library, the tests, the tools, the
+          samples or the documentation.
         - For the change that makes the controls follow `Reduce`: the class must come from the call, not only from the
           token (a render transform is a movement whatever its token; the `Slider`'s thumb grows on `spring.micro`); a
           movement running when the theme turns to `Reduce` lands at the next tick while a fade goes on;
-          `MotionPolicy::ResolveProgress` lands under `Reduce` even for a fade.
+          `MotionPolicy::ResolveProgress` lands under `Reduce` even for a fade. Added by the worker of the first
+          correction: a clip is a movement too, only an opacity is a fade; `AdvanceAndRepaint` applies one policy to
+          all the fields it advances, so the class has to come from each field; the places that build a policy from the
+          flag alone drop the form; `Detail::ThemeMotionPolicy` reads the form again there, loses its marking, and the
+          Release build is checked; the tests of the first correction assert today's behaviour and their fade cases
+          change then.
         - Left as remarks: `include/DxUi/DxUi.h` now includes all of `include/DxUi/FrameRuntime.h` (one of its names
           could clash in an application that writes `using namespace DxUi`); a function that takes over an allowed
           function's name in the same file inherits its allowance; the scan cannot see a read through a qualified name,
