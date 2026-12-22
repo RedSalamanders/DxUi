@@ -4,6 +4,5 @@
     is half way between its two places. The gallery's themes reduce motion, which lands a reveal at once: a
     diagnostics-only seam (`Detail::SetExpanderRevealFrozenForTest`) paints one Expander's reveal at a chosen progress
     for the capture alone; release builds without diagnostics are unchanged.
-  - Captures at 100, 125, 150 and 175% in the light, dark and high-contrast themes on WARP, identical over two runs, are
-    kept under `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.15/gallery-tiles`. The published gallery is not
-    republished here.
+  - Captured at 100, 125, 150 and 175% in the light, dark and high-contrast themes on WARP, identical over two runs.
+    The published gallery is not republished here.

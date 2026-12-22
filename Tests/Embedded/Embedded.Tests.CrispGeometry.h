@@ -1063,8 +1063,7 @@ inline void TestEmbeddedPageSlideInTranslatedPanelKeepsTextRows(GraphicsFixture&
 // Every element is identical, except colour emoji within kRigidEmojiLevels (the frame at offset 0 is painted without the
 // device-scale state, as part 1 measured) and the rest kScrollRigidRest names, each within its measured bound (the most pixels
 // in one frame, the largest channel difference). Measured on WARP, the adapter of this suite; before the widening 87 to 130 of
-// the 131 offsets differed at 125, 150 and 175% by up to 18,781 pixels (the text one device row off against its box;
-// Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel/README.md).
+// the 131 offsets differed at 125, 150 and 175% by up to 18,781 pixels (the text one device row off against its box).
 struct ScrollRigidRest final
 {
     std::string_view element;

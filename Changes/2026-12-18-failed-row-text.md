@@ -3,4 +3,4 @@
     (the Grid, across the cells) or the label's place (the Tree), with an ellipsis, mirrored right to left.
   - Colour: `errorText`; the row's own text on a selected row or below 4.5:1 (the light theme's hovered Grid row).
   - Drawn at once, never pulsing; its layout is kept per control, so a frame of failed rows allocates nothing.
-  - Gallery tiles recaptured; the receipt is under Measurements/PerformanceAndMotionPart2_2026-12-13/W10.3.
+  - Gallery tiles recaptured.

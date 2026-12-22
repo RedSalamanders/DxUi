@@ -16,8 +16,17 @@ work a worker was doing when this plan was written; it is ticked only when it la
 - **Item numbers**: every item keeps the number it had in part 1 (`W5.9`, `W10.3`, ...), because code comments and
   tests name them. An item built in part keeps its number in both plans; here its title ends with "(rest)" and its
   first line says what part 1 delivered.
-- **Measurements**: receipts of this plan go under `Measurements/PerformanceAndMotionPart2_2026-12-13/`. Receipts of
-  part 1 stay under `Measurements/PerformanceAndMotion_2026-11-13/`.
+- **Measurements**: the receipts of this plan are NOT in the repository. Until 22 December 2026 they were committed
+  under a folder of this plan in `Measurements` (127 files, 12.1 MB). On that day the developer decided to take them
+  out of the branch and of its history (the audit's hygiene point, under "An audit of this branch"). They are kept
+  outside git, byte for byte as they were committed: in the conductor's worktree under
+  `.build/conductor/measurements-archive-20261222`, with a manifest of the blobs, and in the local branch
+  `backup/part2-with-measurements-20261222`, which holds the history as it was and is never pushed. Below, "receipts
+  archive" followed by a path names a folder or a file of that archive. The history of the branch was rewritten for it:
+  every commit this plan names is named by its new hash, and the twelve commits that only added receipts no longer
+  exist. A receipt made after that day stays outside git too (the conductor's reading of the decision): the plan
+  records its figures and the command that makes it again. Receipts of part 1 stay under
+  `Measurements/PerformanceAndMotion_2026-11-13/`.
 - **Budgets, assumptions and fixtures**: `G1`–`G15`, `A1`–`A16` and `FX1`–`FX14` are those of part 1 and keep
   their definitions there. Budgets `G6`, `G7`, `G14` and `G15` get their receipts in this plan.
 
@@ -166,7 +175,7 @@ source file do not run at the same time.
         pressed while the first one's thumb still moves puts the first thumb on its value at once, as before the
         change (one motion per popup; read in the code, not tested).
       - [x] The focus-taking suite `Menu`: run by the conductor on 19 December 2026 with the developer's
-        agreement, in Debug, under the interactive lease, on this branch (`e2462f795`): it passes whole, 0
+        agreement, in Debug, under the interactive lease, on this branch (`c83faf076`): it passes whole, 0
         capability skips, the desktop restored. Its author had read the three tests and changed no assertion
         (they ask that the shown position is below its target right after a press, which a spring that has just
         started gives). The conductor's run on this branch, in Debug: the suites `Animation` and `Control` pass
@@ -188,7 +197,7 @@ source file do not run at the same time.
       samples move from 200 and 400 ms to 300 and 500 ms after the change).
       - The worker's runs: the catalog in Debug, Release and with the sanitizer (47 rows, 0 failed); the suites
         `Grid`, `Animation`, `Accessibility` and `Embedded` whole in Debug; the tooling checks.
-      - The conductor's runs on this branch (`000c88314`) the same day: the suites `Grid`, `Animation`,
+      - The conductor's runs on this branch (`b1fdf9be9`) the same day: the suites `Grid`, `Animation`,
         `Accessibility` and `Embedded` pass whole in Debug, and `Embedded` and `Grid` whole in Release. The catalog
         reports 47 rows and 0 failed in both; the `Grid` row's allocation clause is checked in Release and
         reported as not checked in Debug (1,540 counted). The format check and the motion core check pass.
@@ -227,7 +236,7 @@ source file do not run at the same time.
         frame of the old transition did (the scrollbar alone would be enough).
       - The worker's runs: the catalog (49 rows, 0 failed) and the two tests in Debug, in Release and with the
         sanitizer; 19 suites whole in Debug; its new tests seen failing on the library before the change.
-      - The conductor's runs on this branch (`b03c0ade1`, 19 December 2026): the suites `Grid`, `Tree`,
+      - The conductor's runs on this branch (`8d52a292d`, 19 December 2026): the suites `Grid`, `Tree`,
         `Animation`, `Accessibility` and `Embedded` pass whole in Debug, and `Embedded`, `Animation`, `Grid`
         and `Tree` whole in Release. The catalog reports 49 rows and 0 failed in both; the two `Grid` rows'
         allocation clause is checked in Release and reported as not checked in Debug. The format check and
@@ -253,12 +262,12 @@ source file do not run at the same time.
       - The worker's runs: the catalog (50 rows, 148 runs in three themes, 0 failed) and
         `TestTreeChevronTurnsOnRowsNotReady` in Debug, in Release and with the sanitizer; the row seen failing
         on the library before the change; 19 suites whole in Debug.
-      - [x] The conductor's runs (`df6b0e7c8`, 20 December 2026): the suites `Tree` and `Animation` whole in
+      - [x] The conductor's runs (`9df66893f`, 20 December 2026): the suites `Tree` and `Animation` whole in
         Debug and in Release and `Accessibility` whole in Debug passed (the window-host catalog: every part 0
         failed). The suite `Embedded` ran in both builds up to the borrowed scheduler's paste test, which
         fails for a reason of its own ("Checks owed across items"); the embedded catalog is before it and
         passed. Not run by the conductor: the sanitizer; what `Embedded` runs after that test.
-    - [ ] The `Grid` spinner and marquee are on this branch since 20 December 2026 (`76eb35a33`), under
+    - [ ] The `Grid` spinner and marquee are on this branch since 20 December 2026 (`d7aaecf4d`), under
       `curve.loop`: one loop in the `Grid`'s motion block serves the busy header's glyph, the spinner cells and
       the indeterminate marquee cells; it runs while one of them shows and stops when none does, when the
       `Grid` is hidden, disabled or off its host, and under reduced motion. The allow list holds no "later
@@ -280,7 +289,7 @@ source file do not run at the same time.
       - The worker's runs: the new test and the catalog (154 runs, 0 failed) in Debug, in Release and with the
         sanitizer; the suites `Grid`, `Tree`, `Accessibility` and `Animation` whole in Debug. Not run by it:
         `Test-Changes.ps1`; `Embedded` whole (it stops at the paste test).
-      - [x] The conductor's runs (`76eb35a33`, 20 December 2026): the suites `Grid`, `Animation`, `Control`,
+      - [x] The conductor's runs (`d7aaecf4d`, 20 December 2026): the suites `Grid`, `Animation`, `Control`,
         `NewControls`, `Accessibility`, `Rendering` and `Tree` whole in Debug and `Grid`, `Animation` and
         `Control` whole in Release passed; the embedded catalog and the paint regions group, each run alone,
         passed in both builds; the format check and the motion core scan pass. The conductor's logs repeat
@@ -321,7 +330,7 @@ source file do not run at the same time.
         warm phase already does for the editable field; what the focus change costs is stated in the
         specification. Five older tests of the caret clock and of the frame schedule met the same fact and were
         adapted by that worker (two let the look land first, three run in High Contrast).
-      - [ ] The `TextField` part is on this branch since 20 December 2026 (`a5272956a`), finished by a second
+      - [ ] The `TextField` part is on this branch since 20 December 2026 (`d1b0ef6c1`), finished by a second
         worker. The fixture `FX1` plays its focus changes to the read-only and to the multiline field in
         phases of their own (`readonly-focus`, `multiline-focus`), so its idle phases measure a field at rest
         and the gate keeps its number. Two new tests: after a blur whose look still moves the schedule stays
@@ -341,7 +350,7 @@ source file do not run at the same time.
           and 54 frames at 30, 60, 144 and 240 Hz); every suite but `Embedded` whole in Debug (that one
           stopped at the paste test, which `main` has corrected since); `Rendering` whole and the named
           tests of `Animation` and `WindowHost` in Release.
-        - [ ] The conductor's runs (`f1e91bd6c`, 20 December 2026), in Debug: the suites `TextField`,
+        - [ ] The conductor's runs (`a199d4e30`, 20 December 2026), in Debug: the suites `TextField`,
           `ReadOnly`, `ComboBox`, `NewControls`, `MultilineText`, `Accessibility`, `Animation`, `Control`,
           `Theme` and `Rendering` pass whole. `Embedded` FAILS at `TestTickDirtying`, which the failing
           paste test had hidden from the worker's runs: it focuses a `TextField` with motion on and asks
@@ -352,12 +361,12 @@ source file do not run at the same time.
           In Release, the same round: the suites `TextField`, `EditorControls`, `Tree`, `Animation` and
           `Rendering` pass whole (the catalog: 57 rows in three themes, 169 runs, 0 failed); `Embedded`
           stops at the same test.
-        - [x] With the corrected test (`3f22bae5c`, the conductor's next round the same day): `Embedded`
+        - [x] With the corrected test (`e25224f22`, the conductor's next round the same day): `Embedded`
           passes whole in Debug and in Release.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement).
       - [x] The `ComboBox` field's hover, open and focus looks move under `spring.micro` for each variant
-        (`67b5f999e`, 20 December 2026, built by a worker on the `TextField` model): one progress each in a
+        (`2105829bd`, 20 December 2026, built by a worker on the `TextField` model): one progress each in a
         block held only while one moves (the control grows by the pointer: 1,168 bytes in Debug, 1,056 in
         Release); the frame alone is mixed (field fill and border, drop button fill and border, split line,
         the Modern focus accent), the text, caret, selection, chevron and popup do not move. The Edit variant
@@ -373,7 +382,7 @@ source file do not run at the same time.
         - Checked by the conductor: the library change, read whole; the worker's kept logs (the three
           catalog logs, the 24 failures and the failing new test on its base); format, documentation, plan
           anchors, motion core, changelog and retained cache registry on the merged tip.
-        - [x] A cost, corrected on this branch on 21 December 2026 (`88c1a6a2f`, built by a worker on 20
+        - [x] A cost, corrected on this branch on 21 December 2026 (`90d1512e7`, built by a worker on 20
           December): while the popup is open, each frame of the open look repainted the WHOLE view
           (76,800 pixels of the test's 320 by 240 view, about 10 frames per opening), because an open
           popup makes the box's painted reach unbounded (`W4.10`) and the motion invalidated the box as a
@@ -394,7 +403,7 @@ source file do not run at the same time.
             builds ran, then passed alone and in the suite run again. Read as the load, not shown.
           - Checked by the conductor: the library change, read whole; the worker's kept logs; the quick
             checks on the merged tip.
-          - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites
+          - [x] The conductor's own build and runs (`90d1512e7`, 21 December 2026, the RTX 5080): the suites
             `ComboBox`, `Animation`, `Rendering`, `NewControls`, `Accessibility` and `Embedded` pass whole
             in Debug and in Release (the test that failed once under load for the worker passes in both);
             a later frame of the open motion repaints 33,558 pixels in one rectangle (bound 37,696), of
@@ -402,11 +411,11 @@ source file do not run at the same time.
         - [x] Two widenings of the catalog for the open rows. The first stays: the first frame after the
           change is left out of the allocation clause (it is the popup's own first paint, which builds its
           surface). The second was a count (the frozen ends could differ from the pictures by up to 4,022
-          pixels anywhere) and is now a place (`88c1a6a2f`): the frozen ends may differ inside the popup's
+          pixels anywhere) and is now a place (`90d1512e7`): the frozen ends may differ inside the popup's
           rectangle alone, and nowhere else by one pixel. Shown by the worker with a field border made
           wrong on purpose at the frozen end: 334 pixels that the count accepted, and that the rectangle
           refuses in every theme (its two kept logs).
-        - [x] The conductor's own build and runs (`b9db5bf5d`, 20 December 2026): the suites `ComboBox`,
+        - [x] The conductor's own build and runs (`3d54cb0fe`, 20 December 2026): the suites `ComboBox`,
           `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release, `NewControls` in
           Debug. A later frame of the hover or of the focus motion repaints 7,828 pixels in one
           rectangle (the box is 200 by 32); a later frame of the open motion repaints the whole view
@@ -415,7 +424,7 @@ source file do not run at the same time.
           agreement); the frozen pictures in the gallery.
       - [x] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
         row to row under `spring.micro`, as the `Tree`'s row hover, on this branch since 21 December
-        2026 (`afb06c685`), on the default material only. Not started by the worker of the open look,
+        2026 (`343ab66e5`), on the default material only. Not started by the worker of the open look,
         whose budget was spent; built by a second worker. Up to four rows fade at once, in the box's
         motion block; beyond four, the fade nearest its landing lands. The highlight lands at once under
         reduced motion, in High Contrast, in rainbow mode, under Mica, MicaAlt and Acrylic, on a list not
@@ -453,7 +462,7 @@ source file do not run at the same time.
           highlight at once, by name. Checked by the conductor: the library change, read; the figures
           in the kept logs (for Mica and MicaAlt the worker's report gave an earlier build's); the
           quick checks on the merged tip.
-        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+        - [x] The conductor's own build and runs (`cc8a3d46a`, 21 December 2026, the RTX 5080): the suites
           `ComboBox`, `NewControls`, `Animation`, `Accessibility`, `Control` and `Embedded` pass in Debug
           and, for the first time for this change, in Release. Same figures in both: a change's paint
           77,559 pixels in one rectangle; 15 frames at 60 Hz of at most 77,559 pixels; a second fade
@@ -483,7 +492,7 @@ source file do not run at the same time.
           between), where the `Tree`'s and the `Grid`'s row hover fade: one more difference for the
           High Contrast decision of `W5.14`.
       - [x] The `TagPicker` frame: on this branch since 21 December 2026, in five commits by five workers
-        (`3a44ac272` to `d8b774ac0`), after the `ColorSwatch` correction its last test needed (`718c2b211`).
+        (`df4449df6` to `ae3ea818b`), after the `ColorSwatch` correction its last test needed (`240c62633`).
         A first worker wrote it and stopped at its budget: one hover progress of the
         picker's own for the pointer over a tag, the padding or the inner box (a hover that leaves the
         picker is decided at its next tick, so that a move onto the inner box starts nothing; a hover
@@ -523,7 +532,7 @@ source file do not run at the same time.
           the removal; nothing repaints it once the swatch glides away. The same scene fails with a
           `Button` or a `TextField` in place of the picker, passes with a swatch of 40 DIP and passes
           with no swatch (the removed child's picture alone repaints as it must). `main` has the
-          same line. Corrected on this branch the same day (`718c2b211`; the entry and the measure of
+          same line. Corrected on this branch the same day (`240c62633`; the entry and the measure of
           the other controls are under "Checks owed across items"). The landing case kept its scene.
         - [x] A fourth worker (runs and figures only, no library change) took what was missing, the same
           day, as one more commit on its own branch (its logs read by the conductor for the failing
@@ -578,7 +587,7 @@ source file do not run at the same time.
           that do not exist. A tag has one look and its remove mark none; the design system names no
           state of a tag. Each would need a state (the tag under the pointer, the pressed tag, a
           selected tag), its colours and a hit test. To design, or to close the row as it stands.
-        - [x] The conductor's own build and runs (`0109a42d8`, 21 December 2026): `NewControls`,
+        - [x] The conductor's own build and runs (`205e47584`, 21 December 2026): `NewControls`,
           `ComboBox`, `Control`, `Animation`, `Accessibility` and `Embedded` pass whole in Debug and in
           Release. The catalog: 84 rows in three themes (240 runs), 0 failed, in both. A hover frame
           repaints 22,820 pixels in 1 rectangle of a 320 x 64 picker, over 15 frames, and nothing at
@@ -594,7 +603,7 @@ source file do not run at the same time.
     - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
-      - [x] The tooltip's fade is on this branch since 20 December 2026 (`f39a9735c`), built by a second
+      - [x] The tooltip's fade is on this branch since 20 December 2026 (`c90e79297`), built by a second
         worker with the host files, on the conductor's choices below. The host's own layer fades its picture
         in at a show and out at a hide under `curve.fade` (140 ms) on the window host and on the embedded
         host; the state, the delays, hit testing and UI Automation change at once as before.
@@ -633,7 +642,7 @@ source file do not run at the same time.
           fade, asks for nothing while hidden (a hidden view asks for no frame) and goes on with it when
           the view is shown again, where a window host lands it at the change (the test "presents no
           frame" leaves the embedded host out). To correct: the fade lands at the change on a hidden view.
-        - [x] The conductor's own build and runs (`b9db5bf5d`, 20 December 2026): the suites `Tooltip`,
+        - [x] The conductor's own build and runs (`3d54cb0fe`, 20 December 2026): the suites `Tooltip`,
           `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release. In Release the
           third frame of a fade at 60 Hz repaints the tooltip's 2,688 pixels of 12,000 in one rectangle
           on the embedded host, and on the window host presents those 2,688 pixels alone; the fade takes
@@ -659,7 +668,7 @@ source file do not run at the same time.
         tree keeps showing and hiding at once, stated as a limit; a new text while one shows replaces it with no
         cross-fade; the fade's ticks are counted apart from the deadline ticks; a gate that counts what a tooltip
         costs is not changed by the worker.
-      - [ ] The `MenuBar` item highlight is on this branch since 20 December 2026 (`9bd5b367c`). The
+      - [ ] The `MenuBar` item highlight is on this branch since 20 December 2026 (`a8d7eccc6`). The
         highlighted item is the one it was (the pressed one, else the selected one, else the hovered one); its
         look fades in on the item it reaches and out of the item it leaves, and its tint moves between the
         header's hover and pressed fills, under `spring.micro`; the text colour does not move. Three
@@ -673,13 +682,13 @@ source file do not run at the same time.
         Debug. It did not commit, because the suite `Embedded` failed in `TestRoundTrips`: that test fails on
         this branch without the change (see "Checks owed across items"). The conductor read the change,
         committed it and renamed its fragment for what it holds.
-        - [x] The conductor's runs (`76eb35a33`, 20 December 2026), the same round as the `Grid` spinner's:
+        - [x] The conductor's runs (`d7aaecf4d`, 20 December 2026), the same round as the `Grid` spinner's:
           the suites above whole, the window-host catalog among them, in Debug and in Release; the embedded
           catalog in both builds.
         - [ ] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
           (with the developer's agreement).
-      - [ ] The menu popup's row highlight is on this branch since 21 December 2026 (`a28c51cd7`,
-        `4d4ca7080`), by two workers; its focus-taking suites are owed (below). A first worker wrote the
+      - [ ] The menu popup's row highlight is on this branch since 21 December 2026 (`bbcca9967`,
+        `1fe4c8bb0`), by two workers; its focus-taking suites are owed (below). A first worker wrote the
         fade and stopped past its budget, with the code committed on its own branch: four slots with
         their item in a block the popup holds only while a row moves, started where the popup is asked
         to repaint after a change, ticked by the popup's content control, each fade frame adding its
@@ -739,7 +748,7 @@ source file do not run at the same time.
           (the window is destroyed and the command sent at once), so a closing fade needs a surface
           that outlives the popup; the input and UI Automation never wait.
     - [ ] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
-      2026 (`4e8237074`): a change of the hovered row repaints the row that lost the hover and the row that
+      2026 (`00020fefc`): a change of the hovered row repaints the row that lost the hover and the row that
       gained it, each as `Paint` clips it, and nothing else (it repainted the whole `Tree`). A scrollbar hot
       part or a tooltip change keeps its whole repaint; during an expansion's glide the whole `Tree`
       repaints, the rows being drawn away from their places. The repaint is declared to UI Automation as
@@ -752,7 +761,7 @@ source file do not run at the same time.
       - The worker's runs: the test in Debug, in Release and with the sanitizer; every suite but `Embedded`
         whole in Debug (`Embedded` stops at the paste test; its groups `--test-paint-regions` and
         `--test-caret-flip-regions`, run alone, passed).
-      - [x] The conductor's runs (`f1e91bd6c`, 20 December 2026): the suite `Tree` whole in Debug and in
+      - [x] The conductor's runs (`a199d4e30`, 20 December 2026): the suite `Tree` whole in Debug and in
         Release; the test itself ran inside the suite `Embedded` in both builds, before the test that stops
         it, and its lines read in both logs: 50,400 pixels for a change from one row to another, 25,200 to
         or from no row, 37,800 with a row half out of view, in the light and the dark theme; 921,600 (the
@@ -761,7 +770,7 @@ source file do not run at the same time.
         own hover change (`PaintExtentAccess::AddHoverChange`) still repaints the whole `Tree`. Removing it
         is a change of the host, for every control, not of the `Tree`.
       - [x] The second point, built by a second worker and on this branch since 20 December 2026
-        (`f244e9c67`): the hover fill of the row left fades out and that of the row entered fades in under
+        (`36652b809`): the hover fill of the row left fades out and that of the row entered fades in under
         `spring.micro` (about 220 ms), each in one of four slots of the motion block with its item, as the
         chevrons are. Read whole by the conductor.
         - Only the fill moves: the text, the icon, the badge, the chevron and the focus ring keep their
@@ -796,16 +805,16 @@ source file do not run at the same time.
           day, corrected since).
         - Read in the code and not tested: High Contrast (the fill fades there as elsewhere: it is a
           hover look, not the focus ring), rainbow mode, an expansion or a reorder during a fade.
-        - [x] The conductor's runs on this branch (`eb5c576dc`, 20 December 2026): the suites `Tree`,
+        - [x] The conductor's runs on this branch (`9dec43e5a`, 20 December 2026): the suites `Tree`,
           `Animation`, `Rendering` and `WindowHost` pass whole in Debug, `Tree` and `Animation` whole in
           Release; the embedded control motion, paint region and cut region groups pass in both builds,
           with the two hover rows at 15 frames at 60 Hz and the fade test under a selection, a scroll and
-          a model change. `Embedded` passes whole in Debug with this change in (`e02f11e9c`, the round of
+          a model change. `Embedded` passes whole in Debug with this change in (`b1bfedded`, the round of
           the Alt keys). In Release that run stopped at its first test, which is not of this change (see
           "Checks owed across items"): owed again.
         - [ ] Not done: the frozen pictures in the gallery.
-      - [x] The `Tree`'s selection highlight is on this branch since 20 December 2026 (`623196102`, and
-        `b9db5bf5d` for the setup of an older test), built by a worker. Every colour the selection changes
+      - [x] The `Tree`'s selection highlight is on this branch since 20 December 2026 (`624b7ba33`, and
+        `3d54cb0fe` for the setup of an older test), built by a worker. Every colour the selection changes
         moves together under `spring.micro`: the fill, the text, the icon, the expander, the badge and the
         focus colour, and on a placeholder row the failed text and the pill. The fade starts from the
         row's unselected look, with its hover fill where one stands. Four slots in the `Tree`'s motion
@@ -837,7 +846,7 @@ source file do not run at the same time.
           every selection change copied the whole selection (two allocations and every selected id) and
           then walked the selection before and the selection after with a lookup for each id, without
           stopping at the fifth changed row. Corrected on 20 December 2026 by a second worker
-          (`9a7e44d49`): a change is compared over the rows in view, with no copy and no allocation for
+          (`6728f78c4`): a change is compared over the rows in view, with no copy and no allocation for
           the fade.
           - What is compared: with a single selection, the row that left and the row that joined. With a
             multiple selection, a record on the stack of the change (about 1.2 KB, no member more in the
@@ -871,15 +880,15 @@ source file do not run at the same time.
             the setter of one item, a removal through UI Automation) reads the rows around the view from
             the model once more, before the repaint reads them. Bounded by the view; a model that does not
             assign into its strings in place allocates during those reads. Not measured on a real model.
-          - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites `Tree`,
+          - [x] The conductor's own build and runs (`90d1512e7`, 21 December 2026, the RTX 5080): the suites `Tree`,
             `Animation`, `Rendering`, `Accessibility` and `Embedded` pass whole in Debug and in Release.
-        - [x] The conductor's own build and runs of the fade as first built (`b9db5bf5d`, 20 December
+        - [x] The conductor's own build and runs of the fade as first built (`3d54cb0fe`, 20 December
           2026): the suites `Tree`, `Animation`, `Rendering` and `Embedded` pass whole in Debug and in
           Release; the catalog counts 71 rows in three themes there (211 runs, none failed); under a
           held arrow key at most four looks move and the frames allocate nothing in Release.
         - [ ] Not done: the frozen pictures in the gallery.
-      - [ ] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`f7a59c29d`), built
-        by a worker; two faults found in it are corrected (`8bf3a044a`, below). Before it a reorder showed
+      - [ ] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`2b18e9b14`), built
+        by a worker; two faults found in it are corrected (`1d4da35f3`, below). Before it a reorder showed
         a marker and the row never followed the pointer; the drop calls the delegate, and the
         application's model then publishes a change that the `Tree` could not tell from any other. It
         goes with `W5.5`.
@@ -917,7 +926,7 @@ source file do not run at the same time.
           Automation; and in the frame and landing functions the repaint comes before the block is
           read again, where on an embedded host a repaint request can run the application's code (the
           `Tree`'s tick checks its lifetime only after the function returns).
-          - [x] Corrected by a second worker the same day (`8bf3a044a`; its change and logs read by the
+          - [x] Corrected by a second worker the same day (`1d4da35f3`; its change and logs read by the
             conductor). A tenth test, with a client listening: over 38 glide frames and two landings in
             flight 40 undeclared repaints and 42 whole publications before, 0 and 0 after (40 incremental
             publications), the same in Debug, in Release and under the sanitizer. Both repaints are
@@ -931,7 +940,7 @@ source file do not run at the same time.
             way is not established; the `Grid`'s landings have the same shape. No test runs the
             application's code inside a glide's repaint request (the worker found no seam for it). An
             independent review of both glides has the question since 21 December 2026.
-        - [x] Independent review of both rows glides (21 December 2026, read only, on `8bf3a044a`; its main
+        - [x] Independent review of both rows glides (21 December 2026, read only, on `1d4da35f3`; its main
           findings checked by the conductor in the code). Its verdict: neither glide is safe to ship as
           it is. For the `Tree`:
           - [x] The question above is a real fault. On an embedded host a repaint request calls the
@@ -948,7 +957,7 @@ source file do not run at the same time.
             "in the callback or later" says more than the code does.
           - [x] Suspected: a second drop starts from a stale record when the glide's frames are region
             paints (only whole paints of a drag record), as the `Grid`'s does (below).
-          - [x] Corrected by a worker on 21 December 2026, on this branch the same day (`45f6e81e3`), each with
+          - [x] Corrected by a worker on 21 December 2026, on this branch the same day (`e528797b4`), each with
             its test first; the conductor read the change and the logs:
             - The landing asks for a repaint only where its caller asks for it: the expand or collapse, which
               checks the `Tree`'s lifetime right after. The five others are followed by a whole repaint under
@@ -981,7 +990,7 @@ source file do not run at the same time.
           the first row of the last paint, as before this work. When that row is the dropped row the
           view scrolls with it, and the glide runs from the drawn places to the places on screen.
       - [x] The `Grid`'s row hover fades in and out under `spring.micro` on this branch since 20 December
-        2026 (`bc44a8f91`), built by a worker on the `Tree`'s model: four slots in the motion block, each
+        2026 (`b35484390`), built by a worker on the `Tree`'s model: four slots in the motion block, each
         with the row's stable id, released at rest (no byte more at rest). Only the fill moves, with the
         colours drawn from it (a marquee's track, a swatch's border and translucent fill); a selected row
         shows its selection. Rows "Grid row hover in" and "Grid row hover out" (75 `Row` lines on the tip),
@@ -1017,7 +1026,7 @@ source file do not run at the same time.
           a hover that stays instant, and a fade that keeps what the row drew. The conductor's reading,
           to tell the developer: the same holds for the fade of the `Grid`'s selection highlight, whose
           frames repaint their rows in the same way.
-        - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites `Grid`,
+        - [x] The conductor's own build and runs (`90d1512e7`, 21 December 2026, the RTX 5080): the suites `Grid`,
           `Tree`, `ComboBox`, `Accessibility`, `Animation`, `Control`, `NewControls`, `Rendering`, `Tooltip`
           and `Embedded` pass whole in Debug and in Release; the catalog counts 74 rows in three themes
           there (220 runs, none failed, no frozen picture failed). The conductor's logs repeat the worker's
@@ -1029,7 +1038,7 @@ source file do not run at the same time.
           (`GridMultilineRendering`, `GridVirtualRows`, `ScrollFeel`); the sanitizer on the merged tip; the
           frozen pictures in the gallery.
       - [x] The `Grid`'s selection highlight fades in and out under `spring.micro` on this branch since
-        21 December 2026 (`d84ee4b43`), written by a second worker on 20 December and proven and
+        21 December 2026 (`70ab9dcf8`), written by a second worker on 20 December and proven and
         committed by a third. A change records, on its own stack, the rows around the view before it
         (the rows in view and one on each side, at most 128, each Ready row by its stable id) and
         compares them after it, up to the fifth row that changed: never the whole selection, and no
@@ -1056,7 +1065,7 @@ source file do not run at the same time.
           existing assertion changed: the catalog expects no start in High Contrast for the two new
           rows, as for the `Tree`'s. Checked by the conductor: the capture and the compare, read whole;
           the figures in the kept logs; the quick checks on the merged tip.
-        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+        - [x] The conductor's own build and runs (`cc8a3d46a`, 21 December 2026, the RTX 5080): the suites
           `Grid`, `Accessibility`, `Animation`, `Control` and `Embedded` pass in Debug and Release. A
           change asks 2 cells and 41 ids; 15 fade frames after it; under a held arrow key at most 4
           rows' looks move at once, with 0 allocations in the frames in Release (984 in Debug, the
@@ -1075,7 +1084,7 @@ source file do not run at the same time.
         - A single selection is compared like a multiple one, over the rows in view, where the `Tree`
           compares its two rows: the same counts result and the specification states the difference.
       - [x] FAULT of this branch, found on 21 December 2026 by the sanitizer, not shipped, corrected the
-        same day (`172ecbc8c`): a `Tree`
+        same day (`8e82aa264`): a `Tree`
         calls its model while its host goes away. A row whose hover fill is in flight when the host
         detaches is landed by `Tree::OnMouseLeave`, and the landing repaints the row, whose rectangle
         is worked out from `GetVisibleItemCount` (`Tree::GetVerticalScrollableExtent`). On `main` the
@@ -1103,7 +1112,7 @@ source file do not run at the same time.
           `Grid` and `Embedded` in Release. Checked by the conductor: the change, read; the kept logs
           (56 state and reset pairs, 8 with calls before, none after); the quick checks on the merged
           tip.
-        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+        - [x] The conductor's own build and runs (`cc8a3d46a`, 21 December 2026, the RTX 5080): the suites
           `Tree`, `Grid` and `Embedded` pass in Debug and Release, the two new tests among them (a
           `Tree`, then a `Grid`, asks its model nothing at a detach, a destroyed host, a root replaced
           or `ResetInteractionState`).
@@ -1114,7 +1123,7 @@ source file do not run at the same time.
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
       - [x] The page change cross-fades under `curve.page` on this branch since 21 December 2026
-        (`e5f135e00`), on the conductor's choices: the `PageHost`'s mechanism and no second one (the
+        (`a6fcb8854`), on the conductor's choices: the `PageHost`'s mechanism and no second one (the
         page that leaves drawn from a snapshot inside the page snapshot budget, the page that arrives
         painted live under a layer while it fades, the mode from `ResolvePageTransitionMode`); the
         selection, the pages' hidden state, the hit test and the events change at once and only the
@@ -1158,7 +1167,7 @@ source file do not run at the same time.
           painted again and the first tick landed the fade (a hide within the 250 ms of a fade). The
           `PageHost`'s picture was kept in the same way. A change in a hidden window makes no picture.
           Corrected for the four holders below in the host's release while unseen (`W10.1`), on this
-          branch since 21 December 2026 (`31ea16301`, and `73a0d0a11` by the conductor).
+          branch since 21 December 2026 (`20fd2fed0`, and `81e23a405` by the conductor).
           - Read in the code by the conductor (21 December 2026): four motions hold a bitmap of the one
             snapshot mechanism until they land: the `PageHost` transition, this page fade, a panel's
             layout glide (the removed children) and the `Tree`'s collapse ghost. A hidden embedded
@@ -1188,7 +1197,7 @@ source file do not run at the same time.
             - [x] Found by the conductor in the code: the walk's list allocates inside functions
               that do not throw, with no fatal path at the site. Corrected by the conductor the
               same day, as the window host does elsewhere (`Failure::FailAllocation`).
-            - [x] The conductor's own build and runs (`73a0d0a11`, 21 December 2026, the RTX 5080): the
+            - [x] The conductor's own build and runs (`81e23a405`, 21 December 2026, the RTX 5080): the
               suites `WindowHost`, `NewControls`, `Control`, `Animation`, `Tree`, `Rendering`, `Grid`
               and `Embedded` pass in Debug; the same and `Accessibility` pass in Release. The twelve
               picture cases print the worker's figures in both (748,800, 864,000, 78,496 and 447,552
@@ -1207,7 +1216,7 @@ source file do not run at the same time.
             to measure before the question is put.
         - [ ] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity
           during the fade.
-        - [x] The conductor's own build and runs (`dc56501d4`, 21 December 2026, the RTX 5080): the suites
+        - [x] The conductor's own build and runs (`cc8a3d46a`, 21 December 2026, the RTX 5080): the suites
           `NewControls`, `Control`, `Animation`, `Accessibility`, `Rendering` and `Embedded` pass in
           Debug and Release; the catalog passes in both (80 rows, 232 runs, 0 failed; on the window
           host 0 failed). A page change to a `Grid` page of 1280 x 720: the picture 3,522,560 bytes at
@@ -1278,7 +1287,7 @@ source file do not run at the same time.
         disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
         that reason and not for the fault.
     - [ ] `Grid` visible rows glide after a sort or an insert.
-      - [x] Built by a worker on 21 December 2026 and on this branch the same day (`86d448ec4`), on the
+      - [x] Built by a worker on 21 December 2026 and on this branch the same day (`c436accc9`), on the
         conductor's choices: opt-in and off by default, as the panels' glide
         (`Grid::SetLayoutTransitionEnabled` and `Grid::IsLayoutTransitionEnabled`, the only public
         additions). The conductor read the change and the worker's logs; it has not built it yet.
@@ -1315,7 +1324,7 @@ source file do not run at the same time.
           (`Grid::AdvanceRowGlide`, `Grid::LandRowGlide` and the setter repainted the body with no
           attestation). With a UI Automation client, each of the 39 frames then made the next
           accessibility publication a whole one, although nothing changes for it during the glide.
-          Corrected by the worker on 21 December 2026, on this branch the same day (`597139c7a`): each
+          Corrected by the worker on 21 December 2026, on this branch the same day (`d4fa132b3`): each
           of the three repaints is declared, for an exact `Grid` only.
           - Its test (test 11 of the glide's file: a client listens over 39 glide frames, the setter
             turned off in flight and a reset in flight), in the worker's Debug logs: 44 undeclared
@@ -1325,12 +1334,12 @@ source file do not run at the same time.
             taken by the worker to be the hover exit's; not shown without a glide).
           - With it: the repaint now comes last in a glide frame and in a landing, since on an embedded
             host it can run application code; the conductor added the check that the `Grid` is still
-            current after it (`7ccf9d07f`, built in the next round). A hidden `Grid` now releases the glide's
+            current after it (`13b0fc46a`, built in the next round). A hidden `Grid` now releases the glide's
             block (0 bytes held after a hide, asserted; the next whole paint makes it again).
           - The conductor was wrong on one point when it sent this back: the hover fade's frames are
             NOT declared for a `Grid` (the entry "`Grid::InvalidateHoverRows` gives the same
             declaration" under `W10.3`, with what this adds to it).
-        - [x] The conductor's own build and runs of the glide as first built (`73a0d0a11`, 21 December
+        - [x] The conductor's own build and runs of the glide as first built (`81e23a405`, 21 December
           2026, the RTX 5080): the suites `Grid`, `Animation`, `Rendering`, `Control`, `NewControls`,
           `Tree` and `Embedded` pass in Debug; the same and `Accessibility` pass in Release. Read in the
           logs: region frames equal whole frames over 42 frames (39 of the glide) at 96 and at 120 DPI
@@ -1338,13 +1347,13 @@ source file do not run at the same time.
           hover frame at rest); 3,900 cells and 975 ids over the 39 frames, 0 frames with the setter
           off; the block holds 6,400 bytes; `sizeof(Grid)` is 1,416 bytes in Release, 1,608 in Debug.
           The catalog: 84 rows, 240 runs, 0 failed.
-        - [ ] Not done: the conductor's runs of the declared repaints and of its own check (`597139c7a`,
-          `7ccf9d07f`: the next round); "nothing changes with the
+        - [ ] Not done: the conductor's runs of the declared repaints and of its own check (`d4fa132b3`,
+          `13b0fc46a`: the next round); "nothing changes with the
           setter off" against a build of the base (shown inside one build and by reading); a `Grid` with
           groups; a scroll by the user (the same path as a scroll by the application, by reading); the
           window host; a gallery tile half way through a glide; a look on screen at rows that cross
           each other during a sort.
-        - [x] Independent review of both rows glides (21 December 2026, read only, on `8bf3a044a`; its main
+        - [x] Independent review of both rows glides (21 December 2026, read only, on `1d4da35f3`; its main
           findings checked by the conductor in the code; the report is kept with the conductor's
           working files). Its verdict: neither glide is safe to ship as it is. For the `Grid`:
           - [x] The callers of a landing (`OnHidden`, `NotifyDataChanged`, `SetModel`,
@@ -1368,7 +1377,7 @@ source file do not run at the same time.
             (they record, start and land nothing), no allocation in a frame (read), the block released
             when hidden, at a host change and at rest, the setter switched during a glide. Its tests
             do not depend on real time.
-          - [x] Corrected by a worker on 21 December 2026, on this branch the same day (`4aed6303a`), each with
+          - [x] Corrected by a worker on 21 December 2026, on this branch the same day (`fa728435d`), each with
             its test first; the conductor read the change and the logs:
             - A landing asks for no repaint at all: every caller is followed by a whole repaint (the table of
               callers is in the worker's report), and a hidden `Grid` only releases the block. A test has the
@@ -1414,7 +1423,7 @@ source file do not run at the same time.
         `TestTabControlDragRepaintsTheHeaderBandOnly` failed with the glide ("page paints 1, whole-region frames
         1"): the slot change now starts a motion, and on the embedded host a motion begun from idle repainted
         the whole view. With both, by the host correction's worker: that test and the eight glide tests pass in
-        Debug. The conductor's runs on the merged commit (`c1332335b`): the suites `Embedded` (which holds the
+        Debug. The conductor's runs on the merged commit (`1484dffec`): the suites `Embedded` (which holds the
         glide's eight tests and that test), `Control`, `Accessibility` and `WindowHost` pass whole in Debug,
         `Embedded` and `Animation` whole in Release; the glide's lines are the worker's in both (76 DIP: half
         way at 128 ms, landed at 528 ms; 0 allocations, 0 whole-region frames, the page never painted). The
@@ -1424,7 +1433,7 @@ source file do not run at the same time.
   - **Gate**: the harness gallery capture of a mid-glide panel at frozen progress 0.5: the tile `StackPanel / Mid
     glide` (18 December 2026), four buttons of which the first is taken out, held at progress 0.5 by a seam of the
     diagnostics builds (`Detail::SetLayoutGlideFrozenForTest`). Receipt:
-    `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.5/gallery-tiles` (100, 150 and 200% in three themes, two
+    receipts archive, `W5.5/gallery-tiles` (100, 150 and 200% in three themes, two
     captures identical, by its author; at 100% in light each item's top is 14 device pixels from both of its rest
     positions). The conductor opened the three pictures at 200%: the removed item is faded and narrower under the
     second, the three others stand half way; in the light theme the buttons' fills are almost the tile's colour,
@@ -1477,7 +1486,7 @@ source file do not run at the same time.
     device drew that shape under clips, never on the hardware adapter). Part 1 noted that
     `ID2D1Device::ClearResources` before the bake makes the seed pass. Dropping the backdrop cache, the popup
     surface cache or both changes nothing.
-    Measured again on 18 December 2026 (receipt under `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.12/`):
+    Measured again on 18 December 2026 (receipts archive, `W5.12/`):
     - [x] The check that was unproven: no path bakes the retained shadow wrongly. `EnsurePopupShadowBitmap`
       (`src/Controls/DxUi.cpp:1105`) is reached only for a blurred surface, under a world that is a translation, on
       the cached path. Two things can be pushed on the target at that moment.
@@ -1562,8 +1571,8 @@ source file do not run at the same time.
     same stroke fault (part 1's probe, which is not checked in). A difference outside the named bounds now fails
     the test.
     The test without the library, "Direct2D alone", exists since 18 December 2026
-    (`TestDirect2DAloneDeviceDpiAgainstWorldScaleOnWarp` and `...OnHardware`, suite `Rendering`; receipt under
-    `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/`). On a bare device context it draws the selected
+    (`TestDirect2DAloneDeviceDpiAgainstWorldScaleOnWarp` and `...OnHardware`, suite `Rendering`; receipts archive,
+    `W5.13/`). On a bare device context it draws the selected
     tab's border and fill, a `Checkbox` indicator border and a grayscale glyph run, each moved down by 0 to 130
     whole device pixels, and compares each with itself unmoved, shifted by the move: what the library test
     measures (`CompareRigid`). It draws both ways: DPI `s * 96` with the move in DIPs, and 96 DPI under the world
@@ -1590,7 +1599,7 @@ source file do not run at the same time.
     Corrected on 18 December 2026: this plan first asked to compare the two ways with each other, which says
     nothing about the cause (part 1 had measured them identical for a stroke). Widening the device-scale paint to
     `ScrollPanel` content is NOT decided: the developer wanted numbers first. Measured by a worker on 20
-    December 2026 (`ec3b1ce81`; receipt `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel/`):
+    December 2026 (`94fedb7bd`; receipts archive, `W5.13/scrollpanel/`):
     today's library against a prototype that is not committed (the drawn offset rounded to whole device pixels
     and pushed through the device-scale paint), in Release, on WARP and on the RTX 5080 for the embedded host and
     on WARP for the window host. The conductor compared the report's first table with the logs of the receipt and
@@ -1620,7 +1629,7 @@ source file do not run at the same time.
       today's figures: it asserts the rigidity at 100% only, and adds about 25 s to the suite `Embedded`.
     - [x] Decided by the developer on 20 December 2026: "Yes, widen". A `ScrollPanel` draws its scrolled content
       under an offset rounded to whole device pixels, through the device-scale paint.
-    - [x] Built by a worker and on this branch since 21 December 2026 (`dcd51a8c9`).
+    - [x] Built by a worker and on this branch since 21 December 2026 (`f8ebbfcbc`).
       - One drawn offset: the logical offset rounded to whole device pixels with the host's paint scale
         (unrounded without a host). The paint and the overlay pass draw under it through the paint at device
         scale; nothing is pushed at offset 0. Hit testing, the pointer mapping, the paint regions of a scroll
@@ -1651,13 +1660,13 @@ source file do not run at the same time.
         the crisp geometry group and the native parity test with the sanitizer.
       - Checked by the conductor: the library change, read whole; the changed assertions; the worker's kept
         logs; the quick checks on the merged tip.
-      - [x] The conductor's own build and runs (`a1ac0a2ae`, 21 December 2026, the RTX 5080): the suites
+      - [x] The conductor's own build and runs (`d4d109dfc`, 21 December 2026, the RTX 5080): the suites
         `Embedded`, `Rendering`, `Animation`, `Control`, `NewControls`, `Grid`, `Tree`, `ComboBox`,
         `Accessibility`, `Tooltip` and `WindowHost` pass whole in Debug and in Release.
       - [ ] Not done: the cost of a scroll frame with the change (the prototype's receipt alone: no cost
         seen); the hardware adapter (the tests of the change run on WARP); the sanitizer.
-      - [x] The gallery's pictures before and after the change (a worker, 21 December 2026; the receipt
-        `Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/scrollpanel-gallery-tiles/`): the 94 tiles
+      - [x] The gallery's pictures before and after the change (a worker, 21 December 2026; receipts archive,
+        `W5.13/scrollpanel-gallery-tiles/`): the 94 tiles
         in five themes at 100, 125, 150 and 175% on WARP in Release, each commit captured twice with the
         same pictures (1,880 of 1,880). Ten pictures change, as the measurement predicted: the one
         `ScrollPanel` tile at 125 and at 175% in each theme (2,160 to 4,902 pixels at 125%, 3,455 to
@@ -1686,7 +1695,7 @@ source file do not run at the same time.
     slides a themed scene to three places. Known and told, kept as stated limits: inside a sliding parent a
     scaled control is antialiased differently; application paint code written before this change draws wrongly under
     a translated ancestor in three cases.
-    The captures (`Measurements/PerformanceAndMotionPart2_2026-12-13/W5.13/gallery-tiles/`): the 93 tiles of the
+    The captures (receipts archive, `W5.13/gallery-tiles/`): the 93 tiles of the
     sheet at 100, 125, 150 and 175% in the light, dark and high-contrast themes, Release on WARP: 1,116 pictures,
     the hash of each kept and 18 pictures kept. The first version of this plan asked for "every border ... exactly
     one device pixel at full alpha" at the four scales and a recapture of every affected tile; the tests of it
@@ -1784,9 +1793,9 @@ source file do not run at the same time.
       Built on 18 December 2026 as a receipt-only variant `async` of `FX9` (new phases would have changed the
       default run): the default scene over `Grid` and `Tree` models that are also row availabilities and deliver
       each range asked for 6 steps later (50 ms at 120 Hz), on the owner thread, with the request's generation.
-      The gate is `TestFx9AsyncRowsGate` (suite `Embedded`; alone `--test-fx9-async-rows`); the receipt is
-      `Measurements/PerformanceAndMotionPart2_2026-12-13/FX9`, the definitions, numbers and negative controls are in
-      `Measurements/PerformanceAndMotionPart2_2026-12-13/W10.3/README.md`. No library code changed.
+      The gate is `TestFx9AsyncRowsGate` (suite `Embedded`; alone `--test-fx9-async-rows`); the receipt is in the
+      receipts archive (`FX9`), the definitions, numbers and negative controls in its
+      `W10.3/README.md`. No library code changed.
       The two phrases are defined by no plan and no specification; they are measured as this task defined them.
       "0 owner-thread waits": the `Grid` reads no cell and no row style of a row not delivered, no `Tree` step
       reads the content of more rows than its model answered Ready, and every model call is on the owner thread.
@@ -1806,8 +1815,8 @@ source file do not run at the same time.
       a failed row). The specification, the usage documentation and the upgrade notes were written in part 1.
       Done on 18 December 2026. Two gallery tiles, `Grid / Rows still loading` and `Tree / Rows that load later`
       (two ready rows, two pending rows, one failed row), captured by `gallery.ps1` in Release on WARP at 100, 150
-      and 200% in the light, dark and high-contrast themes; the receipt is
-      `Measurements/PerformanceAndMotionPart2_2026-12-13/W10.3/gallery-tiles`. The capture stops the host's clock
+      and 200% in the light, dark and high-contrast themes; the receipt is in the
+      receipts archive (`W10.3/gallery-tiles`). The capture stops the host's clock
       (first paint at 1,000 ms, picture at 1,150 ms, the first instant the bars show). The gallery's themes reduce
       motion, so the pictures show the steady bar: the pulse's trough is not pictured and stays with the tests.
       The worker's comparison of the whole sheet at 100% in five themes: 455 of 465 tiles identical to the base,
@@ -1958,7 +1967,7 @@ source file do not run at the same time.
           whole build). To do: the same test over a hover fade and a selection fade, then the same
           declaration for an exact `Grid`; the same question for the `Tree`'s fades.
           - [x] A worker measured it and wrote the declaration on 21 December 2026; on this branch since
-            the same day (`660569bca`, `82dd4a320`). Its first Debug figures with a client listening
+            the same day (`60700e35e`, `97e30e80b`). Its first Debug figures with a client listening
             (its logs read by the
             conductor): over the frames of a hover fade 6 undeclared repaints before and 0 after; over
             those of a selection fade 4 before and 0 after; no whole build in either (as the pulse
@@ -1992,7 +2001,7 @@ source file do not run at the same time.
 ### Checks owed across items
 
 - [ ] `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` failed once, in the conductor's Debug run of the suite
-  `Accessibility` on 21 December 2026 (`73a0d0a11`): "the second move within 100 ms on a presenting window is
+  `Accessibility` on 21 December 2026 (`81e23a405`): "the second move within 100 ms on a presenting window is
   deferred", with 0 deferred. The test depends on real time (two moves with a message pump between them must
   fall within 100 ms) and three other folders were building; the count is taken before the test reaches the
   code that commit changed. The suite stops at its first failure, so the rest of it did not run in Debug on
@@ -2003,9 +2012,9 @@ source file do not run at the same time.
   Return/Space once at the retained selection"), the second test of the suite, before any layer test. It passed
   alone and in a second whole run. Not looked at: load, or real keyboard input during the run, is suspected.
   To read in the next rounds.
-  It passed in the proof round of 22 December 2026 on the tip `795a505be` with no worker building: `WindowHost` whole
+  It passed in the proof round of 22 December 2026 on the tip `b8b32e3aa` with no worker building: `WindowHost` whole
   in Debug, in Release and under the sanitizer.
-- [x] The conductor's round of 21 December 2026 on `bac958c04` (suites `Grid`, `Accessibility`, `Animation`,
+- [x] The conductor's round of 21 December 2026 on `b703e7b3c` (suites `Grid`, `Accessibility`, `Animation`,
   `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`, `Embedded`): Debug, all nine pass, so
   `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` above passed this time. Release, eight pass and
   `Rendering` FAILED once, in the retained text layouts test ("no string still on screen is released by a
@@ -2015,7 +2024,7 @@ source file do not run at the same time.
   building); the same suite passed in Release in the round before. Not looked at: load is suspected (a whole
   frame came in between), not shown. To run again on a quiet machine in the proof round; if it fails again,
   to look at. The suite stops at its first failure, so the rest of `Rendering` did not run in Release.
-  In the proof round of 22 December 2026 (tip `795a505be`, no worker building) `Rendering` passed whole in Debug and in
+  In the proof round of 22 December 2026 (tip `b8b32e3aa`, no worker building) `Rendering` passed whole in Debug and in
   Release: the failure did not come back.
 - [ ] `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (suite `EditorControls`, Debug) ran into the 300 s
   watchdog once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
@@ -2024,7 +2033,7 @@ source file do not run at the same time.
   ran into the watchdog three more times in two other workers' runs that night, once started ALONE while other
   workers were building, and took 246 s in a run that passed: it sits too close to its limit on a loaded
   machine. If it takes more than about 100 s on a quiet one, the test is to make lighter, not the limit longer.
-  In the proof round of 22 December 2026 (tip `795a505be`, no worker building, the round's thirteen suites started
+  In the proof round of 22 December 2026 (tip `b8b32e3aa`, no worker building, the round's thirteen suites started
   together) `EditorControls` passed whole in Debug and in Release: the first test took 179.5 s in Debug and 81.8 s in
   Release, and the file drop test passed in both. By the rule above the first is to make lighter: not done.
 - [x] Three more tests failed once each in workers' runs of 21 December 2026 under the same load, then passed
@@ -2035,7 +2044,7 @@ source file do not run at the same time.
   about 30 s where it takes about 0.3 s). None is in code those workers changed. To run again on a quiet machine
   in the proof round; the pacer wake is the one to look at first if it fails again, since its gate is an exact
   count.
-  All three passed in the proof round of 22 December 2026 (tip `795a505be`, no worker building): `WindowHost` and
+  All three passed in the proof round of 22 December 2026 (tip `b8b32e3aa`, no worker building): `WindowHost` and
   `Foundation` whole in Debug and in Release, `WindowHost` under the sanitizer too.
 - [x] The tooling test "public v2 boundary runner binds and canonicalizes Default"
   (`Tools/tests/Test-PerformanceProfiling.ps1`, a fixture with a stand-in runner) failed once, in the tooling
@@ -2049,7 +2058,7 @@ source file do not run at the same time.
   baseline: `menu_popup_acrylic_light.png` still held the shadow margin that `W5.12` removed. It was rewritten (128
   by 128 pixels, from 148 by 150) and looked at: the same rows at the same places, without the drawn shadow.
 - [x] The focus-taking suite `MenuTextLayoutResources` had not run on the changes of part 1. Run by the conductor
-  on 19 December 2026 with the developer's agreement, in Debug, on this branch (`e2462f795`): it passes whole, 0
+  on 19 December 2026 with the developer's agreement, in Debug, on this branch (`c83faf076`): it passes whole, 0
   capability skips. Not run in Release.
 - [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
@@ -2075,12 +2084,12 @@ source file do not run at the same time.
       Release and 39 to 74 s with the sanitizer (48, 47 and 47 rows in Light, Dark and High Contrast).
     - Not looked for: a few rows spend 2 to 4 s of a Debug run in the message drain (`Grid` sort glyph, the
       `PageIndicator` and `TabControl` focus rings).
-    - [x] The conductor's run of the suite `Animation` with the split (`88497e73f`, 19 December 2026): it
+    - [x] The conductor's run of the suite `Animation` with the split (`68d518095`, 19 December 2026): it
       passes whole in Debug and in Release. The cover test reports 48, 47 and 47 rows in parts of 12, 12, 12,
       12 (Light) and 12, 11, 12, 12 (Dark, High Contrast), and every part reports 0 failed. The format check
       and the motion core check pass. Not run by the conductor: the sanitizer.
   - [x] The suite `Animation` whole in Debug on this branch: it passed in the conductor's next round
-    (`b03c0ade1`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
+    (`8d52a292d`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
     and 172 s in Release. So the tests registered after them, which the stopped run had not reached, ran in
     Debug on the code of the host correction and of the tab reorder glide too. The margin is what it was.
 - [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
@@ -2093,7 +2102,7 @@ source file do not run at the same time.
   was merged into this branch on 19 December 2026: the largest paste an editor takes (243,423 characters) makes
   one scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the
   rest of the build"). It fails on `main` itself (`c1235ddbb`): a worker ran it alone on 20 December 2026, five
-  times in Debug and five in Release on `main` and five in Debug on this branch (`df6b0e7c8`), 15 failures of 15
+  times in Debug and five in Release on `main` and five in Debug on this branch (`9df66893f`), 15 failures of 15
   with the same figures. The `main` commit `73f4a9d27` (18 December 2026) raised the document's limit from
   65,536 to 262,144 units and left the test as it was; the test derives its paste from the limit, so the paste
   grew from 46,815 characters (2 round trips and 2 items in every run of the conductor and of two workers up to
@@ -2106,7 +2115,7 @@ source file do not run at the same time.
     runs were on code from before the merge.
   - What it hides: the suite stops at its first failing test, and in the program's default run about 440 test
     calls follow this group. None of them has run on the merged code in a whole run of the suite (the
-    conductor's round on `df6b0e7c8` stopped there, as a worker's two runs did).
+    conductor's round on `9df66893f` stopped there, as a worker's two runs did).
   - [x] A worker corrected the test on 20 December 2026 (tests only) and ran the suite whole. Its correction is
     NOT on this branch: `main` corrected the same test the same day (below), and `main`'s version is kept.
     What the worker found, on the code before that merge:
@@ -2122,22 +2131,22 @@ source file do not run at the same time.
   - [x] `main` corrects both tests: pull request 416 (merged on 20 December 2026, `d913ddae3`; its commits
     "Exercise a full-size paste within the rich layout budget" and "Keep large-source resource fixtures valid
     Unicode"). Its paste test now requires that the full-size paste publishes a rich document. `main` is
-    merged into this branch since that day (`d23c2ef10`, an ordinary merge, no conflict; the format check,
+    merged into this branch since that day (`ca27b356b`, an ordinary merge, no conflict; the format check,
     the documentation tests, the plan anchors, the motion core scan and the changelog check pass on it).
     The question of a correction of its own for `main` is closed by this.
   - [x] The suite `Embedded` passes whole on the merged tip, in Debug and in Release (the conductor's round
-    of 20 December 2026 at `3f22bae5c`): the first whole run since `main` broke the paste test. On the way:
-    - The conductor's round before it (`f1e91bd6c`, Debug and Release): `Embedded` passed both paste tests and
+    of 20 December 2026 at `e25224f22`): the first whole run since `main` broke the paste test. On the way:
+    - The conductor's round before it (`a199d4e30`, Debug and Release): `Embedded` passed both paste tests and
       stopped later, at `TestTickDirtying` (see the `TextField` under `W5.4`; corrected in the test). No
       other failure was behind it.
     - Since that whole run the branch gained the video memory tests and the `Tree` row hover fade; their
       own entries name their runs.
 - [x] The suite `Embedded` stopped once at its first test in Release (the conductor's round of 20 December 2026,
-  `e02f11e9c`, five workers building meanwhile): the sampling pass of the frame attribution, which runs a
+  `b1bfedded`, five workers building meanwhile): the sampling pass of the frame attribution, which runs a
   fixture for 0.3 s beside a sampling thread, took no sample inside a preparation or a composition ("the
   sampler takes samples inside preparation and composition"). The same round passed it in Debug, and the
   rounds before passed it in both builds. The test is part 1's (`W0.7`) and this plan does not change what it
-  measures. Read as the load, not shown. Run again in the next round (`b9db5bf5d`, the same day, three workers
+  measures. Read as the load, not shown. Run again in the next round (`3d54cb0fe`, the same day, three workers
   building meanwhile): the test passes and `Embedded` passes whole in Release, as in Debug. If the test fails
   again, it is made to wait for a sample instead of a fixed time.
 - [ ] The tooling check `Tools/tests/Test-CountedCreation.ps1` fails on `main` itself (`d913ddae3`), so on
@@ -2148,18 +2157,18 @@ source file do not run at the same time.
   plan does not touch it. `Tools/tests/Invoke-ToolingTests.ps1` runs the check, so the full `validate.ps1`
   cannot pass on this branch until it is corrected. Found by a worker and confirmed by the conductor. Not
   corrected here: put to the developer as a task of its own. The conductor's run of every tooling test on
-  `b9db5bf5d` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
-  two that fail. On `88c1a6a2f`, on `a1ac0a2ae`, on `dc56501d4` and on `0109a42d8` (21 December 2026) the
+  `3d54cb0fe` (20 December 2026): this check and the `Expander`'s setter check, corrected since, are the only
+  two that fail. On `90d1512e7`, on `d4d109dfc`, on `cc8a3d46a` and on `205e47584` (21 December 2026) the
   whole list ran to its last script and this check is the only one that fails (the setter check passes, 13
   of 13).
 - [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
-  round of 20 December 2026 (`f1e91bd6c`, Debug, four workers building and testing meanwhile): its child process
+  round of 20 December 2026 (`a199d4e30`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
   ("failed underline rollback is fatal"); the child before it, `layout-effect-rollback`, ended in 1.1 s. A
   worker's run of the suite the same day, before `main` was merged, passed. This branch does not change the
   rich text layout; the merge of `main` does (`src/Controls/DxUi.RichTextLayout.cpp` and others, not read for
   this). In Release, in the same round, the suite passed and that child ended in 0.4 s; in Debug, in the next
-  round (`3f22bae5c`), the suite passed and the child ended in 0.5 s. Seen once in three runs and not
+  round (`e25224f22`), the suite passed and the child ended in 0.5 s. Seen once in three runs and not
   explained: the load, or a fault that came with `main`. Kept open: if it shows again, the suite is run on
   `main` itself.
 - [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
@@ -2224,7 +2233,7 @@ source file do not run at the same time.
       commits, three pull requests on rich text beside 415. One conflict, in the rendering specification, where
       this branch had added the two paragraphs on the unseen memory next to text that pull request 415 also
       holds: both kept. The documentation tests, the plan's anchors, the motion core check and the changelog
-      check pass on the merge. The conductor's build and suites on the merged tree (`11e9dd83c`, the same
+      check pass on the merge. The conductor's build and suites on the merged tree (`c7d64279e`, the same
       day): `EditorControls`, `WindowHost`, `Rendering`, `Control`, `Foundation` and `Accessibility` pass whole
       in Debug, `EditorControls` and `Rendering` pass whole in Release, and `format.ps1 -Check` and the motion
       core check pass. Not run on the merged tree by the conductor: the sanitizer, and `WindowHost` whole in
@@ -2261,7 +2270,7 @@ source file do not run at the same time.
     `TestMotionFromRestRepaintsTheMoverOnlyOnWindowHost` (suite `Animation`) shows it for a hover fade and a tab
     slide. The worker's runs: 19 suites whole in Debug (`WindowHost` and `Rendering` among them), the new tests
     in Release and with the sanitizer; no existing test changed. The conductor's runs on the merged commit
-    (`c1332335b`): the suites `Embedded`, `Control`, `Accessibility` and `WindowHost` whole in Debug,
+    (`1484dffec`): the suites `Embedded`, `Control`, `Accessibility` and `WindowHost` whole in Debug,
     `Embedded` and `Animation` whole in Release; the embedded test prints the same numbers in both (23,600,
     6,972 and 6,972 of 48,000 pixels, 0 for the tick), and the window-host test passes in Release. In Debug the
     window-host test did not run in the conductor's round (the suite `Animation` stopped before it on a slow
@@ -2288,7 +2297,7 @@ source file do not run at the same time.
     Radeon (860M), a hidden composition window falling to its closed reference in Release; on this machine it does
     not, whether the shrink runs inside the hide or one message later. Measured by a worker the same day in
     Release, the test alone, each run a process of its own: at `main` (`1bf93a1ac`) the hidden composition window
-    kept its 19,652,608 B in 8 runs of 8 and the test failed 4 times of 8; on this branch (`9e0d80486`) it kept
+    kept its 19,652,608 B in 8 runs of 8 and the test failed 4 times of 8; on this branch (`d71583027`) it kept
     them in 8 of 8 and the test failed 3 times of 8. The conductor read three of the `main` runs in their logs. So
     `main` shows it on this machine: the fault is older than part 2, and the correction of the destroyed window
     neither brings it nor removes it.
@@ -2326,7 +2335,7 @@ source file do not run at the same time.
       leaves. The worker's runs: each test alone 8 times in Release (16 of 16 pass), 3 times in Debug, once with
       the sanitizer; both fail in both modes with the library's release turned off; the suites `WindowHost` and
       `Rendering` whole in Debug; the 25 video memory tests but the message orders one in Release. The
-      conductor's runs at `11e9dd83c` the same day: `WindowHost` and `Rendering` whole in Debug, and in Release
+      conductor's runs at `c7d64279e` the same day: `WindowHost` and `Rendering` whole in Debug, and in Release
       those 25 tests by name: all pass. In both, the composition case gave back its chain's memory in each of
       the four spells (10,485,760 B) and the shown level grew by 2,600,960 B then 2,097,152 B a spell (from
       20,701,184 B in Debug and 19,652,608 B in Release), the growth of the next point.
@@ -2373,13 +2382,13 @@ source file do not run at the same time.
         - A call that spares what was used in the last 1, 5 or 30 s does not remove the growth: a window left
           idle longer than that before its hide grows as today.
       - [ ] Decided by the developer on 20 December 2026: "Drop the clear". The unseen trim without the
-        Direct2D clear, built by that worker (`2018693de`), is on this branch since that day (`318ce6554`).
+        Direct2D clear, built by that worker (`2018693de`), is on this branch since that day (`f3f6091a6`).
         The six spells of each test then leave 503,808 B once and nothing after; the tests require every
         show within 1 MiB of the level before the first spell and count no clear. It loses what the clear
         returned while unseen, the 2,883,584 B above on a rich scene (bounded in principle by the 32 MiB
         texture cap): the two numbers the developer was given. The specification, the hosting guide and the
         fragment say so.
-        - [ ] The conductor's runs on this branch (`df6b0e7c8`, 20 December 2026) FAIL in one test, and for a
+        - [ ] The conductor's runs on this branch (`9df66893f`, 20 December 2026) FAIL in one test, and for a
           reason that is not the branch's code: since the reboot of that day the tests' default hardware
           adapter is the NVIDIA RTX 5080 (the AMD Radeon until 19 December; nothing in the repository chose
           it). `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware` fails there in Debug (suite
@@ -2389,11 +2398,11 @@ source file do not run at the same time.
           reference is trimmed WITH the Direct2D clear and the minimized window without it, so the conductor
           reads the 262,144 B as Direct2D's cache, which the decision keeps: not verified. One run supports
           it: a worker's `WindowHost` run in Debug on the RTX 5080 that day, on a base that still made the
-          clear (`33eabdb3d`), prints 9,216,000 B for the minimized and for the hidden window. The test program
+          clear (`c120b0d2f`), prints 9,216,000 B for the minimized and for the hidden window. The test program
           stops at its first failure: the video memory tests registered after this one have never run on
           the RTX 5080.
         - [x] Measured and corrected in the tests by a worker, on this branch since 20 December 2026
-          (`961fafcc0`; tests and texts only, the library is not changed). All on the NVIDIA GeForce RTX
+          (`c0955c82e`; tests and texts only, the library is not changed). All on the NVIDIA GeForce RTX
           5080, the FX13 window at 1920x1080:
           - Each of the 26 video memory tests alone, in Release: three failed before, all for the same
             262,144 B (the minimized window, the hidden window, the minimized window beside an
@@ -2418,9 +2427,9 @@ source file do not run at the same time.
             in Debug and with the sanitizer; the suite `WindowHost` whole in Debug (it passes again).
             The conductor read the change and compared the report with the logs (the 26 results, the
             printed figures, the 20-spell series, the failures with the bound at 0).
-        - [x] The conductor's run in Debug on this branch (`eb5c576dc`, 20 December 2026): the suite
+        - [x] The conductor's run in Debug on this branch (`9dec43e5a`, 20 December 2026): the suite
           `WindowHost` passes whole, the video memory tests included.
-        - [x] The conductor's second run in Release (`e02f11e9c`, 20 December 2026): the 25 tests by name
+        - [x] The conductor's second run in Release (`b1bfedded`, 20 December 2026): the 25 tests by name
           all pass, the shown window rendering 38 times in 300 ms in each of the six cases, and the suite
           `WindowHost` passes whole in Release. The failure of the first run, kept below, is read as the
           load.
@@ -2446,10 +2455,10 @@ source file do not run at the same time.
       depended on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
       added one report-only row to `TestVideoMemoryReleaseStepsOnHardware` (the second flush, after the frames).
-      The conductor's whole Release run of the suite on this branch (`ffc30cb68`, 19 December 2026) stopped on
+      The conductor's whole Release run of the suite on this branch (`75c42a498`, 19 December 2026) stopped on
       the second of them: "a minimized window holds no more video memory than its closed window leaves". The
       tests of the point above no longer judge the composition case against that baseline. The conductor's
-      Release run at `11e9dd83c` (19 December 2026) of the 25 video memory tests but the message orders one,
+      Release run at `c7d64279e` (19 December 2026) of the 25 video memory tests but the message orders one,
       by name: all pass.
   - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
@@ -2457,7 +2466,7 @@ source file do not run at the same time.
     `HwndSwapChain` for the first. That order releases nothing. Two other builds were running. A worker had seen
     the same test fail once in Release the day before. Measured by a worker on 19 December 2026 in Release, the
     test alone, each run a process of its own, other builds running: it failed 7 times of 12 at `main`
-    (`1bf93a1ac`) and 5 of 12 on this branch (`9e0d80486`), every time on this one order and with the same numbers
+    (`1bf93a1ac`) and 5 of 12 on this branch (`d71583027`), every time on this one order and with the same numbers
     (the conductor read one `main` run in its log). So `main` shows it on this machine and it is older than part
     2. On the crash correction's own branch (`9598f7625`), the conductor's eight runs: 4 failed, the same way.
     - Cause (the worker, 19 December 2026): the test reads too early; the library is not at fault. The order
@@ -2471,7 +2480,7 @@ source file do not run at the same time.
       it requires is unchanged (the whole frame at the first read, for every order). The worker's loop of that
       order with the correction: 0 of 200 first reads differ (the conductor read the line). Its loop without the
       correction did not run (a fault of its script), so the rates above are the evidence for "without".
-    - The conductor's 12 Release runs with the correction, the test alone, on this branch (`ffc30cb68`), two
+    - The conductor's 12 Release runs with the correction, the test alone, on this branch (`75c42a498`), two
       workers building and testing meanwhile: the corrected order passed 12 times of 12, and 4 runs failed, each
       on one other `HwndSwapChain` order (three on the hardware adapter, one on WARP): "hide,
       RenderInitialFrameForShow while hidden, show"; "hide, change content, show"; "region frame painted,
@@ -2545,7 +2554,7 @@ source file do not run at the same time.
     575 B; the `W10.1` receipts of 11 December give 71,072 B, so 592 B (and 71,488 B, 596 B, with one million
     rows): 2,048 B more for the row since `W9.4`. The specification's 471 B at 1080p and 4K (87,296 B there)
     has no later receipt in the repository.
-  - [x] Measured again by the conductor on this branch (`b03c0ade1`, 19 December 2026; Release, embedded host,
+  - [x] Measured again by the conductor on this branch (`8d52a292d`, 19 December 2026; Release, embedded host,
     WARP, no window; receipts not kept in the repository): 71,072 B and 592 B at 1,280 by 720; 71,488 B and
     596 B with one million rows; 89,344 B over 185 cells, so 483 B, at 1080p and at 4K; 57,024 B and 475 B on
     the asynchronous variant. No cell keeps a layout in any of them. So every variant holds 2,048 B more than
@@ -2564,7 +2573,7 @@ source file do not run at the same time.
     control, and then hands it to the control under the pointer again in its own dispatch. A window host hands
     it once (through `UpdateHover` alone). Seen in part 1's `FX9` receipt: a `Grid` hover step asks its model
     two hover queries on the embedded host.
-  - [ ] Corrected by a worker and on this branch since 20 December 2026 (`7a9a7f7b4`): `ControlHost::UpdateHover`
+  - [ ] Corrected by a worker and on this branch since 20 December 2026 (`88885d8e3`): `ControlHost::UpdateHover`
     returns whether the hovered control handled the move, and `DispatchPointer` reports that result for a move
     with nothing captured instead of handing the move over again. Its return value keeps its meaning (a control
     handled the move). A captured control, and a control another contact holds (the move is consumed and returns
@@ -2587,7 +2596,7 @@ source file do not run at the same time.
       gate in Debug, in Release and with the sanitizer; `Embedded`, `Control`, `Grid`, `Tree`, `Animation`,
       `Accessibility`, `WindowHost` and `Rendering` whole in Debug; 19 suites whole in Debug after its
       formatting.
-    - [x] The conductor's runs (`df6b0e7c8`, 20 December 2026): the suites `Rendering` and `Grid` whole in
+    - [x] The conductor's runs (`9df66893f`, 20 December 2026): the suites `Rendering` and `Grid` whole in
       Debug and in Release and `Control` whole in Debug passed (the window host's test of the single delivery
       among them); the hover gate asks 11 cells at each of its 14 steps in both builds. The embedded host's
       tests of the delivery come after the paste test at which the suite `Embedded` stops, so the conductor
@@ -2663,7 +2672,7 @@ source file do not run at the same time.
   - in the gallery the rich text view's focus rectangle, quote bar, image outline and table rules follow the
     correction through the focus stroke; its search highlight outline stays in the selection fill.
 - [x] FAULT older than this plan (`main` has the same line), found on 21 December 2026 behind a failing test of
-  the `TagPicker` frame and corrected on this branch (`718c2b211`): a `ColorSwatch` laid out with no height or no
+  the `TagPicker` frame and corrected on this branch (`240c62633`): a `ColorSwatch` laid out with no height or no
   width (a `StackPanel` child given no extent, for example) drew its inner swatch at its bounds shrunk by 4 DIP
   with no guard, so inside out and up to 4 DIP outside its bounds, one DIP beyond the 3 DIP a region frame
   repaints around a control; when the swatch moved or went, those pixels stayed in the region frames (the frame
@@ -2674,7 +2683,7 @@ source file do not run at the same time.
     `StackPanel` with the layout transition, a `Button` above a swatch of no height, the `Button` taken out: 31
     frames verified with 31 reports before, 0 after, in Debug; the view equals a whole repaint at the end, in
     Debug and Release. `NewControls` passes in Debug; the catalog passes.
-  - [x] The conductor's own build and runs (`0109a42d8`, 21 December 2026), the same in Debug and in Release:
+  - [x] The conductor's own build and runs (`205e47584`, 21 December 2026), the same in Debug and in Release:
     a swatch draws 0 pixels beyond its bounds and the reach at each of the nine sizes tried (0, 2, 7, 8 and 40
     DIP high or wide); the removal scene runs 31 frames with 0 reports and the view equals a whole repaint.
     `NewControls` and `Embedded` pass whole in both.
@@ -2696,9 +2705,9 @@ source file do not run at the same time.
   extent, changes what such a child shows today); grow the repaint extent of a control to what it draws (no
   change of picture, needs each control's natural size); or clip such a control to its bounds and reach.
 - [ ] `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (suite `Rendering`) fails under the sanitizer at
-  "gallery StackPanel tile keeps the removed item's picture": on 22 December 2026 at `61e35fb4a`, once in the whole
+  "gallery StackPanel tile keeps the removed item's picture": on 22 December 2026 at `3673f36d9`, once in the whole
   suite and then alone three times out of three on a quiet machine, with no sanitizer report. The suite passes in Debug
-  and in Release on the same commit. The check dates from 18 December 2026 (`3e5599659`, the gallery tile of `W5.5`),
+  and in Release on the same commit. The check dates from 18 December 2026 (`17987f4ea`, the gallery tile of `W5.5`),
   and no round of the conductor had run `Rendering` under the sanitizer since. Suspected, not proven: the test takes
   the item out before a paint of the sheet has finished under the sanitizer, and a panel keeps a removed child's
   picture only once it has been painted (`PaintExtentAccess::CaptureRemovedChild` in
@@ -2722,12 +2731,16 @@ and each finding's status from now on; the list below stays as the record of the
 this plan already in flight then (the reduced-motion policy's first two slices) finishes and is integrated after
 the corrections.
 
-- [ ] Measurement files: the branch adds 127 files under `Measurements/PerformanceAndMotionPart2_2026-12-13/`
-  (700,829 lines; one receipt of 692,108 lines, about 9.6 MB). Counted by the conductor: true. `main` already
-  tracks 12,576 measurement files, one of 12.4 MB and one receipt of 9.6 MB among them: keeping evidence in the
-  repository is its practice. The audit asks to move the raw files out and to rewrite the branch's history: the
-  developer's to decide, not started.
-- [x] The `Grid` rows glide's stale record: corrected already (`4aed6303a`). The audit's three cases are covered
+- [x] Measurement files: the branch added 127 files in a folder of this plan under `Measurements` (700,829 lines; one
+  receipt of 692,108 lines, about 9.6 MB). Counted by the conductor: true. `main` tracks 12,576 measurement files, one
+  of 12.4 MB and one receipt of 9.6 MB among them: keeping evidence in the repository is its practice, and the
+  conductor recommended to keep these. The developer decided on 22 December 2026 to take them out and to rewrite the
+  branch's history ("Yes, remove them"). Done the same day, on a branch that was never pushed: the folder is in no
+  commit of the branch any more (338 commits ahead of `main` where there were 350: the twelve that only added receipts
+  are gone; the 332 others that changed keep their author, dates, message and their change outside the folder, checked
+  commit by commit; the tip differs from the old tip by the 127 deletions alone). Kept outside git: see "Measurements"
+  at the top of this plan. Three changelog fragments and one test comment that pointed at the folder no longer do.
+- [x] The `Grid` rows glide's stale record: corrected already (`fa728435d`). The audit's three cases are covered
   by the code, and two of them by a test. The audit's own fix (forget the record at each landing) is not needed
   and would lose a correct glide.
   - [ ] One more pass of the test for the third case: a second change right after a landing by a disable.
@@ -2793,7 +2806,7 @@ the corrections.
   glide for the `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the
   Windows includes of the public headers): to assess after the faults; none started. The shared rows glide is
   the "not factored" point already open under `W5.5`.
-- [x] The proof of the corrections on the merged tip (22 December 2026, no worker building). Round a on `795a505be`:
+- [x] The proof of the corrections on the merged tip (22 December 2026, no worker building). Round a on `b8b32e3aa`:
   `Foundation`, `Grid`, `Accessibility`, `Animation`, `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`,
   `ComboBox`, `TextField` and `EditorControls` pass in Debug and in Release; `Control`, `NewControls`, `WindowHost`,
   `Tree`, `Accessibility`, `ComboBox`, `TextField`, `Grid` and `Animation` pass under the sanitizer, as do the sixteen
@@ -2801,9 +2814,9 @@ the corrections.
   in the three configurations at one older check of its unseen motion group, which still expected no request at all
   from a `Tree` chevron out of view, where the correction and the two specifications now give it one tick at its
   settle. The suite stops at its first failed check, so the rest of it had not run. The worker of that correction had
-  run its own group of `Embedded`, not the suite. The two older tests were brought to the contract (`61e35fb4a`, tests
+  run its own group of `Embedded`, not the suite. The two older tests were brought to the contract (`3673f36d9`, tests
   only: no frame request beyond the one before the tick that finds the chevron gone, one deadline at the settle, 419 ms
-  after the change in the run, and the tick there landing it with nothing left requested). Round b on `61e35fb4a`:
+  after the change in the run, and the tick there landing it with nothing left requested). Round b on `3673f36d9`:
   `Embedded` passes whole in Debug, in Release and under the sanitizer. Round c on the same tip, for the suites the
   first two did not run: `Theme`, `MenuExitLifetime`, `MultilineText`, `ReadOnly` and `Tooltip` pass in the three
   configurations and `Foundation` passes under the sanitizer. `Rendering` FAILS under the sanitizer at one check of the
@@ -2853,7 +2866,7 @@ the corrections.
     - [x] L4: the layers object outlives its last layer. Corrected (below).
     - [x] L5: test switches are compiled into the product. Marked as diagnostics (below).
     - [x] L6: some tests test only test-only code or can pass on wrong code. Tightened (below).
-    - [x] M3, M4, L1 and L2, by a worker on 21 December 2026, on this branch the same day (`da7e8c482`), each
+    - [x] M3, M4, L1 and L2, by a worker on 21 December 2026, on this branch the same day (`b88a86c46`), each
       with a test that fails on the base (logs kept by the worker, read by the conductor):
       - M3: while a layer is left under a `PageHost`'s pages its transition is held at its start, where its
         picture is the one the layer shows; the time held is taken off the transition's clock, so it then
@@ -2883,7 +2896,7 @@ the corrections.
       - [ ] Not done: `WindowHost` in Release (the next round); the layer tests under the sanitizer.
     - M5 waits for a run at screen level, which needs the developer's agreement.
     - [x] L3, L4, L5 and the rest of L6, by a second worker on 21 December 2026, on this branch the same day
-      (`78cdde78c`), on the conductor's choices: the wait at a promotion and its test stay until M5 is settled
+      (`00eca927a`), on the conductor's choices: the wait at a promotion and its test stay until M5 is settled
       (the wait is the way back from the next-frame rule); the count of layer bytes made only grows by its
       definition (work done), so only the bytes held are corrected; L5 is a marking, since diagnostics are
       compiled into every build. The conductor read the change and the logs:
@@ -3027,7 +3040,7 @@ the corrections.
       (5) fades kept under `Reduce`; (6) the `Grid` and the `Tree`; (7) the counter and the gate; (8) the
       normative texts, the tokens and the guideline.
     - [ ] Slices 1 and 2 are on the branch since 22 December 2026, integrated once the audit corrections were proven:
-      `7e94bd618` (the type) and `26a03ca46` (the scan). They touch no file of the `Grid`, the `Tree` or the compositor
+      `6b1e3d41c` (the type) and `d23d79b15` (the scan). They touch no file of the `Grid`, the `Tree` or the compositor
       layers. Until slice 5, `Reduce` shows as `Remove` does.
       - The type: public `MotionMode` and `MotionClass` in `include/DxUi/FrameRuntime.h`, the field
         `ThemePalette::reducedMotionForm` (`Remove` by default, read only while `reducedMotion` is on) and the header
@@ -3049,7 +3062,7 @@ the corrections.
           running when the theme turns to `Reduce` plays to its end, where `Remove` lands it at the next tick. The
           fragment and the public `PropertyMotion` comment say otherwise. Being corrected: a policy built from a theme
           takes the `Remove` form until the controls follow the form, with tests on both hosts that fail first.
-        - [x] Fault, new, corrected (`7516215ff`): the scan allowed a function by name and never compared the number of
+        - [x] Fault, new, corrected (`a62625a3d`): the scan allowed a function by name and never compared the number of
           its reads: the reviewer added two reads to `Grid::Tick` and got 0 findings, removed one and got 0 too. Each
           allowed function now has a count, compared exactly: more reads is a finding, fewer says that the list is
           stale, so the list can only shrink (43 entries, 60 reads, 0 findings on the tip). A read inside a function
@@ -3137,7 +3150,7 @@ the corrections.
     ticks, 0 paints and no nodes in the snapshot; reduced motion lands at once; harness gallery captures at frozen
     progress 0, 0.5 and 1 in Light, Dark and High Contrast.
   - **Needs**: `W5.1`, `W5.3`, `W5.5`, `W3.4`. **Size**: M.
-  - [ ] The control is on this branch since 20 December 2026 (`d519c1534`, `ad9600eab`), built by a worker from
+  - [ ] The control is on this branch since 20 December 2026 (`9da24beb1`, `a73a2db35`), built by a worker from
     the conductor's choices: source files of its own (`src/Controls/DxUi.Expander.cpp`); the state changes at the
     toggle and only the picture moves (content that hides is still painted, clipped and fading, but already out of
     navigation, input and the UI Automation tree); the layout commits once and the reveal clips the content to the
@@ -3196,9 +3209,9 @@ the corrections.
         take it; `RequestExpanded` ignores its host argument; a second child can be added through `Panel`.
       - Two checks of the tests prove nothing: "the collapsed content takes no input" tests a point outside the
         control's own bounds, and the "0 ticks" of collapsed content held partly because the content had no host.
-    - [x] Corrected on this branch on 20 December 2026 by a second worker, in three commits (`d4875001b`,
-      `a825a6dea`, `4d7c76809`) and 15 new embedded tests of the control (23 in all):
-      - The content while collapsed (`d4875001b`). The `Expander` reaches its content itself, as a `PageHost`
+    - [x] Corrected on this branch on 20 December 2026 by a second worker, in three commits (`c796f9ff0`,
+      `b7f884ac2`, `ab0ba08a6`) and 15 new embedded tests of the control (23 in all):
+      - The content while collapsed (`c796f9ff0`). The `Expander` reaches its content itself, as a `PageHost`
         reaches its pages: host, flow direction, density, DPI and hiding go to the children the panel's walk
         does not visit, and a content that is collapsing is painted by the `Expander` under the content's own
         painting scope. On the first form, in the kept logs: a content set while collapsed had no host, asked
@@ -3206,7 +3219,7 @@ the corrections.
         content heard no flow, density or DPI change; a collapsed `Expander` moved to a second host ended in an
         access violation, and with the sanitizer in a heap-use-after-free in `Control::SetBounds`. After: the
         four tests pass and the sanitizer reports nothing.
-      - Measure, focus, keys and requests (`a825a6dea`). A content with no set height is measured at the
+      - Measure, focus, keys and requests (`b7f884ac2`). A content with no set height is measured at the
         `Expander`'s width when it expands and when the layout height is asked: in a `StackPanel` the content
         is now arranged 17.3 DIP high and the callback reads 57.3 DIP. `RequestExpanded` refuses a host the
         `Expander` is not in, and tells nothing and answers false when the application moved the `Expander`
@@ -3216,7 +3229,7 @@ the corrections.
         `Toggle::OnKeyDown`): over three held presses of each, both flip 6 times. `OnKeyUp` is no longer
         overridden. The figures on the first form (0 DIP, a collapsed state told that did not happen, 4 flips
         against 6) are the worker's report: those runs were not kept as logs.
-      - The header's picture (`4d7c76809`). The summary takes its measured width up to 40 % of the text room
+      - The header's picture (`ab0ba08a6`). The summary takes its measured width up to 40 % of the text room
         and the title the rest, each ended by an ellipsis when cut: the title's ink now ends at x 261 and the
         summary starts at x 277. In High Contrast the summary takes the header's text colour: 0 pixels in the
         subdued colour. A header smaller than its parts draws nothing outside its bounds: 0 pixels outside at
@@ -3241,13 +3254,13 @@ the corrections.
         and `Animation` whole in Release; the control's two `Accessibility` tests with the sanitizer.
         `EditorControls` in Debug timed out once in `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (300 s;
         rich text, not this control), and that test passed when run alone. `Embedded` whole stopped at the
-        caret tick test, which this branch corrects in `699013864` (the worker's base was older).
+        caret tick test, which this branch corrects in `2847ab57c` (the worker's base was older).
       - Checked by the conductor: the library code of the three commits, read whole; the worker's kept logs
         (the failures and the sanitizer's report before the first commit, 0 failures and no report at the end,
         the gate's lines in both builds, the tests' printed figures); and on the tip the format,
         documentation, plan anchor, motion core, changelog and retained cache registry checks.
       - The control's size, read by the worker from the debug symbols: 568 bytes in x64 Debug (`Panel`: 400).
-    - [x] The conductor's own build and runs of the corrected control (`e02f11e9c`, 20 December 2026): the
+    - [x] The conductor's own build and runs of the corrected control (`b1bfedded`, 20 December 2026): the
       suites `Accessibility`, `Animation`, `Control` and `NewControls` pass whole in Debug and in Release, and
       `Embedded` passes whole in Debug with the control's tests in it (the gate: 19 animated frames at 30 Hz,
       37 at 60 Hz, 87 at 144 Hz, no layout pass and no allocation in a frame).
@@ -3255,19 +3268,19 @@ the corrections.
       the conductor's run on 20 December 2026; first seen by a worker): `SetExpanded` and
       `SetCallerAcknowledged` assigned without `Control::Assign` and were not on the reviewed allow list, and
       `SetTitle`, `SetLeadingIcon`, `SetSummary` and `SetContentHeight` were rows of no assignment gate.
-      Corrected by the third worker (`2f3f21674`): `SetCallerAcknowledged` assigns through `Control::Assign`;
+      Corrected by the third worker (`4bf9e3d64`): `SetCallerAcknowledged` assigns through `Control::Assign`;
       `SetExpanded` is on the allow list with its reason (the focus leaves a collapsing content before the
       state is stored, and application code may toggle the section during that move); five rows added to
       the gate. 13 of 13 pass (the conductor's run on the merged tip); the worker ran the gate on the
       embedded host (162 setters) and on the window host, in Debug and Release.
     - [ ] Not done for the corrected control:
-      - `Embedded` whole in Release: passes on `b9db5bf5d` (20 December 2026), with the control as first
+      - `Embedded` whole in Release: passes on `3d54cb0fe` (20 December 2026), with the control as first
         corrected; the second corrections run in the round after it.
       - The allocations of one toggle on the window host: only the embedded gate above counts them.
       - What a content draws in its overlay pass is not painted while it collapses (read in the code by the
         worker and by the conductor; no test): it ends at the toggle, not with the fade.
       - The sanitizer on the suites (only the control's own tests ran with it), and ARM64.
-    - [x] A second reader read the corrected control on 20 December 2026 (`a449445ef`; nothing built or run).
+    - [x] A second reader read the corrected control on 20 December 2026 (`71eb52305`; nothing built or run).
       Its verdict: fit to ship after corrections. It found no memory or lifetime fault on the paths an
       application drives, and every finding of the first reading corrected or rightly left. What it found,
       each read by the conductor in the code afterwards:
@@ -3297,7 +3310,7 @@ the corrections.
         the `Expander`) and that a collapsed content is not arranged (it keeps its expanded place); no text
         says that what a content draws in its overlay pass ends at the collapse; the design system page
         leaves out the focus rule for a header that cannot take the focus.
-    - [x] A third worker corrected these on 20 December 2026 (`b65c92fdb`, `1131bbec6`, `0b2f3777b`, then the
+    - [x] A third worker corrected these on 20 December 2026 (`9bc169aa4`, `b1f6e779e`, `4bde9b51d`, then the
       setter commit above), each defect shown first by a test that fails where one could be written. The
       conductor's choices, the first confirmed by the developer on 20 December 2026 (below):
       - The overlap: a collapse moves only in a parent whose layout transition is on; elsewhere it lands at
@@ -3343,7 +3356,7 @@ the corrections.
       - Checked by the conductor: the library change, read whole; each kept log of a test failing first;
         format, documentation, plan anchors, motion core, changelog, retained cache registry and the
         setter check on the merged tip (76 `Row` lines in the catalog).
-      - [x] The conductor's own build and runs (`88c1a6a2f`, 21 December 2026, the RTX 5080): the suites
+      - [x] The conductor's own build and runs (`90d1512e7`, 21 December 2026, the RTX 5080): the suites
         `Accessibility`, `Animation`, `Control`, `NewControls` and `Embedded` pass whole in Debug and in
         Release; the conductor's logs repeat the worker's figures for the tests 24 to 28 (a hover's 15
         frames at most 12,800 pixels each and no content paint; a focus change's at most 13,760; no
@@ -3359,7 +3372,7 @@ the corrections.
     - [ ] Found on the way, older than this plan: `Button`, `Toggle`, `Checkbox` and `RadioButton` act on
       Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on a focused one acts
       and also opens the window menu. The developer asked on 20 December 2026 to correct it in this work
-      ("Do this task here"); corrected on this branch by the conductor (`e02f11e9c`):
+      ("Do this task here"); corrected on this branch by the conductor (`b1bfedded`):
       - `Button`, `Toggle`, `Checkbox`, `RadioButton` and `ColorSwatch` (the same handler shape) report a
         press with Alt held as not handled. That covers Left and Right of a `Toggle` and a `Checkbox`, which
         swallowed Alt+Left and Alt+Right; a `Checkbox` keeps its indeterminate mark. Ctrl and Shift change
@@ -3373,12 +3386,12 @@ the corrections.
         held, of Space, Enter, Left and Right a `Button` handled 2, a `Toggle` 4, a `Checkbox` 3, a
         `ColorSwatch` 2 and a `RadioButton` 2, their callbacks ran, and the `Checkbox` lost its indeterminate
         mark. The test stops at its first requirement, so the window host's part of it did not run there.
-      - [x] The conductor's runs on the corrected code (`e02f11e9c`, 20 December 2026): the suites
+      - [x] The conductor's runs on the corrected code (`b1bfedded`, 20 December 2026): the suites
         `NewControls`, `Control`, `Accessibility` and `Animation` pass whole in Debug and in Release, and
         `WindowHost` whole in Release. In both builds the test reports no key handled with Alt held for each
         of the five controls, no callback, and the `Checkbox` still indeterminate.
       - [x] The same gap in a non-editable `ComboBox`, which opened its list at Space and Enter with no look
-        at Alt: corrected with the open look (`88c1a6a2f`). Its test was seen failing first on the
+        at Alt: corrected with the open look (`90d1512e7`). Its test was seen failing first on the
         worker's base (Alt+Space and Alt+Enter each opened the list) and passes; the rule and the changelog
         fragment name the `ComboBox`.
       - [ ] The same gap in the `MenuBar`, which activates at Space and Enter (its keys belong to the menu
@@ -3389,7 +3402,7 @@ the corrections.
         host sends a system key press to the focused control first, and a handled press is not passed on:
         the list opens and the window stays. The correction of the Alt keys above kept "F4" as a drop-down
         key without asking for Alt up: the conductor's oversight.
-        - [x] Corrected by the conductor on 21 December 2026 (`67923f422`): F4 opens a `Button`'s
+        - [x] Corrected by the conductor on 21 December 2026 (`e957801c8`): F4 opens a `Button`'s
           drop-down, and opens and closes a `ComboBox`'s list (editable or not), only while Alt is not
           held; Alt+Down and Alt+Up stay. Two tests, each also through the window host as its own
           system key message; the rule's sentence and the changelog fragment corrected.
@@ -3397,10 +3410,10 @@ the corrections.
           (`a789997b3`, the two tests alone on it) the suites `ComboBox` and `NewControls` fail at the
           two tests: the `ComboBox` handled 12 of 12 presses of F4 with Alt held and toggled its list
           12 times (2 of 2 through the window host); the drop-down `Button` handled 3 of 3 and opened
-          3 times (and once through the host). On `a1ac0a2ae` neither handles any, and both suites
+          3 times (and once through the host). On `d4d109dfc` neither handles any, and both suites
           pass whole in Debug and in Release. Not run: the sanitizer.
     - [x] The gallery tile and its captures at frozen progress 0, 0.5 and 1 in three themes: built by a
-      worker and on this branch since 21 December 2026 (`bdbe167be`).
+      worker and on this branch since 21 December 2026 (`d0faa0d63`).
       - Three tiles at the end of the sheet (`Expander / Collapsed`, `Half revealed`, `Expanded`), each an
         `Expander` with a label and a button as content, directly in a `StackPanel` that glides, above one
         sibling. The collapsed one shows the leading icon and the summary.
@@ -3409,7 +3422,7 @@ the corrections.
         the paint of one `Expander` takes a given reveal value; the state, the layout, hit testing and the
         ticks do not read it. So the half-way picture is the paint at 0.5, not a frame of the motion's own
         path: the motion catalog's rows prove that path.
-      - The receipt (`Measurements/PerformanceAndMotionPart2_2026-12-13/W5.15/gallery-tiles/`): the three
+      - The receipt (receipts archive, `W5.15/gallery-tiles/`): the three
         tiles at 100, 125, 150 and 175% in the light, dark and high-contrast themes on WARP in Release, the
         same pictures at two runs; the 282 earlier tiles of the sheet unchanged at 100% in the three
         themes. Measured at 100% (dark and high contrast): the content's ink ends at row 81 at 0.5 (103 at
@@ -3417,7 +3430,7 @@ the corrections.
         0.5 is half its contrast at 1; the chevron is turned 45 degrees.
       - Checked by the conductor: the seam and the tile, read whole; four of the nine kept pictures opened
         (half revealed in dark and light, expanded in light, collapsed in high contrast); the quick checks.
-      - [x] The conductor's own build and runs (`a1ac0a2ae`, 21 December 2026, the RTX 5080): the seam and the
+      - [x] The conductor's own build and runs (`d4d109dfc`, 21 December 2026, the RTX 5080): the seam and the
         tiles build in Debug and in Release; the suites `Animation`, `NewControls`, `Control`,
         `Accessibility` and `Embedded` pass whole in both.
       - [ ] Not done: the pictures at 125, 150 and 175% opened by nobody (hashes and the two-run comparison
