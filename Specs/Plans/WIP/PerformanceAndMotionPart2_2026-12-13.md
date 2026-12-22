@@ -27,9 +27,9 @@ C.
   `backup/part2-with-measurements-20261222`, which holds the history as it was and is never pushed. Below, "receipts
   archive" followed by a path names a folder or a file of that archive. The history of the branch was rewritten for it:
   every commit this plan names is named by its new hash, and the twelve commits that only added receipts no longer
-  exist. A receipt made after that day stays outside git too (the conductor's reading of the decision): the plan
-  records its figures and the command that makes it again. Receipts of part 1 stay under
-  `Measurements/PerformanceAndMotion_2026-11-13/`.
+  exist. A receipt made after that day stays outside git too (the developer's decision of the same day, "Yes, keep them
+  out"): the plan records its figures and the command that makes it again, and the receipt joins the archive. Receipts
+  of part 1 stay under `Measurements/PerformanceAndMotion_2026-11-13/`.
 - **Budgets, assumptions and fixtures**: `G1`–`G15`, `A1`–`A16` and `FX1`–`FX14` are those of part 1 and keep
   their definitions there. Budgets `G6`, `G7`, `G14` and `G15` get their receipts in this plan.
 
@@ -76,8 +76,8 @@ The developer's decisions, in the developer's words where they have a name; each
   section). Left there, each with its reason: the prepared rows (the developer's decision), the `Expander`'s stale
   visibility, the `ComboBox` accent's width at tiny sizes, and the audits' simplifications (none started). The
   measurement files left the branch on 22 December 2026 (the developer's decision). The plan goes on from there.
-- **"Yes, remove them"** (22 December 2026): the measurement files of this plan left the branch and its history (see
-  "Measurements" above).
+- **"Yes, remove them"** and **"Yes, keep them out"** (22 December 2026): the measurement files of this plan left the
+  branch and its history, and a receipt made later stays out of git too (see "Measurements" above).
 - **"Yes, split B"** (22 December 2026): the compositor section moved to its own plan; this plan closes on its sections
   A and C.
 
