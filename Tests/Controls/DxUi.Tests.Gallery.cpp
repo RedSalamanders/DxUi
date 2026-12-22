@@ -38,6 +38,7 @@ constexpr float kTileWidthDip = (kGalleryWidthDip - (kMarginDip * 2.0f) - (kGapD
 
 [[nodiscard]] UINT DipsToPixelsCeil(const WindowHost& host, float dips) noexcept;
 void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx);
+[[nodiscard]] std::unique_ptr<Panel> BuildGalleryTransitionPage(const D2D1_RECT_F& content, bool second);
 
 // The test process is not DPI aware, so every gallery window starts at 96 DPI. A scaled capture gives each host the
 // requested DPI the way the system would, through WM_DPICHANGED, before the window is sized; 96 DPI sends nothing, so an
@@ -538,6 +539,54 @@ constexpr float kGalleryFieldWidthDip = kTileWidthDip - 24.0f;
     return capture;
 }
 
+// A page change under the Reduce form of reduced motion, half way through its fade (W5.14), in a host of its own: both pages
+// at one place, one fading out and one fading in, with no slide and no connected element in flight. The theme selects the
+// form, as an application's does: the page transition mode seam, one value for the whole process, is not set while this runs.
+// The seam freezes a share of the transition's TIME, and curve.fade (cubic-bezier(0.55, 0.55, 0, 1)) is half way at 28% of
+// its time: at half its time the leaving page is already at 8%, a trace.
+constexpr float kGalleryReducedPageChangeTimeShare = 0.28f;
+constexpr float kGalleryTransitionHeightDip        = 50.0f; // what a tile of the default height gives its content (GalleryFlow::Next)
+[[nodiscard]] WindowHostBitmapCapture CaptureReducedPageChangeBitmapForGallery(const ThemePalette& theme, UINT dpi)
+{
+    ThemePalette reduced      = theme;
+    reduced.reducedMotion     = true;
+    reduced.reducedMotionForm = MotionMode::Reduce;
+
+    AttachedHostWindow window;
+    ApplyGalleryDpi(window, dpi);
+    ResizeClientArea(window, DipsToPixelsCeil(window.Host(), kGalleryFieldWidthDip), DipsToPixelsCeil(window.Host(), kGalleryTransitionHeightDip));
+    window.Host().SetTheme(reduced);
+
+    // The tile's card lies behind the pages here too, its border outside the window.
+    const D2D1_RECT_F content = D2D1::RectF(0.0f, 0.0f, kGalleryFieldWidthDip, kGalleryTransitionHeightDip);
+    auto root                 = std::make_unique<Panel>();
+    auto* card                = root->AddChild<CardPanel>();
+    card->SetBounds(D2D1::RectF(content.left - 12.0f, content.top - 10.0f, content.right + 12.0f, content.bottom + 36.0f));
+    auto* pageHost = root->AddChild<PageHost>();
+    pageHost->SetBounds(content);
+    pageHost->SetPage(BuildGalleryTransitionPage(content, false));
+    window.Host().SetRoot(std::move(root));
+
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+
+    pageHost->SetPage(BuildGalleryTransitionPage(content, true), L"hero");
+    Require(pageHost->HasActiveTransition(), "gallery PageHost / Transition (Reduce) tile starts its cross-fade");
+    pageHost->DebugFreezeTransitionProgress(kGalleryReducedPageChangeTimeShare);
+    RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    window.PumpMessages();
+
+    const PageHostDebugState state = pageHost->DebugGetTransitionState(GetTickCount64());
+    Require(state.active && ! state.hasConnectedAnimation && state.incomingOffsetXDip == 0.0f && state.outgoingOffsetXDip == 0.0f &&
+                state.incomingOpacity > 0.0f && state.incomingOpacity < 1.0f && state.outgoingOpacity > 0.0f && state.outgoingOpacity < 1.0f,
+            "gallery PageHost / Transition (Reduce) tile shows both pages part faded at one place, with no flight");
+
+    WindowHostBitmapCapture capture;
+    Require(window.Host().DebugCaptureBitmap(capture), "gallery PageHost / Transition (Reduce) bitmap capture succeeds");
+    Require(capture.widthPx > 0u && capture.heightPx > 0u && ! capture.bgraPixels.empty(), "gallery PageHost / Transition (Reduce) capture is non-empty");
+    return capture;
+}
+
 struct GalleryMenuCaptures
 {
     WindowHostBitmapCapture buttonDropDown;
@@ -550,6 +599,7 @@ struct GalleryMenuCaptures
     WindowHostBitmapCapture comboAcrylicOpen; // W5.12: the list's material over text (Solid under High Contrast)
     WindowHostBitmapCapture textFieldFocused;
     WindowHostBitmapCapture textFieldFocusedReadOnly;
+    WindowHostBitmapCapture reducedPageChange; // W5.14: a page change under the Reduce form, half way through its fade
 };
 
 [[nodiscard]] GalleryMenuCaptures CaptureGalleryMenus(const ThemePalette& theme, UINT dpi)
@@ -578,6 +628,7 @@ struct GalleryMenuCaptures
     captures.comboAcrylicOpen         = CaptureComboBoxOpenBitmapForGallery(acrylic, ComboBoxVariant::Window, false, dpi, true);
     captures.textFieldFocused         = CaptureFocusedTextFieldBitmapForGallery(theme, false, dpi);
     captures.textFieldFocusedReadOnly = CaptureFocusedTextFieldBitmapForGallery(theme, true, dpi);
+    captures.reducedPageChange        = CaptureReducedPageChangeBitmapForGallery(theme, dpi);
     return captures;
 }
 
@@ -1671,6 +1722,15 @@ void AddComboItems(ComboBox& combo)
         // W5.6: the capture replaces this page with a second one and freezes the transition half way (CaptureThemeSection).
         scene.pageHost        = pageHost;
         scene.pageHostContent = tile.content;
+    }
+    {
+        // W5.14: the same page change under the Reduce form, beside the full one. One DIP of slack on each side: a capture's
+        // size is rounded up to whole pixels, and the preview must not shrink it; its left edge is on a whole DIP.
+        const Tile tile  = flow.Next(*scene.root, L"PageHost / Transition (Reduce)");
+        auto* preview    = scene.root->AddChild<GalleryBitmapPreview>(std::move(menuCaptures.reducedPageChange));
+        const float left = std::floor(tile.content.left);
+        preview->SetBounds(
+            D2D1::RectF(left - 1.0f, tile.content.top, left + std::ceil(kGalleryFieldWidthDip) + 1.0f, tile.content.top + kGalleryTransitionHeightDip + 1.0f));
     }
     {
         const Tile tile = flow.Next(*scene.root, L"PopupLayer / Overlay");
