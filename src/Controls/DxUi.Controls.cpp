@@ -12567,7 +12567,10 @@ void TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
     if (lifetime.expired())
         return;
     const bool landed = wasGliding && (! _motion || _motion->glide.empty());
+    // Releasing the capture tells a window so (WM_CAPTURECHANGED), where the application may destroy the control.
     CancelPointerGesture(host);
+    if (lifetime.expired())
+        return;
     EndReorderGlideDrag();
     // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints, last. Tabs that
     // landed instead of gliding back (reduced motion) moved too, with the slot back at the dragged tab's own place as well.
@@ -13538,7 +13541,11 @@ void TabControl::OnCaptureLost(ControlHost& host)
 
 bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
 {
+    // A window is told that its capture went (WM_CAPTURECHANGED), where the application may destroy the control.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     host.ReleaseMouseCapture();
+    if (lifetime.expired())
+        return false;
 
     if (rightButton)
     {
@@ -13554,8 +13561,11 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive && gesture.index.has_value())
     {
         // W5.5: the drop moves no other tab (the strip shows them where the new order puts them); a tab still gliding goes on
-        // (ReorderTab keeps each tab's field), and the state goes once every tab has landed.
+        // (ReorderTab keeps each tab's field), and the state goes once every tab has landed. Asking that tick can run the
+        // application's code (an embedded host's wake callback).
         EndReorderGlideDrag();
+        if (lifetime.expired())
+            return false;
         // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
         // where it started changes nothing.
         if (gesture.targetIndex != gesture.index.value())

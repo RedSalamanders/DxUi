@@ -1929,6 +1929,33 @@ void TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton()
     Require(closed == 0u && fixture.Model() == L"Bravo,Alpha,Charlie,Delta", "keyboard reorder: the release closes no tab");
 }
 
+// The application destroys the TabControl while its window is told that the capture went (WM_CAPTURECHANGED), at each end of a
+// reorder drag that releases it. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlReorderEndsLetTheApplicationRetireTheTabs()
+{
+    using namespace DxUi;
+    const std::pair<const char*, void (*)(TabControl&, ControlHost&, D2D1_POINT_2F)> ends[]{
+        {"the drop", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F at) { static_cast<void>(tabs.OnMouseUp(host, at, false, 0u)); }},
+        {"a right button's release", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F at) { static_cast<void>(tabs.OnMouseUp(host, at, true, 0u)); }},
+        {"Escape", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F) { static_cast<void>(tabs.OnKeyDown(host, VK_ESCAPE, 0u)); }},
+        {"reordering turned off", [](TabControl& tabs, ControlHost&, D2D1_POINT_2F) { tabs.SetTabReorderingEnabled(false); }},
+    };
+    for (const auto& [what, end] : ends)
+    {
+        TabCaptureScene scene;
+        scene.Press(0u);
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        Require(scene.tabs->OnMouseMove(scene.window.Host(), past, MK_LBUTTON) && scene.tabs->DebugGetTabRect(1u).left < scene.tabs->DebugGetTabRect(0u).left,
+                "tab capture: the drag passes Bravo");
+        std::cout << "tab capture (" << what << "): " << std::flush;
+        scene.onCaptureChanged = [](TabCaptureScene& s) { s.Retire(); };
+        TabControl* const tabs = scene.tabs;
+        end(*tabs, scene.window.Host(), past);
+        std::cout << "retired " << ! scene.tabs << '\n';
+        Require(! scene.tabs && scene.moves.empty(), "tab capture: the application retires the TabControl as the drag's capture is released");
+    }
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -4739,6 +4766,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlKeyboardReorderThroughTheWindowHost);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderReadsTheTabsAfterTheHeldPress);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton);
+    DXUI_RUN_TEST(TestTabControlReorderEndsLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);
     DXUI_RUN_TEST(TestMenuBarActivationCanReplaceRootSafely);

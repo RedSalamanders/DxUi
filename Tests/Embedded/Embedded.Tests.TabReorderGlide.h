@@ -595,11 +595,17 @@ struct TabDropper
     TabView* view = nullptr;
     bool armed    = false;
     bool dropped  = false;
+    size_t skip   = 0u; // the requests to let pass first
     static void Request(void* context) noexcept
     {
         auto& self = *static_cast<TabDropper*>(context);
         if (! self.armed || ! self.view || ! self.view->tabs)
             return;
+        if (self.skip > 0u)
+        {
+            --self.skip;
+            return;
+        }
         self.armed                           = false;
         self.view->tabs                      = nullptr;
         self.view->deep                      = nullptr;
@@ -628,7 +634,7 @@ struct StripCause
     const char* what = "";
     void (*run)(TabView&);
     bool endsDragOnly = false; // does nothing without a drag
-    bool glidesBack   = false; // the passed tabs glide back instead of landing
+    bool glidesBack   = false; // the passed tabs glide back, or on to their places (the drop), instead of landing
 };
 inline constexpr std::pair<StripState, const char*> kStripStates[]{
     {StripState::Gliding, "gliding"},
@@ -650,6 +656,7 @@ inline const StripCause kStripCauses[]{
     {"compact", [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); }},
     {"reordering turned off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, true, true},
     {"the capture lost", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); }, true, true},
+    {"the drop", [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); }, true, true},
 };
 
 // Brings the strip to `state`, its last frame prepared: the next request is the cause's. Returns whether it is there.
@@ -828,21 +835,33 @@ inline void TestTabReorderGlideKeyMoveGlidesAndLands(GraphicsFixture& gpu)
     }
 }
 
-// The application destroys the TabControl inside the request a move by key makes for its glide's frames.
+// The application destroys the TabControl inside a request a move by key makes. A move makes several (the repaint the selection's
+// landing asks inside ReorderTab, the layout's, the glide's first frame, the drop's own repaint), but the embedded host calls the
+// application at the first one only, until a frame is prepared: the TabControl goes inside the landing's request. The second case
+// lets that one pass and shows that no other reaches the application, so the lifetime check after the glide's request is a guard no
+// test here reaches.
 inline void TestTabReorderGlideKeyMoveLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)
 {
-    TabDropper dropper;
-    TabView view(gpu, 96.0f, false, false, SIZE_MAX, dropper.Callbacks());
-    dropper.view = &view;
-    size_t calls = 0u;
-    view.tabs->SetOnTabReordered([&](size_t, size_t) { ++calls; });
-    DxUi::TabControl* const tabs = view.tabs;
-    dropper.armed                = true;
-    const bool handled           = tabs->OnKeyDown(view.Host(), VK_RIGHT, MK_CONTROL | MK_SHIFT);
-    dropper.armed                = false;
-    view.Frame();
-    Check(handled && dropper.dropped && calls == 0u && view.Settle() < 300u,
-          "tab reorder glide key move: the application retires the TabControl inside the glide's request");
+    size_t retired = 0u;
+    for (size_t skip = 0u; skip < 2u; ++skip)
+    {
+        TabDropper dropper;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, dropper.Callbacks());
+        dropper.view = &view;
+        dropper.skip = skip;
+        size_t calls = 0u;
+        view.tabs->SetOnTabReordered([&](size_t, size_t) { ++calls; });
+        DxUi::TabControl* const tabs = view.tabs;
+        dropper.armed                = true;
+        const bool handled           = tabs->OnKeyDown(view.Host(), VK_RIGHT, MK_CONTROL | MK_SHIFT);
+        dropper.armed                = false;
+        view.Frame();
+        std::cout << "tab reorder glide key move: request " << skip + 1u << (dropper.dropped ? " retired the TabControl" : " is not made") << '\n';
+        Check(handled && calls == (dropper.dropped ? 0u : 1u) && view.Settle() < 300u,
+              "tab reorder glide key move: the application retires the TabControl inside a request of the move and the view goes on");
+        retired += dropper.dropped ? 1u : 0u;
+    }
+    Check(retired == 1u, "tab reorder glide key move: the first request of the move alone reaches the application");
 }
 
 // ---- 12. The selected chrome goes with its tab ---------------------------------------------------------------------------------
