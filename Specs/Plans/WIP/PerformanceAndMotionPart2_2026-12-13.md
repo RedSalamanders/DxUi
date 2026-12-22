@@ -2713,15 +2713,34 @@ and the tab drag picture. Two items that edit the same source file do not run at
   the Debug verifier as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten
   extent, changes what such a child shows today); grow the repaint extent of a control to what it draws (no
   change of picture, needs each control's natural size); or clip such a control to its bounds and reach.
-- [ ] `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (suite `Rendering`) fails under the sanitizer at
+- [x] `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (suite `Rendering`) failed under the sanitizer at
   "gallery StackPanel tile keeps the removed item's picture": on 22 December 2026 at `3673f36d9`, once in the whole
-  suite and then alone three times out of three on a quiet machine, with no sanitizer report. The suite passes in Debug
-  and in Release on the same commit. The check dates from 18 December 2026 (`17987f4ea`, the gallery tile of `W5.5`),
-  and no round of the conductor had run `Rendering` under the sanitizer since. Suspected, not proven: the test takes
-  the item out before a paint of the sheet has finished under the sanitizer, and a panel keeps a removed child's
-  picture only once it has been painted (`PaintExtentAccess::CaptureRemovedChild` in
-  `src/Controls/DxUi.PanelLayoutGlide.cpp`). A worker proves the cause first, with a probe, and corrects the test only
-  if that is the cause. Until it passes, the tests after it in `Rendering` are unproven under the sanitizer.
+  suite and then alone three times out of three on a quiet machine, with no sanitizer report, while the suite passed in
+  Debug and in Release. The check dates from 18 December 2026 (`17987f4ea`, the gallery tile of `W5.5`), and no round
+  of the conductor had run `Rendering` under the sanitizer since. Corrected on 22 December 2026 (`d582a1a93`): a fault
+  of the test's timing, not of the library.
+  - The cause, proven by a probe before any change: under the sanitizer the 100 ms the test pumps after showing the
+    sheet's window ended with 0 frames rendered (1 in the six other captures of the same run), so the panel had not
+    been painted when the item was removed, and a panel rightly keeps a removed child's picture only once it has been
+    painted with its glide on (`PaintExtentAccess::CaptureRemovedChild`).
+  - The correction, in the test file alone and with no picture changed: after showing the window, the sheet's capture
+    waits for the host's first rendered frame by condition (a redraw and a pump until the render count leaves 0; the
+    test watchdog is the limit), where it only waited 100 ms. The placeholders' waiting, which starts at that first
+    paint on a stopped clock, depended on the same paint.
+  - The worker's runs: the test alone under the sanitizer, failing before and passing three times after; `Rendering`
+    whole under the sanitizer and in Debug. In Release the whole suite failed once at another check of the same test
+    (next bullet), then passed whole.
+  - [ ] Not done: the conductor's own run of `Rendering` whole under the sanitizer on the merged tip (its checkout is
+    taken by the round in progress). Until then the tests after this one in `Rendering` are proven under the sanitizer
+    by the worker's run only.
+- [ ] The same gallery test compares two captures of the sheet at 100% pixel for pixel, and failed once in Release on
+  22 December 2026 (a worker's run, on the correction above; the suite passed whole at the next run): 37,544 pixels
+  differ in the tile "Menu / Wrapped French names and distinct parent locations", where one menu row is drawn
+  highlighted in the first capture and plain in the second (both crops are kept in the worker's evidence, seen by the
+  conductor). The correction above cannot be the cause: in Release the first frame is rendered within the first pump,
+  so its loop does not run. Suspected, not proven: the menu's popup is a real window, and the developer's pointer
+  resting over it during one capture highlights a row. To look at: whether a gallery capture can depend on the real
+  pointer, and make the popup capture ignore it if so.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
