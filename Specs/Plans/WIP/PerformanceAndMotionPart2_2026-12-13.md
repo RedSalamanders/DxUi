@@ -3014,11 +3014,36 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           is.
         - [ ] Not run: the sanitizer, `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost`,
           the whole `Embedded` program. With the next round.
-      - [ ] Slice 3 (the reads outside the `Grid` and the `Tree`): a worker is on it.
-      - [ ] Slice 4 (page changes cross-fade under `Reduce`): next, once slice 3 is in (the same sources). The pages
-        need the theme's real form, which `Detail::ThemeMotionPolicy` no longer gives: one function beside it gives it,
-        for the code that already follows `Reduce`. The gallery tile is taken out of this slice (its test file is being
-        corrected) and comes after.
+      - [x] Slice 3, the reads outside the `Grid` and the `Tree` (`c8590f3c3`, 22 December 2026). The 17 direct reads
+        of reduced motion in 14 functions of eight sources now go through the policy: a fade (the `ComboBox` list's row
+        highlights, the scrollbars' hot colours, the code block's copy feedback), a movement (a `Tree` expansion asked
+        through UI Automation) or a loop (the caret's blink). Where a policy was built from the flag (the scroll core
+        for `ScrollPanel` and the rich text editor, the panels' layout glide), the theme's policy is passed.
+        `ControlHost::SetTheme` compares the modes of the two themes' policies. The `ProgressBar`'s debug rectangle and
+        the flag the `ThroughputGraph` records ask whether anything animates.
+        - No behaviour change, for the same reason as above. The motion catalog prints the same line before and after.
+        - The scan, test first: with the 14 entries of these functions taken out and no code change, the tooling test
+          fails (23 of 26, 14 findings); after, 26 of 26. No native test was added: the scan is the test.
+        - The two routing changes met in the allow list; the conductor kept the entries both leave. On the merged tip
+          the scan allows 4 accesses in 4 functions, down from 60 in 43: three writes (the `ThroughputGraph`'s debug
+          state, the menu slider's test seam, the default palette reading the system setting) and
+          `Detail::ResolvePageTransitionMode`, which slice 4 routes. Quick checks pass there (26 of 26).
+        - The worker's runs: `Animation`, `Control`, `NewControls`, `ComboBox`, `TextField`, `Accessibility`,
+          `WindowHost`, `Tooltip` and `EditorControls` whole in Debug; `Animation` and `Control` in Release; the three
+          `Embedded` groups before and after.
+        - The fragment of the `Grid` and `Tree` routing now speaks for every control (`f72235280`): the two changes are
+          one change for an application, and it sees none.
+        - For the change that makes the controls follow `Reduce`: the scroll places hand the policy to the scroll core,
+          which asks whether anything animates, not the class; `ControlHost::SetTheme` compares modes that are `Remove`
+          for every reduced theme today, so a switch between the two forms is not seen as a change until the policy
+          gives the real form.
+        - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`
+          (Release first, for the compiler's internal error with these further callers, then Debug, then the sanitizer)
+          was running when this was written.
+      - [ ] Slice 4 (page changes cross-fade under `Reduce`): a worker is on it since slice 3 is in (the same sources).
+        The pages need the theme's real form, which `Detail::ThemeMotionPolicy` no longer gives: one function beside it
+        gives it, for the code that already follows `Reduce`. The gallery tile is taken out of this slice (its test
+        file is being corrected) and comes after.
       - [ ] Slices 5, 7 and 8, and the rest of slice 6 (what the `Grid` and the `Tree` show under `Reduce`): not
         started. Slice 6 waits for the two rows glides' corrections.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
