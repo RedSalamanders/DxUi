@@ -4076,7 +4076,73 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       19 December 2026, with the conductor's runs (see `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
     - 4: the picture in a compositor layer: moved to the compositor plan with `W5.9` (22 December 2026).
-    - [ ] 5: the keys.
+    - [ ] 5: the keys. Built by a worker and on this branch since 22 December 2026 (`819e122bf`, `baa59a0f3`); a
+      follow-up worker is on the points of its review (below), so the slice stays open.
+      - [x] What it does: while reordering is enabled and a tab is selected, Ctrl+Shift+Left and Right (Alt not held)
+        move the selected tab to the place of the nearest visible tab on that side, mirrored in right-to-left, passing
+        over hidden tabs, never wrapping. One press is one drop: one `ReorderTab`, one layout, one `SetOnTabReordered`
+        callback with the starting and the final index, and what a drop publishes to UI Automation (the test compares
+        the counts of one key move with one drop's; no UI Automation client observed the events). The moved tab stays
+        selected, the focus stays, an overflowing strip brings the tab into view. Under full motion the passed tab and
+        the moved tab glide (the reorder glide of `W5.5`, started from the places the fields hold before the model
+        changes); under reduced motion, either form, both are there at once and no frame is asked. With reordering off,
+        with other modifiers and with no selected tab the arrows select as before.
+      - [x] The conductor's choices, built: at the strip's end the chord is handled and does nothing (so it never
+        selects the neighbour instead); while a pointer drag shows its preview the chord is handled and does nothing.
+        The worker's own: a pointer press still held without a preview is ended by a key move (its tab index would be
+        stale; tested); the tab hover is reset by a key move (the follow-up changes this, below).
+      - [x] A fault found by the worker under the sanitizer and corrected in the same commit: `ReorderTab` lands the
+        selection chrome, which asks a repaint; an embedded application can destroy the control there, and
+        `DropDraggedTab` then ran `SyncLayout` on it (a use after free in `Control::RequestVisualContentPreparation`).
+        One lifetime check before `SyncLayout`. A pointer drag's drop runs the same lines, so the fault is very likely
+        older for a drop (not tested on the base); the check covers both.
+      - [x] Seen failing first: five of the six new tests of the suite `Control` fail by name on the code before (the
+        sixth states today's behaviour with reordering off: a guard), and the glide test of the `TabControl` reorder
+        glide group ("both tabs are drawn where they stood"). The worker's runs on its final code: `NewControls` and
+        `Control` in Debug and Release, `Accessibility` in Debug (before its last one-line check), the glide group in
+        Debug and under the sanitizer, the six tests under the sanitizer.
+      - [x] The conductor's own Debug build of the tip with both commits (`baa59a0f3`), 22 December 2026:
+        `NewControls`, `Control`, `Accessibility` and `Animation` pass whole, and the `TabControl` reorder glide,
+        control motion (86 rows, 246 runs, 0 failed), unseen motion and animation request groups of `Embedded` pass;
+        its quick checks pass. Release and the sanitizer are owed to the round on the merged tip.
+      - [x] Independent review (22 December 2026, by reading, nothing run): no blocker, no high; no use after free in
+        the new path (each step that can run application code is followed by a lifetime check; the callback is copied
+        before the call; the fields move with their tabs; an early return of the glide lands every field; a second key
+        move, or one during a drag's settling glide, goes on from the value and velocity; AltGr falls through to
+        selection).
+      - [ ] The review's points, taken by a follow-up worker in four commits, at work since 22 December 2026:
+        - [ ] Medium, new, re-read by the conductor: a selection change during the glide (a plain arrow or a click
+          before it settles) makes the chrome, the separator gap, the divider gap and the focus ring jump by what is
+          left of the glide: the moving indicator is interpolated between the tabs' places at rest and ignores the
+          glide.
+        - [ ] Medium, new: in an overflowing strip the moved tab jumps backward, then glides to where it already was
+          (the fields hold places along the strip's content and the scroll that brings the tab into view is applied at
+          once). The conductor's choice, told to the developer: a key move that scrolls the strip lands at once, with
+          no glide.
+        - [ ] Medium, new for the keys: a move toward the strip's start prints the passed tab's title over the selected
+          tab while they cross (tabs are painted in the model's order and only the selected one has an opaque card). To
+          build: the selected tab painted last while a glide is in flight.
+        - [ ] Medium, tests: the retire test of a key move destroys the control at the first request, which is the
+          selection's landing, not the glide's frames as its comment says; the chrome's assertions compare one formula
+          with itself, so a paint that went back to the place at rest would fail nothing (a pixel test of region frames
+          against whole frames is asked, at 96 and 144 DPI).
+        - [ ] Medium to low, OLDER than the keys: `TabControl::OnMouseUp` calls `EndReorderGlideDrag()`, which can ask
+          a tick, then drops with no lifetime check between (reached by an embedded application that destroys the
+          control in its repaint request, through a direct call; the embedded host's own input entry points defer that
+          request).
+        - [ ] Low: the indexes are not read again after the held press is cancelled (a capture release can run
+          application code on a window host); the hover does not come back under a resting pointer after a key move,
+          and the hover-only close button with it (the conductor's choice: the hover names a place and is found again
+          after the move); a selection motion still in flight is cut by a key move (to state); an exact comparison of
+          places can start a needless spring for a tab that does not move; the texts (no selected tab, what the
+          callback may do, the user guide's omissions); tests missing for right-to-left, a hidden tab between the
+          places, 144 DPI, a key move during a drag's settling glide, the chord with no selected tab and during a held
+          close-button press.
+      - [ ] Not done by the worker: the UI Automation events of a key move observed with a real client; a pixel check
+        of the gliding chrome (in the follow-up); an allocation count for a key move (by reading: a move during a glide
+        reuses the fields, a move after landing allocates the motion block again); `Accessibility` after its last
+        one-line check (the conductor's run above covers it). Not kept from the worker rules: chained git calls, no
+        notes file.
   - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
     repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
     main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
