@@ -2078,40 +2078,6 @@ const Control* Panel::HitTestOverlay(D2D1_POINT_2F point) const
     return const_cast<Panel*>(this)->HitTestOverlay(point);
 }
 
-namespace
-{
-// A page that is in a PageHost's host while only a running call of that PageHost holds it: the page SetPage was given, until it is
-// the current page, and the pages FinishTransition lets go. Application code run by that call may take the PageHost out of its host
-// and destroy the host next, so the PageHost detaches these pages when it leaves (PageHost::PropagateHost): none keeps a host that is
-// gone.
-struct PageInHand;
-thread_local PageInHand* t_pagesInHand = nullptr;
-struct PageInHand final
-{
-    PageInHand(const PageHost& pageHost, Control* heldPage) noexcept
-        : owner(&pageHost),
-          page(heldPage),
-          lifetime(heldPage ? GetControlLifetimeToken(*heldPage) : std::weak_ptr<int>{}),
-          outer(t_pagesInHand)
-    {
-        t_pagesInHand = this;
-    }
-    ~PageInHand()
-    {
-        t_pagesInHand = outer;
-    }
-    PageInHand(const PageInHand&)            = delete;
-    PageInHand& operator=(const PageInHand&) = delete;
-    PageInHand(PageInHand&&)                 = delete;
-    PageInHand& operator=(PageInHand&&)      = delete;
-
-    const PageHost* owner; // compared, never read
-    Control* page;
-    std::weak_ptr<int> lifetime;
-    PageInHand* outer;
-};
-} // namespace
-
 void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnimationKey)
 {
     const auto invalidateGeometry               = ControlModelQueryAccess::InvalidateGeometry(*this);
@@ -2127,17 +2093,18 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     };
 
     const std::weak_ptr<int> incomingLifetime = page ? GetControlLifetimeToken(*page) : std::weak_ptr<int>{};
-    PageInHand incoming(*this, nullptr);
+    Detail::PageInHand incoming(*this, nullptr);
     // A page this call does not install is refused: detached from the host it was attached to, then destroyed.
-    const auto refuse = wil::scope_exit([&page, &incomingLifetime]() noexcept
+    const auto refuse = wil::scope_exit([&page, &incomingLifetime, &incoming]() noexcept
     {
         if (! page)
             return;
         if (! incomingLifetime.expired())
         {
-            page->_parent = nullptr; // the page outlives a PageHost that application code destroyed
-            if (page->_host)
-                page->PropagateHost(nullptr);
+            page->_parent     = nullptr; // the page outlives a PageHost that application code destroyed
+            incoming.page     = page.get();
+            incoming.lifetime = incomingLifetime;
+            page->PropagateHost(nullptr);
         }
         if (incomingLifetime.expired())
             static_cast<void>(page.release());
@@ -2663,11 +2630,13 @@ const Control* PageHost::HitTestOverlay(D2D1_POINT_2F point) const
 void PageHost::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    const bool leaves                      = GetHost() != host;
     Control::PropagateHost(host);
-    // The pages only a running call holds stay behind: this PageHost's own pages may join the next host, these do not.
-    for (const PageInHand* held = t_pagesInHand; held; held = held->outer) [[unlikely]]
+    // The pages only a running call holds stay behind: this PageHost's own pages may join the next host, these do not. The page's
+    // own host is not asked: a page this walk was called from has left the host itself while children of it are still there.
+    for (const Detail::PageInHand* held = leaves ? Detail::g_pagesInHand : nullptr; held; held = held->outer) [[unlikely]]
     {
-        if (held->owner == this && held->page && ! held->lifetime.expired() && held->page->_host && held->page->_host != host)
+        if (held->owner == this && held->page && ! held->lifetime.expired())
             held->page->PropagateHost(nullptr);
     }
     if (ownerLifetime.expired())
@@ -3673,9 +3642,10 @@ bool PageHost::FinishTransition() noexcept
         outgoing->_parent = nullptr;
     if (retired)
         retired->_parent = nullptr;
-    // The detach of the first may take the PageHost out and destroy the host: the second has left it by then.
-    const PageInHand outgoingInHand(*this, outgoing.get());
-    const PageInHand retiredInHand(*this, retired.get());
+    // The detach of the first, or of a child of either, may take the PageHost out and destroy the host: the PageHost's own detach
+    // has taken both pages out of it by then, with every child still there.
+    Detail::PageInHand outgoingInHand(*this, outgoing.get());
+    Detail::PageInHand retiredInHand(*this, retired.get());
     if (outgoing)
     {
         outgoing->PropagateHost(nullptr);
@@ -3684,6 +3654,9 @@ bool PageHost::FinishTransition() noexcept
     {
         retired->PropagateHost(nullptr);
     }
+    // Both have left the host whole. Their destructors are application code too: no record names a page being destroyed.
+    retiredInHand.page  = nullptr;
+    outgoingInHand.page = nullptr;
     retired.reset();
     outgoing.reset();
     return ! ownerLifetime.expired();

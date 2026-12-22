@@ -6,6 +6,7 @@
 #include <DxUi/DxUi.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 namespace DxUi
@@ -37,6 +38,38 @@ inline thread_local const Control* g_pageTransitionExcluded = nullptr;
 {
     return g_pageTransitionExcluded == &control;
 }
+
+// A page that is in a PageHost's host while only a running call of that PageHost holds it: the page SetPage was given, from the
+// return of its attach until it is the current page or is refused, and the pages the end of a transition or the release of a
+// retired page lets go, until their detach is over. Application code run by that call may take the PageHost out of its host and
+// destroy the host next, so the PageHost detaches these pages, with every child of them, when it leaves (PageHost::PropagateHost):
+// none of them is on that host once the PageHost has left it, also when a child of the page did it in the page's own detach.
+struct PageInHand;
+inline thread_local PageInHand* g_pagesInHand = nullptr;
+struct PageInHand final
+{
+    PageInHand(const PageHost& pageHost, Control* heldPage) noexcept
+        : owner(&pageHost),
+          page(heldPage),
+          lifetime(heldPage ? GetControlLifetimeToken(*heldPage) : std::weak_ptr<int>{}),
+          outer(g_pagesInHand)
+    {
+        g_pagesInHand = this;
+    }
+    ~PageInHand()
+    {
+        g_pagesInHand = outer;
+    }
+    PageInHand(const PageInHand&)            = delete;
+    PageInHand& operator=(const PageInHand&) = delete;
+    PageInHand(PageInHand&&)                 = delete;
+    PageInHand& operator=(PageInHand&&)      = delete;
+
+    const PageHost* owner; // compared, never read
+    Control* page;         // null while the record names no page
+    std::weak_ptr<int> lifetime;
+    PageInHand* outer;
+};
 
 // A bitmap and the rectangle of its owner's coordinates its pixels cover (at the screen's sub-pixel phase when it was made).
 // W5.5: the Tree's collapse ghost is the same picture (PageTransitionAccess::RenderSnapshot).
