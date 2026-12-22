@@ -88,6 +88,8 @@ The developer's decisions, in the developer's words where they have a name; each
   branch to merge and are logged as the HIGH PRIORITY plan [audit simplifications](AuditSimplifications_2026-12-22.md),
   the next to run. That plan is committed on this branch, so that it merges with the code. The developer's words on the
   close: "archive with all this code when it will be merge" (see "Checks owed across items").
+- **"Yes, fade"** (22 December 2026): under `Reduce` the checked colours of a `Toggle`, a `Checkbox` and a
+  `RadioButton` fade while the knob, the dot and the marks land at once (`W5.14`).
 
 ## Order of work
 
@@ -3457,15 +3459,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             landed the colour too, where a `Button` beside it fades. The level now starts and advances as a fade, and
             the thumb's diameter and the touch halo's size read the level at rest; in High Contrast, where one colour
             is drawn at every level, the level is a movement and lands with no tick.
-          - [ ] Medium, built on the conductor's recommendation while the question to the developer is open
-            (`9d52b8c3c`, below; reverted if the answer is to land): the checked colours of the `Toggle` (track and
-            knob), the `Checkbox` (indicator) and the `RadioButton` (circle) landed under `Reduce`, because they ride
-            the field that moves the knob or the dot, on `spring.control`. A checked change made under `Reduce` now
-            runs on `spring.micro`, the washes' token, and while it runs on that token the knob's place and the dot's
-            size are painted at their end, whatever the theme becomes meanwhile; the marks land as before. What a theme
-            turn does to a `Toggle`'s checked change in flight: from full motion to `Reduce`, the next tick lands the
-            knob and its colours together (the change began as a movement); from `Reduce` to full motion the fade goes
-            on with the knob at its end, a change reversed in mid-fade fades back, and the change after a landing
+          - [x] Medium, corrected (`9d52b8c3c`, below), as the developer decided on 22 December 2026 ("Yes, fade"; it
+            was built on the conductor's recommendation before the answer): the checked colours of the `Toggle` (track
+            and knob), the `Checkbox` (indicator) and the `RadioButton` (circle) landed under `Reduce`, because they
+            ride the field that moves the knob or the dot, on `spring.control`. A checked change made under `Reduce`
+            now runs on `spring.micro`, the washes' token, and while it runs on that token the knob's place and the
+            dot's size are painted at their end, whatever the theme becomes meanwhile; the marks land as before. What a
+            theme turn does to a `Toggle`'s checked change in flight: from full motion to `Reduce`, the next tick lands
+            the knob and its colours together (the change began as a movement); from `Reduce` to full motion the fade
+            goes on with the knob at its end, a change reversed in mid-fade fades back, and the change after a landing
             travels as usual; from `Reduce` to `Remove` the next tick lands the colours; from `Remove` to `Reduce`
             nothing starts.
           - [ ] Medium, corrected in a first form on 22 December 2026 (`d143a5adc`), which an independent review found
@@ -3551,7 +3553,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - Not read by the review: the bodies of four changed test files, `ProgressBar::Tick` and
             `ThroughputGraph::Tick` line by line, High Contrast beyond the landing rules.
         - [ ] The `Slider` and the checked colours (`0a78d3f08`, `9d52b8c3c`, 22 December 2026): the second correction
-          worker's two commits. The second is on the branch while the question to the developer is open.
+          worker's two commits. The second is what the developer chose ("Yes, fade", 22 December 2026).
           - [x] Catalog under `Reduce` (86 rows, 246 runs, 0 failed), as fade / land / loops rest / land by rule: Light
             72 / 10 / 2 / 2 (65 / 17 before the two commits, 68 / 14 after the first); Dark 68 / 10 / 2 / 0; High
             Contrast 43 / 13 / 2 / 22 (39 / 17 before; the first commit changes nothing there, where the `Slider`'s
@@ -3634,12 +3636,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       - `spring.control` lands under `Reduce` (a `Toggle` knob, a `Slider` thumb): it moves across pixels, and
         the gate's "ticks only for the fade duration" stays literal. The conductor reads the decision below
         as covering it (a knob's slide is a movement with no picture); told to the developer.
-      - [ ] Put to the developer on 22 December 2026: under `Reduce`, do the checked colours of a `Toggle`, a
-        `Checkbox` and a `RadioButton` fade while the knob, the dot and the marks land at once (the conductor's
-        recommendation: a colour in place fades, whatever field carries it), or land with them? Example: a `Toggle`
-        turned on shows its knob at the right at once and its track going from grey to the accent colour over about a
-        tenth of a second, as its hover wash does. Built on the recommendation as a commit of its own (`9d52b8c3c`),
-        which is on the branch while the question is open and is reverted if the answer is to land.
+      - [x] Decided by the developer on 22 December 2026 ("Yes, fade"): under `Reduce` the checked colours of a
+        `Toggle`, a `Checkbox` and a `RadioButton` fade while the knob, the dot and the marks land at once. The
+        question as put: do they fade (the conductor's recommendation: a colour in place fades, whatever field carries
+        it), or land with the knob? Example: a `Toggle` turned on shows its knob at the right at once and its track
+        going from grey to the accent colour over about a tenth of a second, as its hover wash does. It was built on
+        the recommendation as a commit of its own (`9d52b8c3c`) before the answer, and stays.
       - A panel's removed child is gone at once under `Reduce`, while an added child fades in (slices 5 and 6, above):
         the panel draws the removed child's picture below the children, so those that take its place cover its fade.
         Told to the developer on 22 December 2026, with the one case that would show a fade (a last child).
