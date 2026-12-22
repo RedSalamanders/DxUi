@@ -2761,9 +2761,26 @@ and the tab drag picture. Two items that edit the same source file do not run at
     Debug, `MenuExitLifetime` in Debug. The conductor's quick checks pass on the tip that holds it (`9b262720d`).
   - [ ] Not done: the sanitizer, and the conductor's own runs (the next round). The focus-taking menu suites were not
     run with it: the seam is off there.
-  - [ ] Suspected, not proven: the gallery's combo list and focused text field captures also show real windows and pump
-    messages, so the pointer may reach them the same way; the seam covers menu popups only. Tooltips and the other
-    suites are not surveyed.
+  - [x] The gallery's combo list and focused text field captures, suspected of the same exposure: read on 22 December
+    2026, not exposed. Both show their host window at -32000, -32000 (the tests' host window is created there and the
+    gallery's `ResizeClientArea` sets that place again), so no pointer is over them; a `ComboBox` list is drawn inside
+    its host. The menu capture is the one that moves its owner window onto the screen (120, 120), and it has the seam.
+  - [x] The other suites, surveyed by reading on 22 December 2026 (a read-only pass over every place a test puts a
+    window elsewhere than off screen; nothing was run). The library creates real windows for the menus and the native
+    menu bar only; tooltips have no window of their own. No test outside the menu suite is certainly exposed: the
+    others stay off screen, place their popup in the part of the work area away from the pointer, fail by name when the
+    pointer is inside it, or assert nothing a pointer message changes. The two tests that failed under load on that day
+    (`TestPointerPacingInputToPresentOnHardware`, `TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents`) keep
+    their window off screen: a resting pointer explains neither.
+    - [ ] Not established, one test of `main`: `TestAttachedComboBoxSentMouseHoverAndOutsideDismiss` (suite `ComboBox`)
+      shows its window at 120, 120 on the screen and requires the hovered list row after a move it delivers itself and
+      a message pump. A pointer resting inside that rectangle may receive a real move when the host releases the
+      capture after the posted click; whether that move can arrive after the test's own is not established. The
+      conductor confirmed the placement and the clause by reading; nothing was run. Low: it concerns a developer's
+      machine with the pointer resting there.
+    - [ ] Not assessed: the tests of the focus-taking `Menu` suite one by one (they show popups on the screen, and the
+      seam is set by the gallery alone), the `InteractiveLease` tests, and menus opened indirectly (a `MenuBar` opened
+      by a key).
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
@@ -3268,8 +3285,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           `Tree::Tick` no longer returns where movements land (it would have stopped the `Tree`'s fades). The sizes
           that a hover or press wash carried land while the wash fades: the `Toggle` knob's diameter, the `RadioButton`
           dot, the `Button` text offset. The marking that kept `ThemeMotionPolicy` out of line (an internal compiler
-          error at Release link time) is gone: the worker's Release build links; the conductor's Release build of the
-          merged tip is owed.
+          error at Release link time) is gone: the worker's Release build links, and so does the conductor's (below).
         - [x] The control motion catalog under `Reduce`, 86 rows in three themes (246 runs), 0 wrong: Light 65 rows
           fade, 17 land, 2 loops rest, 2 land by rule; Dark 61, 17, 2, 0; High Contrast 39, 17, 2, 22. A theme that
           turns in mid-motion, on a `Toggle`: full motion to `Reduce` lands the knob at the next tick and the wash goes
@@ -3328,7 +3344,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] Two correction workers are on the review's points since 22 December 2026: one on the `Slider`, the frame
           under `Remove`, the tests and the texts, then the checked colours as a second commit; one on the panels'
           fades.
-        - [ ] Not done: the conductor's Release build and the sanitizer on the merged tip (the next round). The worker
+        - [x] The conductor's own Release build of the tip (`fa03b4a90`), 22 December 2026: it links with no internal
+          compiler error without the marking, and `Animation`, `Grid`, `Tree`, `ComboBox`, `Control` (2 capability
+          skips) and `NewControls` pass whole.
+        - [ ] Not done: the sanitizer on the merged tip and the other suites in Release (the next round). The worker
           ran no focus-taking suite: the menus' motion under `Reduce` is covered by the catalog alone.
       - [ ] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
         own: it holds under every form, full motion included.
