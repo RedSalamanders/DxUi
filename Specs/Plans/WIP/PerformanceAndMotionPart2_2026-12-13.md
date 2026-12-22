@@ -2740,9 +2740,15 @@ and the tab drag picture. Two items that edit the same source file do not run at
   differ in the tile "Menu / Wrapped French names and distinct parent locations", where one menu row is drawn
   highlighted in the first capture and plain in the second (both crops are kept in the worker's evidence, seen by the
   conductor). The correction above cannot be the cause: in Release the first frame is rendered within the first pump,
-  so its loop does not run. Suspected, not proven: the menu's popup is a real window, and the developer's pointer
-  resting over it during one capture highlights a row. To look at: whether a gallery capture can depend on the real
-  pointer, and make the popup capture ignore it if so.
+  so its loop does not run. The cause, read the same day in the failed run's own log: the test's diagnostic line says
+  that the captured popup had row 0 hovered, with the pointer at 633,198 and the popup at 180,180 to 636,356. The
+  gallery shows each menu as a real popup window at that place of the screen, and a popup shown under a resting pointer
+  takes its first hover from the pointer's position (`CreatePopup` in `src/Controls/DxUi.Menu.cpp`): the developer's
+  pointer was inside it during the first capture only. The library does what it must; the test depends on something it
+  does not own. Being corrected by a worker: an internal test seam, compiled only with the diagnostics, under which a
+  menu popup takes nothing from the pointer, turned on by the gallery's menu capture; with a probe that shows the
+  difference before and none after. The other gallery menus go through the same helper; the combo lists and the
+  tooltips of the gallery are not surveyed yet.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
