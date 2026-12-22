@@ -2735,9 +2735,8 @@ and the tab drag picture. Two items that edit the same source file do not run at
   - The worker's runs: the test alone under the sanitizer, failing before and passing three times after; `Rendering`
     whole under the sanitizer and in Debug. In Release the whole suite failed once at another check of the same test
     (next bullet), then passed whole.
-  - [ ] Not done: the conductor's own run of `Rendering` whole under the sanitizer on the merged tip (its checkout is
-    taken by the round in progress). Until then the tests after this one in `Rendering` are proven under the sanitizer
-    by the worker's run only.
+  - [x] The conductor's own run of `Rendering` whole under the sanitizer: it passes in the round on `8204e4d1d` (22
+    December 2026), as it does in Debug there.
 - [x] The same gallery test compares two captures of the sheet at 100% pixel for pixel, and failed once in Release on
   22 December 2026 (a worker's run, on the correction above; the suite passed whole at the next run): 37,544 pixels
   differ in the tile "Menu / Wrapped French names and distinct parent locations", where one menu row is drawn
@@ -2759,8 +2758,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     the same message still posted, no row is hovered and the two sheets are equal.
   - [x] The worker's runs with the change: the test alone in Release and in Debug, `Rendering` whole in Release and in
     Debug, `MenuExitLifetime` in Debug. The conductor's quick checks pass on the tip that holds it (`9b262720d`).
-  - [ ] Not done: the sanitizer, and the conductor's own runs (the next round). The focus-taking menu suites were not
-    run with it: the seam is off there.
+  - [ ] The conductor's own runs, in the round on `8204e4d1d` (22 December 2026): `Rendering` and `MenuExitLifetime`
+    pass whole in Debug and under the sanitizer, and `MenuExitLifetime` in Release. Not done: `Rendering` whole in
+    Release (it stopped there in another test, at a check that depends on time; that test passes alone). The
+    focus-taking menu suites were not run with it: the seam is off there.
   - [x] The gallery's combo list and focused text field captures, suspected of the same exposure: read on 22 December
     2026, not exposed. Both show their host window at -32000, -32000 (the tests' host window is created there and the
     gallery's `ResizeClientArea` sets that place again), so no pointer is over them; a `ComboBox` list is drawn inside
@@ -3045,8 +3046,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           change always invalidates); no comparison or hash of a palette exists; the token table is complete; both
           hosts get the same policy.
       - [ ] The suites on the merged tip in the three configurations: Release and Debug pass in the conductor's round
-        on `f72235280` (under slice 3, below). Owed: `EditorControls`, `WindowHost` and `Embedded` under the sanitizer,
-        which stopped there at checks that depend on time.
+        on `f72235280` (under slice 3, below), and `WindowHost` and `Embedded` pass under the sanitizer in the round on
+        `8204e4d1d`. Owed: `EditorControls` under the sanitizer, which stopped again, in that round at the 300 s limit
+        of `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (a test of `main` that takes 214 to 235 s in Debug): a
+        run with a longer limit, at the proof.
       - [ ] Owed: the suites on the merged tip in the three configurations, with the next round.
     - [ ] Slices 3 to 8.
       - [x] The reads of the `Grid` and the `Tree`, taken by the conductor out of slice 6 so that they run beside slice
@@ -3075,10 +3078,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           routing's new callers of the policy. `Grid`, `Tree`, `Animation` and `ComboBox` pass whole in Release there.
           The other routing change (the reads outside the two controls) is not in yet: the same build is owed once it
           is.
-        - [ ] `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost` and the whole `Embedded`
+        - [x] `Rendering` (it holds the bounded work tests of a large `Grid`), `WindowHost` and the whole `Embedded`
           program pass in Release and in Debug, and `Grid` and `Tree` pass under the sanitizer, in the conductor's
-          round on `f72235280` (under slice 3, below). Owed: `WindowHost` and `Embedded` under the sanitizer, and
-          `Rendering` there.
+          round on `f72235280` (under slice 3, below); `Rendering`, `WindowHost` and `Embedded` pass under the
+          sanitizer in the round on `8204e4d1d`.
       - [x] Slice 3, the reads outside the `Grid` and the `Tree` (`c8590f3c3`, 22 December 2026). The 17 direct reads
         of reduced motion in 14 functions of eight sources now go through the policy: a fade (the `ComboBox` list's row
         highlights, the scrollbars' hot colours, the code block's copy feedback), a movement (a `Tree` expansion asked
@@ -3156,7 +3159,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides
           once whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the
           early landing) can turn the theme to `Remove`; a transition then starts, asks one tick and is landed by it.
-          The first correction worker did not reach it; it is the last, optional point of the follow-up worker below.
+          Neither correction worker reached it: the follow-up worker below did not start this optional point.
         - [x] Tests the review asks for (`85f62156b`, 22 December 2026; tests only, 592 lines added in the page
           transitions group and the control motion group of `Embedded`). Each case was run against a temporary change
           of the library that breaks it, and its first failing line is kept as a log: the two branches of the early
@@ -3175,7 +3178,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - [ ] Not shown able to fail: a `PageHost` given its second page before its first paint; "no tick is asked"
             for a hidden `PageHost` (it held before the correction too); the focus ring's landing while a page fade
             holds the block; the `TabControl`'s held picture in High Contrast (an older catalog check failed first).
-            The follow-up worker below takes the first two. Shown since by the correction worker: the `PageHost`
+            The follow-up worker showed the first two since. Shown since by the correction worker: the `PageHost`
             destroyed at the page's detach (a use after free under the sanitizer when the answer of `FinishTransition`
             is ignored) and the `PageHost` removed at the detach (it fails when the host and role checks are dropped).
           - [ ] Not done: any run in Release (the next round); a turn to `Reduce` under a compositor layer hold (the
@@ -3227,44 +3230,113 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             application observes is unchanged), the hidden-view flag in every path (before attach, during detach, on a
             new attach, on a native host), and that the path at once over a held transition releases the pages, the
             snapshots, their context, the flight and the pending composite.
-          - [ ] Found by the review, medium: for a native window `IsNotShown` reads two flags that messages, a wake or
-            a schedule change set, not the window. A window attached and never shown sets neither: the second `SetPage`
-            of an application at its start still begins a transition and keeps the page. A window hidden only through a
-            parent begins one at the first `SetPage` and lands the second (one state, two results). After the parent is
-            shown again the flag is stale until a wake or a paint: a `SetPage` on a visible window lands with no
-            motion, where it played before this correction. To correct: ask the window itself.
-          - [ ] Found by the review, medium: an embedded view of no size (how an embedding application usually reports
-            a minimised window) gets no tick and no paint, yet the flag stays false: a `SetPage` there begins a
-            transition and keeps the page until the view has a size.
-          - [ ] Found by the review, medium: the specification and the fragment do not name a native window hidden
-            through an ancestor window, which the code counts as not shown, and an older sentence ("hidden only through
-            an ancestor ... the snapshots are held until the window paints again") is now true only of a transition
-            that began while the window was shown. A window that is only occluded is rightly not counted.
-          - [ ] Found by the review, low, older than these corrections: on the path that does not animate, a `SetPage`
-            made again from the leaving page's destructor leaves the `PageHost` holding the new page with no host; and
-            `PageHost::Tick` reads its host after a page's destructor that may have destroyed that host while keeping
-            the `PageHost`.
-          - [ ] No test, by the review: redraw turned off; a page change on an unseen control while a transition is
-            already held; the token of the landing a `PageHost` records there; the hidden-view flag after a detach and
-            a new attach; the resume of a transition's ticks in `PageHost::Paint`, which the rewritten test no longer
-            reaches (it is still reached after the diagnostics freeze is lifted or an explicit `CancelAnimation`).
-            Texts: a stale comment in `PageHost::Paint`; `docs/controls.md` (two rows) and `docs/upgrade.md` describe a
-            page change as always animated with motion on.
-          - [ ] A follow-up worker is on all of the review's points since 22 December 2026, in three commits: the
-            window and the view asked themselves, with the texts; the two older lifetime holes; the missing tests. The
-            optional point above (the form read again after the early landing) is its last.
-          - [ ] Not done: `Animation` whole in Release with the rewritten test; `WindowHost` whole; the native tests in
-            Release and under the sanitizer. With the next round.
-        - [ ] The conductor's own build and suites on the tip. Round on `8204e4d1d` (22 December 2026), Release part:
+          - [x] Found by the review, medium, corrected in a second form (`2e5298cf2`): for a native window `IsNotShown`
+            read two flags that messages, a wake or a schedule change set, not the window. A window attached and never
+            shown set neither, so the second `SetPage` of an application at its start began a transition and kept the
+            page; a window hidden only through a parent began one at the first `SetPage` and landed the second; after
+            the parent was shown again the flag was stale until a wake or a paint, so a `SetPage` on a visible window
+            landed with no motion, where it played before the first correction. The host now asks the window
+            (`ControlHost::IsNativeWindowNotShown`, private: the presentation or the redraw turned off, or the window
+            not visible now, which counts a window never shown, hidden, hidden through an ancestor window or
+            minimised). A host with no window yet counts as shown.
+          - [x] Found by the review, medium, corrected (`2e5298cf2`): an embedded view of no size (how an embedding
+            application usually reports a minimised window) got no tick and no paint, yet the flag stayed false. The
+            host's private flag now means hidden or of no size: `EmbeddedHost::SetVisible` and `Prepare` write it and
+            `Detach` clears it.
+          - [x] Found by the review, medium, corrected (`2e5298cf2`): the specification, the fragment,
+            `docs/controls.md` and `docs/upgrade.md` name the states that count as not shown and no longer describe a
+            page change as always animated with motion on; the stale comment in `PageHost::Paint` is rewritten. The
+            second review found these texts still incomplete (below).
+          - [x] Found by the review, low, older than these corrections, corrected (`3514a051a`): on the path that does
+            not animate, a `SetPage` made again from the leaving page's destructor left the `PageHost` holding the new
+            page with no host (`SetPage` now returns when the roles changed inside that destructor: the change made
+            there won); and `PageHost::Tick` read its host after a page's destructor that may have destroyed that host
+            while keeping the `PageHost` (three places now return when the `PageHost` is no longer in that host). Seen
+            failing first: two failed checks ("the page it brought is in the PageHost's host") and three sanitizer
+            reports (heap use after free), all clean after.
+          - [x] Tests the review asked for (`68ef5fab0`, tests only, with the tests of the two commits above): a native
+            window never shown, hidden through its parent, minimised through its parent and with its redraw off; a page
+            change over a transition already held while the parent is hidden (the pictures, their context, the flight
+            and the pages that left are released: 923,236 bytes of pictures before it in the test, 0 after); a page
+            change made as the parent is shown again animates; the token of the landing a `PageHost` records while not
+            shown; "no tick was asked", asked again after the show; an embedded view of no size; the flag after a
+            detach and a new attach; the resume of a transition's ticks in `PageHost::Paint`. Seen failing first: the
+            ten runs kept from before the corrections all fail (five for the window and the view, five for the
+            lifetime), and seven temporary changes of the library each make the clause they aim at fail.
+          - The worker's runs on the final code: the page transitions and control motion groups of `Embedded` in the
+            three configurations; the unseen motion and animation request groups in Debug; `Animation` and `WindowHost`
+            whole in Release; `Animation`, `WindowHost`, `NewControls`, `Control`, `Accessibility` and `Rendering`
+            whole in Debug after its first commit only.
+          - [x] The conductor's integration (22 December 2026): the three commits are picked onto the fades kept under
+            `Reduce` with no conflict. Its own Debug build of the tip (`68ef5fab0`) passes `Animation`, `WindowHost`,
+            `NewControls` and `Control` whole and the page transitions, control motion (catalog under `Reduce`: 86
+            rows, 246 runs, 0 failed), unseen motion and animation request groups of `Embedded`; its quick checks pass
+            on that tip.
+          - [x] Second independent review (22 December 2026, of the three commits, by reading): no blocker, no high.
+            Found right: `IsNativeWindowNotShown` for a top-level window never shown, hidden or minimised, a child
+            below a hidden or minimised top-level parent, the presentation off and the window's own redraw off, with no
+            attached state in which a transition is then held for ever; a window visible again but still latched is
+            ticked (asking for a frame releases the latch); the embedded flag at its three writes, each before any
+            callback; the new early return of `SetPage`, which leaves nothing half done; the three new tests of `Tick`;
+            the texts, apart from the points below.
+            - [ ] Medium, older than these commits, checked by the conductor in the code: on the path of `SetPage` that
+              does not animate, the arriving page is attached to the host first, then application code runs in three
+              places (the detach of a page held from a transition, its destructor, the current page's detach), and
+              after each only the lifetime and the roles are tested, never whether the `PageHost` is still in that
+              host. A leaving page that takes the `PageHost` out of its parent and destroys or changes the window
+              leaves the new page installed with the old host: a use after free when the `PageHost` is attached again,
+              or a page that invalidates and schedules on the wrong window. The animated path has the test. The wider
+              `IsNotShown` sends applications with full motion through this path in more states.
+            - [ ] Low, older: `PageHost::FinishTransition` with two leaving pages detaches the second through a host
+              that the first one's detach may have destroyed (checked by the conductor in the code); `PageHost::Tick`
+              called directly reads its host after a page's own tick; `SetPage`'s animated path and `Tick` at the
+              release of a layer hold read it after an invalidation (the review could not establish that an application
+              runs code there).
+            - [ ] Low, the states and the texts. A redraw block on an ANCESTOR window makes the window not visible, so
+              a page change made inside it now lands at once where it played before (the pattern exists: a frame that
+              blocks its redraw, changes the page, then unblocks); it agrees with the rule for the window's own redraw,
+              and the texts do not name it. A host with no window yet, and an embedded view before its first `Prepare`,
+              count as shown while their schedule presents nothing, so a transition begun there is held until frames
+              come: only the header says it. A visible native window of no size counts as shown (its transition ends by
+              time). "Minimised" is the top-level window: a minimised child window counts as shown. The specification's
+              sentence on a window that becomes occluded is false for occlusion (nothing suspends the schedule there:
+              the transition lands in its normal time) and its "or the page changes" is false; the `TabControl`'s
+              "nothing asked" is true of the page fade only (last point below).
+            - [ ] Low, tests that cannot fail for the clause they name: "redraw off" (the message clears the visible
+              style too, so the window test alone answers); `TestPageChangeAfterAReattach` (a `Prepare` rewrites the
+              flag before the page change); the `TabControl`'s "no tick is asked" for a hidden view and a view of no
+              size (the request always reports none there). No temporary change of the library was tried on
+              `IsNativeWindowNotShown`, on the embedded flag or on the three new tests of `Tick`. The rows hide,
+              minimise and presentation off already passed before the corrections: they are guards.
+            - [ ] Found by the review, by the specification, not changed: a `TabControl` below a hidden or minimised
+              parent window lands its page change with nothing held, but its selected tab's own movement starts (a
+              control under a hidden ancestor still starts its motion: W3.4), holds a request, and the host then looks
+              once a second whether it is visible again, ticking nothing, for as long as it stays hidden
+              (`Specs/Rendering/Rendering_Win32Host.md`). The window host test leaves that case out of its "asks
+              nothing" check. Open, for every control and not for this one alone: whether a state change made while the
+              window is not shown should land at once, as a page change now does, so that such a window sleeps whole.
+          - [ ] A second follow-up worker is on the second review's points since 22 December 2026, in three commits: a
+            page refused when its `PageHost` left its host inside a leaving page's code, with the two low lifetime
+            points; the tests made able to fail; the texts. The once-a-second look is not in its task.
+          - [ ] Not done: the optional point above (the form read again after the early landing) was not started. A
+            `TabControl` in a window never shown cannot be tested (it is not painted yet, which lands it already). "A
+            window that is only occluded is shown" has no test. The worker did not run the native tests under the
+            sanitizer, nor `Accessibility` and `Rendering` after its second and third commits. Release and the
+            sanitizer on the merged tip: with the next round.
+        - [ ] The conductor's own build and suites on the tip. Round on `8204e4d1d` (22 December 2026). Release:
           `Control`, `NewControls`, `Accessibility`, the whole `Embedded` program (with the new page change tests) and
           `MenuExitLifetime` pass; `Animation`, `WindowHost` and `Rendering` each stopped at one test
           (`TestCaretClockRestartsWhenAnAncestorShowsAgain` at its 300 s limit; a UI Automation test client that timed
           out while subscribing in `TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents`; a frame that did not
           draw and present in `TestTextRenderingWindowHostRebindsOnDpiMonitorAndSettingChanges`). The three tests pass
           when run alone from the same Release build a few minutes later. The cause is not established: two workers
-          were building, and the display, whose timeout is 15 minutes, was probably off. Owed: the three suites whole
-          in Release; the Debug and sanitizer parts of the round (running when this was written); the gallery tile for
-          `Reduce`.
+          were building, and the display, whose timeout is 15 minutes, was probably off. Debug: the eight suites pass
+          whole (`Animation`, `Control`, `NewControls`, `Accessibility`, `WindowHost`, `Rendering`, `Embedded`,
+          `MenuExitLifetime`). Sanitizer: the same eight pass whole; `EditorControls` stopped at the 300 s limit of
+          `TestRichCodeBlockVisibleRangeOfTheLargestLayouts`, so the tests after it in that suite were not reached.
+          Owed: the three suites whole in Release; `EditorControls` under the sanitizer with a longer limit; every
+          configuration again on the tip that holds the later corrections (the next round); the gallery tile for
+          `Reduce` (a worker is on it since 22 December 2026).
         - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
           forms, and the guide does not present `reducedMotionForm` yet.
