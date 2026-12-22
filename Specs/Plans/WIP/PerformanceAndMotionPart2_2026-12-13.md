@@ -2818,63 +2818,109 @@ the corrections.
 - [x] The `Grid` rows glide's stale record: corrected already (`fa728435d`). The audit's three cases are covered
   by the code, and two of them by a test. The audit's own fix (forget the record at each landing) is not needed
   and would lose a correct glide.
-  - [ ] One more pass of the test for the third case: a second change right after a landing by a disable.
+  - [x] One more pass of the test for the third case: a second change right after a landing by a disable.
+    Corrected (`6413dda5b`): the test in `Embedded.Tests.GridRowGlide.h` now lands the first glide by disabling and
+    enabling the `Grid` and changes the data again with no paint between. It passes with no source change (4 region
+    frames, 0 whole, 7 rows drawn where they were, 0 jumped).
 - Application code inside a repaint request, then a control used with no lifetime check. On an embedded host
   only: a window host only marks a region.
-  - [ ] Holds, new: `Tree::LandHoverFills` (a reset of the host's interaction state during a hover fade; the
+  - [x] Holds, new: `Tree::LandHoverFills` (a reset of the host's interaction state during a hover fade; the
     function has no lifetime check) and, in part, `Tree::MoveHoverFill` (a release that reads the control; a
     very narrow reach).
-  - [ ] Holds, new: `TabControl::LandReorderGlide` asks for a repaint, then its release reads the control. It is
+    Corrected (`1ff0a03a3`): the hover landing is the last thing done, under a lifetime token, and
+    `InvalidateHoverRows` checks before each row; the same commit guards the callers of the two selection look
+    landings, which the audit did not name. Five tests each gave one use after free under the sanitizer before, none
+    after.
+  - [x] Holds, new: `TabControl::LandReorderGlide` asks for a repaint, then its release reads the control. It is
     reached from many ordinary setters while tabs glide. `CancelTabReorderDrag` holds too, wider than the audit
     says: about a dozen callers go on with the control unchecked (`SetEnabled`, `SetVisible`, the tab setters,
     `ClearChildren`, `RemoveTab`, `AddTab`, `SetBounds` and others), its glide back can run the application
     too, and its last repaint request, with a drag preview shown, is old.
-  - [ ] Holds, old in shape and widened here: `TabControl::Tick` reads its motion block after
+    Corrected (`7cd976d58`): the landing and the cancel with no glide back ask neither a repaint nor a tick, their
+    callers repaint and check their lifetime, and the glide back holds a lifetime token. 42 of 44 cases were a use
+    after free before, 0 after.
+  - [x] Holds, old in shape and widened here: `TabControl::Tick` reads its motion block after
     `TickDragAutoScroll`, which can run the application twice (the reorder update, then the header's repaint).
-  - [ ] Holds, new: `TagPicker::LandFrameMotion` and `TagPicker::OnHidden`, in a window of one frame, while a
+    Corrected (`7cd976d58`): `Tick` and `TickDragAutoScroll` hold a lifetime token. The auto-scroll gave 11 sanitizer
+    reports before; 6 of 6 ticks retired with no report after.
+  - [x] Holds, new: `TagPicker::LandFrameMotion` and `TagPicker::OnHidden`, in a window of one frame, while a
     hover change waits for its tick.
+    Corrected (`7cd976d58`): a landing takes the hover with no repaint and `OnHidden` checks its lifetime. 22 sanitizer
+    reports before, 0 after.
   - [x] Does not hold: `TabControl::TickReorderGlide` (the lifetime is checked, and only the control's own
     `Tick` frees the block) and the menu content's `OnEnabledChanged` (a menu popup's host is always a window
     host, and nothing disables a menu's content).
   - The way of the correction, as the `Grid`'s: a landing asks for no repaint where its cause repaints the
     whole control; a lifetime check elsewhere.
 - Unbalanced pairs and `catch (...)`:
-  - [ ] Holds: four `catch (...)` in the library's sources, which the failure policy prohibits everywhere
+  - [x] Holds: four `catch (...)` in the library's sources, which the failure policy prohibits everywhere
     (`Specs/Core/Core_FailureHandling.md`, "Unexpected exceptions and noexcept"): the failed row text (new), two
     in the compositor layers file and one in the Markdown syntax file (old). `CaptureRemovedChild` (new)
     catches an allocation failure by name and goes on: the same breach.
-  - [ ] Holds, test-only code: the texture mapped with no guard in the layers' record for tests, and the same
+    Corrected (`7cd976d58` the failed row text, `6413dda5b` the layers and the Markdown syntax file, `46fb99c70`
+    `CaptureRemovedChild`): no `catch (...)` is left under `src` and `include`; an allocation failure enters
+    `Failure::FailAllocation`, and the Markdown slice handler catches `std::exception` by name. The same breach in
+    `BeginLayoutGlide` and `CommitLayoutGlide`, found while correcting, is corrected too (`e560d2ee0`). No test could
+    fail first.
+  - [x] Holds, test-only code: the texture mapped with no guard in the layers' record for tests, and the same
     shape in `PaintElsewhere`, which the audit missed.
-  - [ ] Holds in part, old: the three clips of `Tree::Paint` and the clip of the menu content's paint have no
+    Corrected (`6413dda5b`): the textures of `RecordLayer` and `PaintElsewhere` are unmapped by a `wil::scope_exit`. No
+    test could fail first: every normal path was balanced.
+  - [x] Holds in part, old: the three clips of `Tree::Paint` and the clip of the menu content's paint have no
     guard, but every normal path is balanced. The convention is a `wil::scope_exit` right after the push.
+    Corrected (`1ff0a03a3` the `Tree`, `6413dda5b` the menu content): each clip is popped by a `wil::scope_exit`. No
+    test could fail first. The run of the focus-taking `Menu` suite for the menu's clip is still owed.
   - [x] Does not hold: the page transition's paint at the host's scale (its callers restore by a scope guard).
 - A row run's count:
-  - [ ] Holds, new: `Tree::Paint` and the `Tree`'s accessibility record take the count unclamped. The public
+  - [x] Holds, new: `Tree::Paint` and the `Tree`'s accessibility record take the count unclamped. The public
     header says that the count is in [1, maxCount], so a larger one is the application's breach; the `Grid`
     clamps it anyway, with a test. Found beside it: in an expansion glide, rows past the span's end ask one
     call per row, against the specification's "once per run".
+    Corrected (`1ff0a03a3`): both cut the count to the rows asked, and the paint of an expansion glide asks for the
+    rows of all its bands. A model answering `SIZE_MAX` made 12 calls in one paint before, 1 after; a glide frame made
+    up to 10 calls for 3 runs before, at most 3 after.
   - [ ] Holds in part, to decide: prepared accessibility rows together with row availability is a combination
     the contract does not define (a pending row's name comes from the prepared source). The audit's fix is
     wrong: the snapshot must not touch the live model. Proposed: the documentation says that the model puts
     the state text in its prepared source. To put to the developer; not started.
+    Still open: the developer's decision is owed; the remediation left the prepared rows and row availability as they
+    are.
 - Kept when hidden or at a device change:
-  - [ ] Holds, new, the first to correct: a panel's pictures of removed children across a device change. It is
+  - [x] Holds, new, the first to correct: a panel's pictures of removed children across a device change. It is
     worse than the audit says: remove a child, replace the device, remove another child before the first
     picture is dropped; the one shared context moves to the new device, and the first picture, of the old
     device, is drawn on it (that the frame then fails is inferred, not tested).
-  - [ ] Holds, new: the walk for a hidden window's pictures misses a collapsing `Expander`'s content (up to
+    Corrected (`46fb99c70`): `TickLayoutGlide` and `CaptureRemovedChild` drop every picture of the old device, one not
+    yet recorded too. In the three orders tested 9 or 10 frames of some 36 failed before, none after.
+  - [x] Holds, new: the walk for a hidden window's pictures misses a collapsing `Expander`'s content (up to
     16 MiB per holder while the window is hidden).
-  - [ ] Holds in part, new: the motion blocks of a `Tree` (about 616 bytes) and of a `ComboBox` (about 296; sums,
+    Corrected (`46fb99c70`): `FindUnseenPictures` enters the content of an `Expander` that is collapsing. A hidden or
+    minimized window held 107,536 bytes of its picture before, 0 after.
+  - [x] Holds in part, new: the motion blocks of a `Tree` (about 616 bytes) and of a `ComboBox` (about 296; sums,
     not measured) are kept longer than needed when their fading rows are out of view. They are not leaked:
     freed at the next tick or with the control. `Expander::OnHidden` leaves only a stale `IsVisible()` on its
     content.
-- [ ] The frame verifier's paints: holds in part, new, in diagnostics builds only. `Tree::Paint` and
+    - [x] The `Tree`'s block. Corrected (`a7d2bfc08` the hover fills and selection looks, `28a9f8347` the turning
+      chevrons): a motion the last paint did not draw asks one tick at its settle, which lands it unseen and frees the
+      block (624 and 632 bytes freed in the tests, held before).
+    - [x] The `ComboBox`'s block. Corrected (`69818a690`): the same one tick at the settle; 296 bytes, held before, are
+      freed at 224 ms.
+    - `Expander::OnHidden` still leaves a stale `IsVisible()` on its content, on purpose: correcting it would ask a
+      repaint from a hidden control, which the rules for this code exclude.
+- [x] The frame verifier's paints: holds in part, new, in diagnostics builds only. `Tree::Paint` and
   `ComboBox::PaintOverlay` do not guard their writes as `Grid::Paint` does. Both visit the same rows as the
   frame and write the same values while the clock reads the same, so no test with a stopped clock fails first:
   the correction restores the convention, and says so.
+  Corrected (`69818a690` `ComboBox::PaintOverlay`, `1ff0a03a3` `Tree::Paint`): a verifier's paint writes none of the
+  control's state and asks nothing. The `ComboBox`'s test passes on the old code too (a guard); for the `Tree` a test
+  failed first (1 row request from a verifier paint before, 0 after).
 - Small things:
   - [ ] Holds, old: the `TextField`'s accent bar is inverted below 8 DIP of width and outside the bounds below
     4; the `ComboBox`'s accent is inverted in height (its width is the open small-bounds point above).
+    - [x] The `TextField`'s bar and the height of the `ComboBox`'s accent. Corrected (`69818a690`): nothing is drawn
+      where there is no room.
+    - [ ] Still open, on purpose: the width of the `ComboBox`'s accent, still right of the bounds at widths of 0 to 3
+      DIP. It belongs to the open small-bounds point of this plan ("To cost, then to put to the developer").
   - [x] Does not hold: the snapshot's byte count (a wrapped count cannot pass the size check) and the menu
     slider's thumb at its first move (a dead branch: the thumb is always set first).
 - The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows glide for the
@@ -2905,13 +2951,19 @@ the corrections.
 - The verdicts in full (lines, reach, the correction proposed for each) are the conductor's working files, not
   in the repository. Corrections: one worker per source file, each with its test first; those in the control
   files come before the reduced-motion policy's slices 3 to 6, which edit the same files.
-  - [ ] Started on 21 December 2026, three workers: the `TabControl` and the `TagPicker` with the failed row
+  - [x] Started on 21 December 2026, three workers: the `TabControl` and the `TagPicker` with the failed row
     text's handler (`DxUi.Controls.cpp`); the `Tree` with its accessibility record (`DxUi.Tree.cpp`,
     `DxUi.Accessibility.cpp`); the panel's pictures with the hidden walk and the `Expander`
     (`DxUi.PanelLayoutGlide.cpp`, `DxUi.PageTransition.cpp`, `DxUi.Expander.cpp`), which also takes the weak
     shape of the panels' `LandLayoutGlide` recorded under `W5.5`.
-  - [ ] To follow: the `ComboBox` and the `TextField`; the layers file, the menu's clip, the Markdown syntax
+    Corrected (`7cd976d58`, `1ff0a03a3`, `46fb99c70`, and `e560d2ee0` for the explicit argument of `LandLayoutGlide`;
+    the `Tree`'s motion block, which its worker did not reach, by `a7d2bfc08` and `28a9f8347`). The `Expander`'s stale
+    visibility is left on purpose, as said above.
+  - [x] To follow: the `ComboBox` and the `TextField`; the layers file, the menu's clip, the Markdown syntax
     file's handler and the `Grid`'s test pass.
+    Corrected (`69818a690` the `ComboBox` and the `TextField`; `6413dda5b` the layers file, the menu's clip, the
+    Markdown syntax file's handler and the `Grid`'s test pass). Still open beside them, as said above: the width of the
+    `ComboBox`'s accent, and the run of the `Menu` suite.
 
 ## B — Compositor (moved)
 
