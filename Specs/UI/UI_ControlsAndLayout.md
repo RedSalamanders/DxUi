@@ -1048,9 +1048,13 @@ its layout from the change on and every band lands; an item that appears fades i
 growth; an item that leaves is gone at once, with no ghost, because the items that take its place are there already and an
 adopter draws ghosts beneath them. Frames are asked until the last fade lands, then none. A stagger is a delay, not a
 movement: it holds a fade back under `Reduce` too, and an item whose move landed keeps its step in the order. When the theme
-turns to `Reduce` in mid-motion, the next tick or change lands the translations, the bands, the ghosts and the scale, and
-the fades in flight go on from their opacity; a turn to `Remove` lands those too; a turn from `Reduce` to full motion or
-from `Remove` to `Reduce` changes nothing in flight and starts nothing, and a fade begun at the item's size ends at it.
+turns to `Reduce` in mid-motion, the next tick lands the translations, the bands, the ghosts and the scale; a change
+of items before that tick lands the translations, the ghosts and the scale and leaves the bands, and a change of
+bands lands the bands alone. The fades in flight go on from their opacity; a turn to `Remove` lands those too; a turn
+from `Reduce` to full motion or from `Remove` to `Reduce` changes nothing in flight and starts nothing, and a fade
+begun at the item's size ends at it. After a turn from `Reduce` back to full motion, for as long as each new change
+comes before the last of these fades has ended (140 ms each), the items added go on fading in with no growth and the
+items removed fade out with no shrinking; the first change after that grows and shrinks its items again.
 The `Tree`'s expand and collapse use the band
 form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
 glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the `Grid`
@@ -1077,8 +1081,10 @@ child drawn away from its bounds is repainted there when only that place is inva
 its layout at once, once no child is drawn away from its layout by a device pixel nor moves half a pixel in a frame.
 Under `Reduce` a child added fades in at its final place and size, the others are at their places in the frame of the
 change, and a child removed is gone in that frame: no picture of it is made, since the pictures are drawn below the
-children, so the ones that take its place would cover its fade, and one held at the theme's turn is released at the next
-tick or pass.
+children, so the ones that take its place would cover its fade. When the theme turns to `Reduce` in mid-glide, every
+frame painted from then on draws each child at its layout and size, with its fade alone, and no removed child's
+picture, whether or not a tick came before it, and the panel's painted extent follows; the next tick or pass lands
+the recorder and releases the pictures.
 Nothing glides at the first layout, when the panel's own size, the DPI, the flow direction or the density changed since
 the last pass, under `Remove`, while the panel is hidden, or outside a host; a glide in flight lands at a
 layout change that does not animate, when the panel is hidden, leaves or changes its host, at a DPI change, when its own

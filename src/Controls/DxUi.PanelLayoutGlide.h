@@ -20,8 +20,9 @@
 //   it is not made and the child disappears at once. A picture is released when its fade ends or the glide lands.
 // - Reduced motion: under MotionMode::Remove nothing glides. Under MotionMode::Reduce a child added fades in at its final place
 //   and size, the others are at theirs at once, and a child removed is gone at once: its picture lies under the children, so
-//   the ones that take its place would cover its fade. None is made, and one held when the theme turns to Reduce goes at the
-//   next tick or pass.
+//   the ones that take its place would cover its fade. None is made. When the theme turns to Reduce in mid-glide the frames
+//   painted from then on, whether a tick came before them or not, draw every child at its layout and size with its fade alone
+//   and no picture; the next tick or pass lands the recorder and releases the pictures.
 #include "DxUi.Internal.h"
 #include "DxUi.LayoutTransition.h"
 #include "DxUi.PageTransition.h"
@@ -41,13 +42,16 @@ struct Control::SideState::LayoutGlide final
         bool moving = false; // scratch of one tick: moving at the instant on screen
     };
 
-    LayoutGlide() noexcept                     = default;
+    explicit LayoutGlide(const Control& panel) noexcept : owner(panel)
+    {
+    }
     LayoutGlide(const LayoutGlide&)            = delete;
     LayoutGlide& operator=(const LayoutGlide&) = delete;
     LayoutGlide(LayoutGlide&&)                 = delete;
     LayoutGlide& operator=(LayoutGlide&&)      = delete;
     ~LayoutGlide()                             = default;
 
+    const Control& owner; // the panel whose side state holds this block
     Detail::LayoutTransitionRecorder recorder;
     std::vector<Entry> entries; // the children the last pass laid out and showed, ordered by address
     std::vector<Entry> next;    // the pass being made (swapped with entries at its end)
@@ -65,6 +69,7 @@ struct Control::SideState::LayoutGlide final
     // world a removed child's picture is rendered under: its sub-pixel phase).
     bool painted = false;
     D2D1_POINT_2F paintOrigin{};
+    bool paintedMoves = true; // whether the theme let movements play at the last paint
 
     // A removed child's picture: made in the removal call, recorded by the next pass (until then `pending`), then drawn as the
     // recorder's ghost `id` (a new id, never the child's). `sourceId` is the child's id: a pass that still shows that child (its
@@ -86,7 +91,8 @@ struct Control::SideState::LayoutGlide final
         return const_cast<Entry*>(static_cast<const LayoutGlide&>(*this).Find(child));
     }
     // The child's glide at `nowUs` as a render-effects sample in the panel's child coordinates: the recorder's translation
-    // (whole device pixels when the child is not scaled), its scale about the centre of the child's bounds and its opacity.
+    // (whole device pixels when the child is not scaled), its scale about the centre of the child's bounds and its opacity; its
+    // opacity alone where the theme lands movements.
     // False when the child does not move (no entry, or its visual is at rest).
     [[nodiscard]] bool Visual(const ControlHost& host, const Control& child, uint64_t nowUs, RenderEffectsAccess::Sample& sample) const noexcept;
     [[nodiscard]] size_t HeapBytes() const noexcept
@@ -94,7 +100,8 @@ struct Control::SideState::LayoutGlide final
         return recorder.HeapBytes() + (entries.capacity() + next.capacity()) * sizeof(Entry) + pictures.capacity() * sizeof(Picture);
     }
     // Part 2: where a picture is drawn at `nowUs` in the panel's children's coordinates (the panel's bounds `panelBounds`; its
-    // ghost's scale about its centre) and its opacity; false when it is not drawn (pending, its ghost gone or faded out).
+    // ghost's scale about its centre) and its opacity; false when it is not drawn (pending, its ghost gone or faded out, or the
+    // theme lands movements).
     [[nodiscard]] bool PictureVisual(const Picture& picture, const D2D1_RECT_F& panelBounds, uint64_t nowUs, D2D1_RECT_F& dest, float& opacity) const noexcept;
     [[nodiscard]] uint64_t PictureBytes() const noexcept
     {

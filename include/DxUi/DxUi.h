@@ -6017,8 +6017,10 @@ public:
     // the drawing moves: every field's bounds are final at the change, so hit testing, focus, keyboard navigation and UI
     // Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI, the flow
     // direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel is hidden
-    // or in no host. A field taken out fades out where it was drawn, as a StackPanel's removed child does. Under reduced motion
-    // every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
+    // or in no host. A field taken out fades out where it was drawn, as a StackPanel's removed child does. Under
+    // MotionMode::Remove every change is drawn at once and asks for no frame; under MotionMode::Reduce a field added fades in at
+    // its final place and size, the others are at theirs at once, and a field taken out is gone at once. Turning it off lands a
+    // glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 
@@ -6116,8 +6118,10 @@ public:
     // its place. Only the drawing moves: every child's bounds are final at the change, so hit testing, focus, keyboard navigation
     // and UI Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI,
     // the flow direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel
-    // is hidden or in no host. A child taken out fades out where it was drawn, as a StackPanel's removed child does. Under reduced
-    // motion every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
+    // is hidden or in no host. A child taken out fades out where it was drawn, as a StackPanel's removed child does. Under
+    // MotionMode::Remove every change is drawn at once and asks for no frame; under MotionMode::Reduce a child added fades in at
+    // its final place and size, the others are at theirs at once, and a child taken out is gone at once. Turning it off lands a
+    // glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 

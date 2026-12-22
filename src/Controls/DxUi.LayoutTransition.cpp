@@ -114,12 +114,13 @@ void LayoutTransitionRecorder::NoteSettle(const MotionValue& motion) noexcept
 void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options) noexcept
 {
     const bool moves = policy.Allows(MotionClass::Spatial);
-    // W5.14: a size lands where places do. A fade that began or went on at the item's size keeps it: a change under full motion
-    // grows its items only once no such fade is in flight, so no size jumps back.
-    const bool fadesAtSize = _appearScaleFrom == 1.0f && std::any_of(_moving.begin(), _moving.end(), [this](const Moving& moving) noexcept {
-        return ! moving.appear.IsAtRest() && _changeUs < moving.appear.SettleUs();
-    });
-    _appearScaleFrom       = moves && ! fadesAtSize ? options.appearScaleFrom : 1.0f;
+    // W5.14: a size lands where places do. A fade that began or went on at the item's size keeps it, a ghost's as an item's: a
+    // change under full motion grows its items only once no such fade is in flight, so no size jumps.
+    const auto inFlight = [this](const MotionValue& fade) noexcept { return ! fade.IsAtRest() && _changeUs < fade.SettleUs(); };
+    const bool fadesAtSize =
+        _appearScaleFrom == 1.0f && (std::any_of(_moving.begin(), _moving.end(), [&](const Moving& moving) noexcept { return inFlight(moving.appear); }) ||
+                                     std::any_of(_ghosts.begin(), _ghosts.end(), [&](const LayoutGhost& ghost) noexcept { return inFlight(ghost.fade); }));
+    _appearScaleFrom = moves && ! fadesAtSize ? options.appearScaleFrom : 1.0f;
     if (! policy.Allows(MotionClass::Fade))
     {
         _moving.clear();

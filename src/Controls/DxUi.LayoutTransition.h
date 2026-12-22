@@ -35,9 +35,12 @@
 //   of these fades lands. An item that leaves is gone at once and keeps no ghost: the items that take its place are there
 //   already, over the picture an adopter draws of it, so its fade would show under them or not at all. A stagger is a delay,
 //   not a movement: it holds a fade back, and an item whose move landed keeps its step in the order. When the theme turns to
-//   Reduce, the next Advance (or change) lands the translations, the bands, the ghosts and the scale; the fades in flight go on
-//   from their opacity. A turn away from Reduce starts nothing, and a fade begun at the item's size ends at it: a change under
-//   full motion grows its items again once no such fade is in flight.
+//   Reduce, the next Advance lands the translations, the bands, the ghosts and the scale; a change of items (CommitChange)
+//   lands the translations, the ghosts and the scale and leaves the bands, and ChangeBands lands the bands alone. The fades in
+//   flight go on from their opacity. The samples do not know the theme: an adopter that paints between the turn and that call
+//   draws no movement itself (the panels do). A turn away from Reduce starts nothing, and a fade begun at the item's size ends
+//   at it: while one is in flight, an item's or a ghost's, an item that appears or leaves under full motion keeps its size too,
+//   so a chain of changes each made during such a fade grows and shrinks nothing until one comes after the last of them.
 // - Time is the host's animation clock in microseconds; every call is made on the owning thread.
 #include "Support/Motion.h"
 
@@ -279,7 +282,7 @@ private:
     uint64_t _itemSettleUs = 0u;
     uint64_t _bandSettleUs = 0u;
     uint64_t _settleUs     = 0u;    // the later of the two
-    float _appearScaleFrom = 0.92f; // 1 while the fades in flight began, or went on, where sizes land
+    float _appearScaleFrom = 0.92f; // 1 while the fades in flight, ghosts included, began or went on where sizes land
 };
 } // namespace DxUi::Detail
 

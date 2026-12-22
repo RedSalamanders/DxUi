@@ -37,6 +37,20 @@ namespace
 {
     return Detail::LayoutGlideFrozenProgress() < 0.0f ? Detail::ThemeMotionPolicy(host.GetTheme()) : MotionPolicy{false};
 }
+
+// Where the recorder's item `id` is drawn. Where movements land (MotionMode::Reduce) it is at its layout and size with its fade
+// alone, from the first frame after the theme's turn: a glide in flight at the turn is still in the recorder until the next tick
+// or pass, and a frame can be painted before either.
+[[nodiscard]] Detail::LayoutItemVisual DrawnItemVisual(const Detail::LayoutTransitionRecorder& recorder,
+                                                       const ControlHost& host,
+                                                       uint64_t id,
+                                                       uint64_t nowUs) noexcept
+{
+    Detail::LayoutItemVisual visual = recorder.ItemVisual(id, nowUs);
+    if (! GlidePolicy(host).Allows(MotionClass::Spatial))
+        visual = Detail::LayoutItemVisual{.opacity = visual.opacity};
+    return visual;
+}
 } // namespace
 
 auto Control::SideState::LayoutGlide::Find(const Control& child) const noexcept -> const Entry*
@@ -53,7 +67,7 @@ bool Control::SideState::LayoutGlide::Visual(const ControlHost& host, const Cont
     const Entry* const entry = Find(child);
     if (! entry)
         return false;
-    const Detail::LayoutItemVisual visual = recorder.ItemVisual(entry->id, nowUs);
+    const Detail::LayoutItemVisual visual = DrawnItemVisual(recorder, host, entry->id, nowUs);
     if (IsAtRest(visual))
         return false;
     float dx      = visual.dx;
@@ -85,6 +99,9 @@ bool Control::SideState::LayoutGlide::PictureVisual(
     const Picture& picture, const D2D1_RECT_F& panelBounds, uint64_t nowUs, D2D1_RECT_F& dest, float& opacity) const noexcept
 {
     if (picture.pending || ! picture.shot.bitmap)
+        return false;
+    // Where movements land a removed child is gone from the first frame after the theme's turn; the next tick or pass releases it.
+    if (! owner._host || ! GlidePolicy(*owner._host).Allows(MotionClass::Spatial))
         return false;
     const auto ghosts = recorder.Ghosts();
     const auto found =
@@ -328,6 +345,14 @@ void PaintExtentAccess::PaintLayoutGlidePictures(ControlHost& host, const Panel&
     world              = DipWorld(host, world);
     glide->painted     = world._11 == 1.0f && world._12 == 0.0f && world._21 == 0.0f && world._22 == 1.0f;
     glide->paintOrigin = D2D1::Point2F(world._31, world._32);
+    // The theme's turn moves what a glide in flight draws, with no tick: the extents that hold its places are computed again. The
+    // turn repaints the whole view, so the panel is painted before a region is culled by them.
+    if (const bool moves = GlidePolicy(host).Allows(MotionClass::Spatial); glide->paintedMoves != moves)
+    {
+        glide->paintedMoves = moves;
+        if (! glide->recorder.IsAtRest())
+            ExtentChanged(panel);
+    }
     if (glide->pictures.empty() || ! PaintedLayoutGlide(host, panel) || ! SameDevice(*dc, glide->pictureContext))
         return; // a picture of another device is not drawn (the next tick releases it)
     // The pictures are at the host's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
@@ -354,7 +379,7 @@ bool PaintExtentAccess::LayoutGlideMotion(const Control& child, float& dy, float
     const LayoutGlide::Entry* const entry = glide ? glide->Find(child) : nullptr;
     if (! entry)
         return false;
-    const Detail::LayoutItemVisual visual = glide->recorder.ItemVisual(entry->id, glide->shownUs);
+    const Detail::LayoutItemVisual visual = DrawnItemVisual(glide->recorder, *host, entry->id, glide->shownUs);
     dy                                    = visual.dy;
     velocityY                             = visual.velocityY;
     return true;
@@ -374,7 +399,7 @@ bool PaintExtentAccess::BeginLayoutGlide(Panel& panel, bool enabled) noexcept
         if (! panel._sideState)
             panel._sideState = std::make_unique<Control::SideState>();
         if (! panel._sideState->layoutGlide)
-            panel._sideState->layoutGlide.reset(new LayoutGlide());
+            panel._sideState->layoutGlide.reset(new LayoutGlide(panel));
     }
     catch (const std::bad_alloc&)
     {

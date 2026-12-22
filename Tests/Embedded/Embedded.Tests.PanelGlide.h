@@ -2317,7 +2317,7 @@ inline void TestPanelGlideLandingsRepaintTheirPlaces(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.5 test 34: a landing's next frame is asked and repaints every place the glide drew");
 }
 
-// ---- 35 to 42. The Reduce form of reduced motion (W5.14) ------------------------------------------------------------------------
+// ---- 35 to 44. The Reduce form of reduced motion (W5.14) ------------------------------------------------------------------------
 // ThemePalette::reducedMotionForm set to Reduce keeps what fades in place and lands what moves: a child added to a panel that
 // glides fades in at its final place and size, the others are at their places in the frame of the change, and a child taken out
 // is gone at once: its picture lies under the children, so the ones that take its place would hide its fade.
@@ -2872,6 +2872,172 @@ inline void TestReduceFadeLetsTheApplicationRetireThePanel(GraphicsFixture& gpu)
     Check(failures.empty(), "W5.14 test 42: the application retires the panel inside any request of the fade and the view goes on");
 }
 
+// ---- 43. The frames painted after the turn to Reduce and before any tick ------------------------------------------------------------
+// An application that calls SetTheme and prepares before its next AdvanceAnimation. Three frames into a glide with a child taken out,
+// one moved and one added, the first frame after the turn and every one until the next tick draw the settled frame, with the added
+// child at its fade's opacity over the background; the panel's extent is the settled one, and a frame of a region equals a whole frame.
+inline void StartMixedGlide(StackView& view)
+{
+    TakeOut(*view.stack, view.children[2]).reset();
+    view.children.pop_back();
+    AddAndGrow(view);
+    view.Frame();
+    for (size_t frame = 0u; frame < 3u; ++frame)
+        view.Advance(16u);
+}
+// How many pixels of `now` are not those of `settled`, the ones of `fading` (DIP) mixed with `background` at `opacity`.
+[[nodiscard]] inline size_t PixelsOffTheSettledLook(
+    const StackView& view, const std::vector<uint8_t>& now, const std::vector<uint8_t>& settled, const D2D1_RECT_F& fading, uint32_t background, float opacity)
+{
+    const float scale = view.dpi / 96.0f;
+    size_t off        = 0u;
+    for (UINT y = 0u; y < view.height; ++y)
+        for (UINT x = 0u; x < view.width; ++x)
+        {
+            const float xDip        = (static_cast<float>(x) + 0.5f) / scale;
+            const float yDip        = (static_cast<float>(y) + 0.5f) / scale;
+            const bool mixed        = xDip > fading.left - 1.0f && xDip < fading.right + 1.0f && yDip > fading.top - 1.0f && yDip < fading.bottom + 1.0f;
+            const uint32_t end      = view.PixelAt(settled, xDip, yDip);
+            const uint32_t measured = view.PixelAt(now, xDip, yDip);
+            bool close              = mixed || measured == end;
+            for (const uint32_t shift : {0u, 8u, 16u})
+            {
+                const auto from = static_cast<float>((background >> shift) & 0xFFu);
+                const auto to   = static_cast<float>((end >> shift) & 0xFFu);
+                const auto is   = static_cast<float>((measured >> shift) & 0xFFu);
+                close           = close && (! mixed || std::fabs(is - (from + (to - from) * opacity)) <= 3.0f);
+            }
+            off += close ? 0u : 1u;
+        }
+    return off;
+}
+inline void TestReduceTurnPaintsTheLayoutBeforeAnyTick(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    for (const float dpi : {96.0f, 120.0f})
+    {
+        StackView view(gpu, true, dpi, false, StackView::Scene{.backdrop = true});
+        // Beside the added child's place, under the gap the moved child is drawn over in mid-glide.
+        view.backdrop->SetBounds(D2D1::RectF(100.0f, 90.0f, 140.0f, 130.0f));
+        StartMixedGlide(view);
+        const DxUi::Control& added = *view.children.back();
+        const D2D1_RECT_F place    = added.GetBounds();
+        const DrawnChild before    = DrawnNow(added);
+        const bool gliding         = before.scale < 1.0f && before.opacity < 1.0f && ! OthersInPlace(view) && PictureBytes(*view.stack) != 0u;
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Frame();
+        const std::vector<uint8_t> first = view.Pixels();
+        const DrawnChild after           = DrawnNow(added);
+        const bool inPlace               = after.InPlace() && OthersInPlace(view);
+        D2D1_RECT_F extent{};
+        const bool bounded = DxUi::PaintExtentAccess::Extent(view.view.Controls(), *view.stack, extent);
+        view.view.MarkDirty();
+        view.Frame();
+        const std::vector<uint8_t> second = view.Pixels();
+        // Only the backdrop's place is invalid, still with no tick.
+        view.backdrop->SetSwatchValue(0xFF20E0E0u);
+        view.Frame();
+        const std::vector<uint8_t> region = view.Pixels();
+        view.view.MarkDirty();
+        view.Frame();
+        const bool regionIsWhole = region == view.Pixels() && region != second;
+        view.backdrop->SetSwatchValue(0xFF808080u);
+        view.Settle();
+        view.view.MarkDirty();
+        view.Frame();
+        const std::vector<uint8_t> settled = view.Pixels();
+        D2D1_RECT_F settledExtent{};
+        const bool settledBounded = DxUi::PaintExtentAccess::Extent(view.view.Controls(), *view.stack, settledExtent);
+        const bool extentAgrees   = bounded && settledBounded && extent.left == settledExtent.left && extent.top == settledExtent.top &&
+                                    extent.right == settledExtent.right && extent.bottom == settledExtent.bottom;
+        const uint32_t background = view.PixelAt(settled, 300.0f, 300.0f);
+        const size_t firstOff     = PixelsOffTheSettledLook(view, first, settled, place, background, before.opacity);
+        const size_t secondOff    = PixelsOffTheSettledLook(view, second, settled, place, background, before.opacity);
+        std::cout << "W5.14 test 43 (" << dpi << " DPI): gliding before the turn " << gliding << ", opacity " << before.opacity << " then " << after.opacity
+                  << "; pixels off the settled look " << firstOff << " in the first frame, " << secondOff << " in the second; every child in place " << inPlace
+                  << ", the extent is the settled one " << extentAgrees << " (bottom " << extent.bottom << ", " << settledExtent.bottom
+                  << "); a region frame is the whole frame " << regionIsWhole << "\n";
+        if (! gliding)
+            failures.push_back(std::format("{} DPI: nothing was in motion before the turn", dpi));
+        if (firstOff != 0u || secondOff != 0u)
+            failures.push_back(std::format("{} DPI: a frame before the next tick draws the old glide", dpi));
+        if (! inPlace || ! after.glides || after.opacity != before.opacity)
+            failures.push_back(std::format("{} DPI: a child is off its place or size, or its fade changed", dpi));
+        if (! extentAgrees)
+            failures.push_back(std::format("{} DPI: the panel's extent is not what is drawn", dpi));
+        // A guard: the library drew the old glide in both frames before.
+        if (! regionIsWhole)
+            failures.push_back(std::format("{} DPI: the region frame differs from the whole frame", dpi));
+    }
+    {
+        // The extent where the glide draws outside the panel: the red child shrinks from 240 DIP, so the two after it come up from below
+        // the panel's bottom, where its extent reaches until the turn.
+        StackView view(gpu, true);
+        view.Grow(240.0f);
+        view.Frame();
+        view.Settle();
+        view.Grow(80.0f);
+        view.Frame();
+        view.Advance(16u);
+        const auto bottom = [&view]
+        {
+            D2D1_RECT_F extent{};
+            Check(DxUi::PaintExtentAccess::Extent(view.view.Controls(), *view.stack, extent), "W5.14 test 43: the panel's extent is bounded");
+            return extent.bottom;
+        };
+        const float before = bottom();
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Frame();
+        const float after = bottom();
+        SetMotionForm(view, DxUi::MotionMode::Full);
+        view.Frame();
+        const float back = bottom();
+        SetMotionForm(view, DxUi::MotionMode::Reduce);
+        view.Settle();
+        const float settled = bottom();
+        std::cout << "W5.14 test 43 (a glide from outside the panel): the extent's bottom " << before << " in the glide, " << after
+                  << " in the frame after the turn, " << back << " turned back to full motion, " << settled << " settled\n";
+        if (! (before > settled) || after != settled || back != before)
+            failures.push_back("the panel's extent does not follow what the frame after a turn draws");
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.14 test 43: " << failure << '\n';
+    Check(failures.empty(), "W5.14 test 43: from the first frame after the turn to Reduce every child is drawn at its layout, with only its fade");
+}
+
+// ---- 44. A second change in mid-glide after the turn, with no tick between --------------------------------------------------------
+// The moved child has a velocity and the added one a fade: the change under Reduce puts both at their new layout, the fade goes on from
+// its opacity, and frames are asked until it lands. A guard: a change landed what moves before the frames of test 43 did.
+inline void TestReduceChangeAfterTheTurnLandsWithNoTickBetween(GraphicsFixture& gpu)
+{
+    StackView view(gpu, true);
+    StartMixedGlide(view);
+    const DxUi::Control& added = *view.children.back();
+    const DrawnChild before    = DrawnNow(added);
+    float dy = 0.0f, velocity = 0.0f;
+    const bool moving = DxUi::PaintExtentAccess::LayoutGlideMotion(*view.children[1], dy, velocity) && dy != 0.0f && velocity != 0.0f;
+    SetMotionForm(view, DxUi::MotionMode::Reduce);
+    view.Grow(100.0f);
+    const DrawnChild after = DrawnNow(added);
+    float dyAfter = 0.0f, velocityAfter = 0.0f;
+    static_cast<void>(DxUi::PaintExtentAccess::LayoutGlideMotion(*view.children[1], dyAfter, velocityAfter));
+    bool inPlace         = OthersInPlace(view) && after.InPlace();
+    const uint64_t bytes = PictureBytes(*view.stack);
+    view.Frame();
+    size_t frames = 0u;
+    for (; frames < 300u && view.TickRequested(); ++frames)
+    {
+        view.Advance(16u);
+        inPlace = inPlace && OthersInPlace(view) && DrawnNow(added).InPlace();
+    }
+    std::cout << "W5.14 test 44: the moved child " << dy << " DIP off at " << velocity << " DIP/s, then " << dyAfter << " at " << velocityAfter
+              << "; the added child's opacity " << before.opacity << " then " << after.opacity << "; in place " << inPlace << ", pictures " << bytes
+              << " bytes, settled after " << frames << " frames\n";
+    Check(moving && before.scale < 1.0f, "W5.14 test 44: a child moves and one grows before the turn");
+    Check(inPlace && dyAfter == 0.0f && velocityAfter == 0.0f && bytes == 0u, "W5.14 test 44: the change puts every child at its layout");
+    Check(after.glides && after.opacity == before.opacity && frames != 0u && frames <= 8u, "W5.14 test 44: the fade goes on and lands at its own end");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestStackGlideOffByDefault", &TestStackGlideOffByDefault},
     {L"TestStackGlideMovesFromTheDrawnPlace", &TestStackGlideMovesFromTheDrawnPlace},
@@ -2915,6 +3081,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestReduceRegionFramesMatchWholeFrames", &TestReduceRegionFramesMatchWholeFrames},
     {L"TestReduceFadeAllocatesNothingPerFrame", &TestReduceFadeAllocatesNothingPerFrame},
     {L"TestReduceFadeLetsTheApplicationRetireThePanel", &TestReduceFadeLetsTheApplicationRetireThePanel},
+    {L"TestReduceTurnPaintsTheLayoutBeforeAnyTick", &TestReduceTurnPaintsTheLayoutBeforeAnyTick},
+    {L"TestReduceChangeAfterTheTurnLandsWithNoTickBetween", &TestReduceChangeAfterTheTurnLandsWithNoTickBetween},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

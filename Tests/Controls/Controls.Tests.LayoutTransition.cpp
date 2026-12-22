@@ -229,6 +229,54 @@ void TestLayoutTransitionReduceKeepsOnlyTheFadeOfAnItemThatAppears()
     }
 }
 
+// An item fades in under Reduce, at its size; the theme turns to full motion and, while that fade is in flight, another item leaves:
+// its ghost fades at its size too. A change after the first fade's end and before the ghost's leaves the ghost at the size it has.
+void TestLayoutTransitionGhostKeepsItsSizeAfterReduce()
+{
+    LayoutTransitionRecorder recorder;
+    recorder.BeginChange(kStartUs);
+    recorder.RecordBefore(1u, Row(0.0f));
+    recorder.RecordBefore(2u, Row(28.0f));
+    recorder.RecordAfter(1u, Row(0.0f));
+    recorder.RecordAfter(2u, Row(28.0f));
+    recorder.RecordAfter(3u, Row(56.0f));
+    recorder.CommitChange(kReduce);
+    const uint64_t leavesUs = kStartUs + Ms(70);
+    recorder.BeginChange(leavesUs);
+    recorder.RecordBefore(1u, Row(0.0f));
+    recorder.RecordBefore(2u, Row(28.0f));
+    recorder.RecordBefore(3u, Row(56.0f));
+    recorder.RecordAfter(1u, Row(0.0f));
+    recorder.RecordAfter(3u, Row(56.0f));
+    recorder.CommitChange(kAnimate);
+    Require(recorder.Ghosts().size() == 1u && recorder.GhostVisual(recorder.Ghosts()[0], leavesUs).scale == 1.0f,
+            "an item that leaves during a fade at the items' size keeps its size");
+    const uint64_t thirdUs = kStartUs + Ms(150);
+    Require(recorder.Advance(thirdUs, kAnimate), "the ghost outlasts the first fade");
+    const auto before = recorder.GhostVisual(recorder.Ghosts()[0], thirdUs);
+    Require(recorder.ItemVisual(3u, thirdUs).opacity == 1.0f && before.opacity > 0.0f && before.opacity < 1.0f, "only the ghost is in flight");
+    const auto appear = [&recorder](uint64_t nowUs, uint64_t id)
+    {
+        recorder.BeginChange(nowUs);
+        recorder.RecordBefore(1u, Row(0.0f));
+        recorder.RecordBefore(3u, Row(56.0f));
+        recorder.RecordAfter(1u, Row(0.0f));
+        recorder.RecordAfter(3u, Row(56.0f));
+        recorder.RecordAfter(id, Row(84.0f));
+        recorder.CommitChange(kAnimate);
+    };
+    appear(thirdUs, 4u);
+    Require(recorder.Ghosts().size() == 1u, "the ghost goes on through the third change");
+    const auto after = recorder.GhostVisual(recorder.Ghosts()[0], thirdUs);
+    Require(after.opacity == before.opacity && after.scale == before.scale, "a ghost in flight does not change its size at a later change");
+    Require(recorder.ItemVisual(4u, thirdUs).scale == 1.0f, "an item added while it fades is at its size too");
+    // Once nothing that fades at its size is in flight, items grow again.
+    const uint64_t laterUs = kStartUs + Ms(1000);
+    Require(! recorder.Advance(laterUs, kAnimate), "every fade landed");
+    appear(laterUs, 5u);
+    Require(recorder.ItemVisual(5u, laterUs).scale < 1.0f, "once the last of these fades landed an item grows in again");
+}
+
 void TestLayoutTransitionBuffersAreReused()
 {
     LayoutTransitionRecorder recorder;
