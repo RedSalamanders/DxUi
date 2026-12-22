@@ -8,4 +8,5 @@
     under `Remove`.
   - Validation: the `Embedded` suite checks both controls (no offset, no transform and no flight in any frame, the
     opacity on `curve.fade`, the landing at 140 ms, the ticks asked, the pictures made), an interrupted cross-fade
-    and a theme that turns in mid-change; the `Animation` suite checks the same, shorter, on the window host.
+    and a theme that turns in mid-change; the `Animation` suite checks the landing times and the theme that turns on
+    the window host.

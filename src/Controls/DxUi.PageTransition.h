@@ -93,8 +93,10 @@ struct PageTransitionAccess final
     // Whether the running transition no longer fits the theme (W5.14): any under Remove, and a slide (its pages at an offset, or
     // an element in flight) under Reduce. It lands at the tick that sees it.
     [[nodiscard]] static bool EndsUnderTheme(const PageHost& pageHost, const ControlHost& host) noexcept;
-    // The same for a page change before that tick: only of a transition that has shown something (painted, or the retarget of a
-    // painted one). One not painted yet showed nothing at an offset, and its incoming page is replaced without being shown.
+    // The same for a page change before that tick: only of a transition that has put something on screen at an offset (painted, or
+    // the retarget of a painted one). A retarget's own incoming page may not have been painted yet: the landing makes it the page
+    // at rest, shown whole for the first time by the cross-fade that starts from it. A transition that painted nothing showed
+    // nothing at an offset: it is not landed, and its incoming page is replaced without being shown.
     [[nodiscard]] static bool EndsAtPageChange(const PageHost& pageHost, const ControlHost& host) noexcept;
     // W5.9 (round 3, review M3), at each tick of a running transition: while a compositor layer is left under the pages (its visual
     // shows the outgoing page at rest) the transition is held at its start, where its picture is that one, so no frame shows the

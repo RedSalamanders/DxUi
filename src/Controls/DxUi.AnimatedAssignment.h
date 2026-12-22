@@ -799,9 +799,12 @@ bool AdvanceAnimatedInkUnder(const MotionPolicy& policy, Control& control, Contr
     };
     return AnimatedAssignmentDetail::AdvanceAndRepaintUnder(policy, control, host, nowTickMs, repaint, fields...);
 }
+// Under the host's policy, which is read only when a field moves.
 template <typename Ink, typename... Fields>
 bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
 {
+    if (! (! fields.IsAtRest() || ...))
+        return false;
     return AdvanceAnimatedInkUnder(HostMotionPolicy(host), control, host, nowTickMs, ink, fields...);
 }
 

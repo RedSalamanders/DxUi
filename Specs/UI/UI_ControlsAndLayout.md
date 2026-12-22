@@ -889,9 +889,12 @@ the flight ends where the target is drawn at rest.
   (the last one sees the transition landed, as after a slide).
   A `SetPage` during that cross-fade is a retarget as above: the composite of what is shown fades out in place and the new
   cross-fade runs its whole 140 ms. High Contrast changes none of this. When the theme turns in mid-transition, the next
-  tick lands a slide under `Reduce` and any transition under `Remove`; a `SetPage` between a turn to `Reduce` and that tick
-  lands the slide first and cross-fades from its page at rest. When reduced motion is turned off, a cross-fade in flight
-  goes on in place, and a slide that interrupts it leaves its picture where it is.
+  tick lands a slide under `Reduce` and any transition under `Remove`. A `SetPage` between a turn to `Reduce` and that
+  tick lands first a slide that has been painted, or that interrupted a painted one, and cross-fades from its page at
+  rest; when the interrupting slide had not painted its own page yet, that page is shown whole for the first time by this
+  landing. A slide that painted nothing is not landed: its incoming page is replaced without being shown, and the
+  cross-fade starts from the page that was leaving. When reduced motion is turned off, a cross-fade in flight goes on in
+  place, and a slide that interrupts it leaves its picture where it is.
 - **Paint regions and input.** Everything a transition draws (both pages, the composite and the connected element, overlay
   content included) is clipped to the `PageHost`'s bounds, so while a transition runs the `PageHost`'s painted extent is
   its bounds, with no reach, and the damage of each transition frame is those bounds: a region frame, the controls beside
@@ -958,7 +961,9 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
 - **Reduced motion.** `ThemePalette::reducedMotionForm` selects the form while `ThemePalette::reducedMotion` is on (W5.14).
   Under `Remove` the page changes at once, as said above. Under `Reduce` the cross-fade is kept, on `curve.fade` (140 ms),
   with the arriving page painted live as above; the selected tab's chrome, a movement, lands at once. When the theme turns
-  in mid-fade, the next tick lands a `curve.page` fade under `Reduce` and any fade under `Remove`.
+  in mid-fade, the next tick lands a `curve.page` fade under `Reduce` and any fade under `Remove`. A selection change
+  between a turn to `Reduce` and that tick does not land the `curve.page` fade first: the picture is what that fade
+  shows, and the `curve.fade` cross-fade starts from it.
 - **High Contrast** fades as the `PageHost`'s transition does (its mode depends on reduced motion alone).
 - **ClearType.** Text inside a layer is grayscale, so on a ClearType host the arriving page's text is grayscale during the
   fade and returns to ClearType at landing, as a `PageHost`'s incoming page does; the picture is grayscale too.
