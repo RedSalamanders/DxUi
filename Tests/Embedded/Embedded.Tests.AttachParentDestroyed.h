@@ -6,6 +6,7 @@
 // An embedded host calls the application's requestPreparation at once from a direct call, and the application may destroy
 // controls there. The control being attached is not yet among its parent's children, so it outlives the parent. What the tests
 // prove is seen under the sanitizer: no use after free; the calls also have to return null.
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -297,9 +298,12 @@ struct Seen final : public DxUi::Panel
     Seen& operator=(const Seen&) = delete;
     Seen(Seen&&)                 = delete;
     Seen& operator=(Seen&&)      = delete;
-    [[nodiscard]] const DxUi::ControlHost* Host() const noexcept
+    // The whole subtree: a child left on the host its parent has left points to it when it is destroyed.
+    [[nodiscard]] bool StandsOn(const DxUi::ControlHost* host) const noexcept
     {
-        return GetHost();
+        return GetHost() == host && std::all_of(GetChildren().begin(), GetChildren().end(), [host](const std::unique_ptr<DxUi::Control>& child) {
+            return DxUi::AssignAccess::Host(*child) == host;
+        });
     }
 };
 
@@ -328,7 +332,7 @@ template <typename TParent> void TryTakenOut(GraphicsFixture& gpu, const char* w
         },
             present);
         const DxUi::ControlHost* const expected = ! out ? &scene->view.Controls() : toOther ? &other.view.Controls() : nullptr;
-        const bool follows                      = present && attached->Host() == expected;
+        const bool follows                      = present && attached->StandsOn(expected);
         std::cout << "taken out " << out << ", attached " << present << ", on its parent's host " << follows << std::endl;
         if (! follows)
             failures += std::string("\n  ") + what + ", request " + std::to_string(request + 1u);
@@ -339,7 +343,7 @@ template <typename TParent> void TryTakenOut(GraphicsFixture& gpu, const char* w
         if (kept)
             other.Show(std::move(kept));
         other.Settle();
-        if (present && attached->Host() != &other.view.Controls())
+        if (present && ! attached->StandsOn(&other.view.Controls()))
             failures += std::string("\n  ") + what + ", request " + std::to_string(request + 1u) + ": not on the later host";
     }
     Check(request != 0u && request != 16u, "the attach makes requests, and an end of them");

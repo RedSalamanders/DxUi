@@ -2127,7 +2127,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     };
 
     const std::weak_ptr<int> incomingLifetime = page ? GetControlLifetimeToken(*page) : std::weak_ptr<int>{};
-    PageInHand incoming(*this, page.get());
+    PageInHand incoming(*this, nullptr);
     // A page this call does not install is refused: detached from the host it was attached to, then destroyed.
     const auto refuse = wil::scope_exit([&page, &incomingLifetime]() noexcept
     {
@@ -2184,6 +2184,11 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
             return;
         }
     }
+
+    // In hand only now: the attach follows a PageHost taken out during it by itself, with the whole subtree. Detached inside its own
+    // attach, the page would be on no host while the attach goes on to put its other children on the host that was left.
+    incoming.page     = page.get();
+    incoming.lifetime = incomingLifetime;
 
     ControlHost* const host = GetHost();
     // Asked after each step that runs application code (a page's detach, a page's destructor, a focus or capture callback): whether
