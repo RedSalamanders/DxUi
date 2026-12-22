@@ -1068,8 +1068,9 @@ struct ThemePalette
     // What reducedMotion (above) selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
     // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
     // fades, turns a page change into a cross-fade, lands every movement and rests every loop. The checked colors of Toggle,
-    // Checkbox and RadioButton fade while the knob, the dot and the marks land. The fades of a panel's inserted and removed
-    // children land today. Full is read as Remove. Set it each time the palette is rebuilt, before ControlHost::SetTheme.
+    // Checkbox and RadioButton fade while the knob, the dot and the marks land. A child added to a panel whose layout
+    // transition is on fades in at its place, and a removed child is gone at once. Full is read as Remove. Set it each time
+    // the palette is rebuilt, before ControlHost::SetTheme.
     MotionMode reducedMotionForm = MotionMode::Remove;
 };
 
