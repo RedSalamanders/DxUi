@@ -2,7 +2,8 @@
 calls outside the motion core"): outside the core files, src and include hold no call of EvaluateEasing and no transition field
 (a duration constant, a transition member, a duration setter or an animation-progress getter) except what Tools/MotionCoreAllowList.json
 names with a reason; an allow-list entry that matches nothing is stale, so the list can only shrink. The same rule for W5.14, gate
-"0 direct reads outside the policy": a member access of reducedMotion outside the motion policy's own files is a hit of kind R. #>
+"0 direct reads outside the policy": a member access of reducedMotion or reducedMotionForm outside the motion policy's own files is
+a hit of kind R, and each allow-list entry of that kind names the exact number of accesses its function holds. #>
 [CmdletBinding()] param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -11,8 +12,10 @@ Import-Module (Join-Path $root 'Tools/MotionCore.psm1') -Force
 Import-Module (Join-Path $PSScriptRoot 'TestSupport.psm1') -Force
 
 function Hits([string] $Text, [string] $Path = 'src/Controls/Probe.cpp') { , @(Find-MotionCoreHitsInText $Path $Text) }
-function Entry([string] $File, [string] $Symbol, [string] $Identifier, [string] $Kind, [string] $Reason = 'later slice: Probe state change') {
-    [pscustomobject]@{ file = $File; symbol = $Symbol; identifier = $Identifier; kind = $Kind; reason = $Reason }
+function Entry([string] $File, [string] $Symbol, [string] $Identifier, [string] $Kind, [string] $Reason = 'later slice: Probe state change', [int] $Count = 1) {
+    $entry = [pscustomobject]@{ file = $File; symbol = $Symbol; identifier = $Identifier; kind = $Kind; reason = $Reason }
+    if ($Kind -ceq 'R') { $entry | Add-Member -NotePropertyName count -NotePropertyValue $Count }
+    $entry
 }
 function Findings([object[]] $Hits, [object[]] $AllowList) { , @(Get-MotionCoreFindings -Hits $Hits -AllowList $AllowList) }
 
@@ -252,7 +255,6 @@ Invoke-TestCase 'comments, strings, declarations, parameters and other names are
             'bool reducedMotion = false;',
             'void SetReducedMotion(bool reducedMotion) noexcept;',
             'const bool reducedMotionChanged = false;',
-            'theme.reducedMotionForm = MotionMode::Reduce;',
             'state._reducedMotion = true;')) {
         Assert-Equal 0 (ReducedMotionHits $clean).Count "no hit for: $clean"
     }
@@ -324,6 +326,120 @@ Invoke-TestCase 'the repository reads reducedMotion outside the policy only wher
     $writes = @($hits | Where-Object Write).Count
     $places = [int] ($hits | Measure-Object -Property Count -Sum).Sum
     Write-Host "Allowed hits of reducedMotion outside the motion policy (kind R): $($hits.Count) functions ($($hits.Count - $writes) read, $writes only write), $places places."
+}
+
+Invoke-TestCase 'a second read added to an allowed function is a finding' {
+    $hits = ReducedMotionHits "void Widget::Tick()`n{`n    Use(theme.reducedMotion);`n    Use(theme.reducedMotion);`n}`n"
+    $findings = Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget::Tick' 'reducedMotion' 'R' $routed 1))
+    Assert-Equal 1 $findings.Count "one finding: $findings"
+    foreach ($part in 'src/Controls/Probe.cpp', 'Widget::Tick', 'allows 1', 'finds 2', 'count is their sum') {
+        Assert-True ($findings[0].Contains($part)) "the message names '$part': $($findings[0])"
+    }
+}
+
+Invoke-TestCase 'a read removed from an allowed function is a finding that says the list is stale' {
+    $hits = ReducedMotionHits "void Widget::Tick()`n{`n    Use(theme.reducedMotion);`n}`n"
+    $entry = Entry 'src/Controls/Probe.cpp' 'Widget::Tick' 'reducedMotion' 'R' $routed 2
+    $findings = Findings $hits @($entry)
+    Assert-Equal 1 $findings.Count "one finding: $findings"
+    foreach ($part in 'src/Controls/Probe.cpp', 'Widget::Tick', 'allows 2', 'finds 1', 'stale', 'lower the count to 1') {
+        Assert-True ($findings[0].Contains($part)) "the message names '$part': $($findings[0])"
+    }
+    $gone = Findings @() @($entry)
+    Assert-True ($gone.Count -eq 1 -and $gone[0] -like '*Widget::Tick*stale*remove the entry*') "no access left: $gone"
+}
+
+Invoke-TestCase 'a read inside a function template is given to that function, not to the function before it' {
+    $before = "bool Before()`n{`n    return false;`n}`n`n"
+    $body = "`n{`n    return theme.reducedMotion;`n}`n"
+    $cases = @(
+        @('template <typename T> bool Calm(const T& theme)', 'Calm'),
+        @("template <typename T>`nbool Calm(const T& theme)", 'Calm'),
+        @('template <typename T, bool Wide = (sizeof(T) > 4)> [[nodiscard]] bool Calm(const T& theme) noexcept', 'Calm'),
+        @('template <typename T, typename U = std::vector<std::pair<T, T>>> bool Calm(const T& theme)', 'Calm'),
+        @('template <typename T> requires std::is_class_v<T> bool Calm(const T& theme)', 'Calm'),
+        @("template <typename T>`nrequires (sizeof(T) > 1) && std::is_class_v<T>`nbool Calm(const T& theme)", 'Calm'),
+        @("template <typename T>`nrequires requires(T value) { value.reducedMotionTest(); }`nbool Calm(const T& theme)", 'Calm'),
+        @("template <typename T>`nbool Calm(const T& theme)`nrequires (sizeof(T) > 1)", 'Calm'),
+        @('template <> bool Calm<ThemePalette>(const ThemePalette& theme)', 'Calm'),
+        @("template <typename T>`nbool Holder<T>::Calm() const", 'Holder::Calm'),
+        @('template <typename T> template <typename U> bool Holder<T>::Calm(const U& theme) const', 'Holder::Calm'))
+    foreach ($case in $cases) {
+        $hits = ReducedMotionHits ($before + $case[0] + $body)
+        Assert-Equal 1 $hits.Count "one hit for: $($case[0])"
+        Assert-Equal $case[1] $hits[0].Symbol "the function of: $($case[0])"
+    }
+    $oneLine = ReducedMotionHits ($before + "template <typename T> bool Calm(const T& theme) { return theme.reducedMotion; }`n")
+    Assert-Equal 'Calm' $oneLine[0].Symbol 'a definition on one line'
+}
+
+Invoke-TestCase 'a read of reducedMotionForm is a hit, allowed apart from reducedMotion' {
+    $hits = ReducedMotionHits "void Widget::Tick()`n{`n    Use(theme.reducedMotion, theme->reducedMotionForm);`n}`n"
+    Assert-Equal 'reducedMotion:1,reducedMotionForm:1' (@($hits | ForEach-Object { '{0}:{1}' -f $_.Identifier, $_.Count }) -join ',') 'one hit for each identifier'
+    $findings = Findings $hits @((Entry 'src/Controls/Probe.cpp' 'Widget::Tick' 'reducedMotion' 'R' $routed))
+    Assert-True ($findings.Count -eq 1 -and $findings[0] -like '*reducedMotionForm (R)*not on the allow list*') "the form needs its own entry: $findings"
+    $write = ReducedMotionHits 'theme.reducedMotionForm = MotionMode::Reduce;'
+    Assert-True ($write.Count -eq 1 -and $write[0].Write) 'a write of the form is marked as one'
+    Assert-Equal 0 (ReducedMotionHits 'MotionMode reducedMotionForm = MotionMode::Remove; theme.reducedMotionFormer = 1;').Count 'a declaration and a longer name are no access'
+}
+
+Invoke-TestCase 'a read through a qualified name is a hit' {
+    foreach ($read in 'Use(theme.ThemePalette::reducedMotion);', 'Use(theme->DxUi::ThemePalette::reducedMotionForm);') {
+        Assert-Equal 1 (ReducedMotionHits $read).Count "one hit for: $read"
+    }
+}
+
+Invoke-TestCase 'the accesses of two overloads of one name are summed against one entry' {
+    $hits = ReducedMotionHits "void Widget::Set(bool value)`n{`n    Use(theme.reducedMotion);`n}`n`nvoid Widget::Set(int value)`n{`n    Use(theme.reducedMotion);`n}`n"
+    Assert-Equal 1 $hits.Count 'one hit'
+    Assert-Equal 2 $hits[0].Count 'with both accesses'
+    $file = 'src/Controls/Probe.cpp'
+    Assert-Equal 0 (Findings $hits @((Entry $file 'Widget::Set' 'reducedMotion' 'R' $routed 2))).Count 'the sum is allowed'
+    $findings = Findings $hits @((Entry $file 'Widget::Set' 'reducedMotion' 'R' $routed 1))
+    Assert-True ($findings.Count -eq 1 -and $findings[0] -like '*Widget::Set*count is their sum*') "one too few allowed: $findings"
+}
+
+Invoke-FixtureCase 'the shape of the allow list is checked when it is read, and each error names the entry and the field' {
+    param($fixture)
+    $path = Join-Path $fixture 'allow.json'
+    function ReadError([string] $Json) {
+        [IO.File]::WriteAllText($path, $Json)
+        try { $null = @(Read-MotionCoreAllowList -Path $path); 'accepted' } catch { $_.Exception.Message }
+    }
+    $good = '{"file":"src/a.cpp","symbol":"A::B","identifier":"reducedMotion","kind":"R","reason":"write: a seam","count":1}'
+    Assert-Equal 'accepted' (ReadError "{`"entries`":[$good]}") 'a good list'
+    Assert-Equal 'accepted' (ReadError '{"entries":[]}') 'an empty list'
+    $cases = @(
+        @('{}', @('entries')),
+        @('[]', @('entries')),
+        @('{"entries":{}}', @('entries', 'array')),
+        @('{"entries":["x"]}', @('entry 1', 'object')),
+        @(('{"entries":[' + $good.Replace(',"reason":"write: a seam"', '') + ']}'), @('entry 1', 'A::B', "'reason'")),
+        @(('{"entries":[' + $good.Replace('write: a seam', ' ') + ']}'), @('entry 1', "'reason'")),
+        @(('{"entries":[' + $good.Replace('"file":"src/a.cpp",', '') + ']}'), @('entry 1', "'file'")),
+        @(('{"entries":[' + $good.Replace('"symbol":"A::B",', '') + ']}'), @('entry 1', "'symbol'")),
+        @(('{"entries":[' + $good.Replace('"identifier":"reducedMotion",', '') + ']}'), @('entry 1', "'identifier'")),
+        @(('{"entries":[' + $good.Replace(',"count":1', '') + ']}'), @('entry 1', 'A::B', "'count'")),
+        @(('{"entries":[' + $good.Replace('"count":1', '"count":0') + ']}'), @('entry 1', "'count'")),
+        @(('{"entries":[' + $good.Replace('"count":1', '"count":"1"') + ']}'), @('entry 1', "'count'")),
+        @(('{"entries":[' + $good.Replace('"count":1', '"count":1.5') + ']}'), @('entry 1', "'count'")),
+        @(('{"entries":[' + $good.Replace('"kind":"R"', '"kind":"r"') + ']}'), @('entry 1', "'kind'")),
+        @("{`"entries`":[$good,$good]}", @('entry 2', 'A::B', 'twice')))
+    foreach ($case in $cases) {
+        $message = ReadError $case[0]
+        foreach ($part in $case[1]) { Assert-True ($message.Contains($part)) "$($case[0]) -> '$part' in: $message" }
+    }
+}
+
+Invoke-TestCase 'the counts of the real allow list add up to the accesses the scan finds' {
+    $hits = @(Find-MotionCoreHits -Root $root | Where-Object Kind -CEQ 'R')
+    $allow = @(Read-MotionCoreAllowList -Path (Join-Path $root 'Tools/MotionCoreAllowList.json') | Where-Object kind -CEQ 'R')
+    $findings = Get-MotionCoreFindings -Hits $hits -AllowList $allow
+    $allowed = [int] ($allow | Measure-Object -Property count -Sum).Sum
+    $found = [int] ($hits | Measure-Object -Property Count -Sum).Sum
+    Write-Host "Kind R: $($allow.Count) allow-list entries allow $allowed accesses; the scan finds $found; $(@($findings).Count) findings."
+    Assert-Equal 0 @($findings).Count ("`n" + (@($findings) -join "`n"))
+    Assert-Equal $found $allowed 'the sum of the counts'
 }
 
 Complete-TestRun 'Motion core scan'

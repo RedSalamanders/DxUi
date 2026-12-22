@@ -1,5 +1,5 @@
 {
-  "description": "Hits of Tools/MotionCore.psm1 that are allowed today (see Tools/tests/Test-MotionCore.ps1). Each entry names file, symbol, identifier, kind (E call of EvaluateEasing, T transition field, R access of reducedMotion outside the motion policy) and a reason: for E and T \"later slice: ...\", \"kept public member: ...\" or \"not a transition: ...\"; for R \"write: ...\" where the function only writes the member, otherwise \"routed through the policy in a later change of W5.14\". An entry that matches no hit is stale: remove it. Never add an entry for a control that already moves under the motion core.",
+  "description": "Hits of Tools/MotionCore.psm1 that are allowed today (see Tools/tests/Test-MotionCore.ps1). Each entry names file, symbol, identifier, kind (E call of EvaluateEasing, T transition field, R access of reducedMotion or reducedMotionForm outside the motion policy) and a reason: for E and T \"later slice: ...\", \"kept public member: ...\" or \"not a transition: ...\"; for R \"write: ...\" where the function only writes the member, otherwise \"routed through the policy in a later change of W5.14\". An entry of kind R also holds count, the exact number of accesses in that function of that file (same-named functions summed): lower it as reads are routed, never raise it for a new read. An entry that matches no hit is stale: remove it. Never add an entry for a control that already moves under the motion core.",
   "entries": [
     {
       "file": "src/Controls/DxUi.Controls.cpp",
@@ -237,6 +237,7 @@
       "symbol": "AccessibilityProvider::ExecuteExpandOnWindowThread",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -244,6 +245,7 @@
       "symbol": "ComboBox::PaintOverlay",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -251,6 +253,7 @@
       "symbol": "ComboBox::Tick",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -258,6 +261,7 @@
       "symbol": "ProgressBar::DebugGetIndeterminateSegmentRect",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -265,6 +269,7 @@
       "symbol": "ThroughputGraph::GetDebugState",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "write: fills the debug state's own field of that name from a member; it reads no theme"
     },
     {
@@ -272,6 +277,7 @@
       "symbol": "ThroughputGraph::Paint",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -279,6 +285,7 @@
       "symbol": "ScrollMotionPolicy",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -286,6 +293,7 @@
       "symbol": "SelectionLooksLand",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -293,6 +301,7 @@
       "symbol": "Grid::DebugGetScrollbarVisualState",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -300,6 +309,7 @@
       "symbol": "Grid::PlaceholderOpacity",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -307,6 +317,7 @@
       "symbol": "Grid::Paint",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -314,6 +325,7 @@
       "symbol": "Grid::AdvanceRowAvailability",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -321,6 +333,7 @@
       "symbol": "Grid::StateMotion",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -328,6 +341,7 @@
       "symbol": "Grid::Tick",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -335,6 +349,7 @@
       "symbol": "Grid::ResolveSortGlyphVisualState",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -342,6 +357,7 @@
       "symbol": "Grid::OnMouseWheel",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -349,6 +365,7 @@
       "symbol": "Grid::ContinueScrollPan",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -356,6 +373,7 @@
       "symbol": "Grid::FinishScrollPan",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -363,6 +381,7 @@
       "symbol": "MenuPopupSliderForTest::SetReducedMotion",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "write: a test seam sets the theme of the popup host"
     },
     {
@@ -370,6 +389,7 @@
       "symbol": "ResolvePageTransitionMode",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -377,6 +397,7 @@
       "symbol": "GlidePolicy",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -384,6 +405,7 @@
       "symbol": "RichTextEditor::InvokeSemanticCodeCopy",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -391,6 +413,7 @@
       "symbol": "RichTextEditor::Tick",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -398,6 +421,7 @@
       "symbol": "RichTextEditor::OnMouseWheel",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -405,6 +429,7 @@
       "symbol": "ResolveScrollbarVisuals",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -412,6 +437,7 @@
       "symbol": "ScrollFeelAccess::AdvanceScrollPanel",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -419,6 +445,7 @@
       "symbol": "MakeDefaultThemePalette",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "write: the system setting (SPI_GETCLIENTAREAANIMATION) turns reduction on in the default theme"
     },
     {
@@ -426,6 +453,7 @@
       "symbol": "TreeSelectionLooksLand",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -433,6 +461,7 @@
       "symbol": "Tree::RequestExpandedState",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -440,6 +469,7 @@
       "symbol": "Tree::DebugGetScrollbarVisualState",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -447,6 +477,7 @@
       "symbol": "Tree::Paint",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 7,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -454,6 +485,7 @@
       "symbol": "Tree::StateMotion",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -461,6 +493,7 @@
       "symbol": "Tree::AdvanceRowAvailability",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -468,6 +501,7 @@
       "symbol": "Tree::Tick",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 3,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -475,6 +509,7 @@
       "symbol": "Tree::OnMouseDown",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -482,6 +517,7 @@
       "symbol": "Tree::OnMouseDoubleClick",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -489,6 +525,7 @@
       "symbol": "Tree::OnMouseWheel",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -496,6 +533,7 @@
       "symbol": "Tree::ContinueScrollPan",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -503,6 +541,7 @@
       "symbol": "Tree::FinishScrollPan",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -510,6 +549,7 @@
       "symbol": "Tree::OnKeyDown",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -517,6 +557,7 @@
       "symbol": "Tree::MakeCollapseGhost",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 3,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -524,6 +565,7 @@
       "symbol": "ControlHost::SetTheme",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 2,
       "reason": "routed through the policy in a later change of W5.14"
     },
     {
@@ -531,6 +573,7 @@
       "symbol": "ControlHost::CaretBlinks",
       "identifier": "reducedMotion",
       "kind": "R",
+      "count": 1,
       "reason": "routed through the policy in a later change of W5.14"
     }
   ]
