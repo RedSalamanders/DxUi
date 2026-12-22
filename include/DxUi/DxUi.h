@@ -2690,6 +2690,8 @@ private:
     friend class ControlHost;
 
     void SyncChildBounds() noexcept;
+    // Puts every control of the pages it holds on its own host, after a page change that was refused while one was being detached.
+    void AttachPagesWhole() noexcept;
     [[nodiscard]] bool FinishTransition() noexcept;
     // W5.4 slice two: whether a transition runs, and its end, are kept with its motions in the motion core
     // (src/Controls/DxUi.PageTransition.cpp), which owns its start, progress and frozen diagnostics progress.

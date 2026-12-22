@@ -2093,6 +2093,15 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     };
 
     const std::weak_ptr<int> incomingLifetime = page ? GetControlLifetimeToken(*page) : std::weak_ptr<int>{};
+    // A page of the PageHost was asked to leave and is still its page. If the call ends so, the page may be on the host in part: a
+    // child of it took the PageHost out and put it in a host, which attached the page whole, and its own detach then went on over
+    // the children after that one. Runs last, once the page the call brought is detached.
+    bool keptLeaves      = false;
+    const auto keepWhole = wil::scope_exit([this, &keptLeaves, &ownerLifetime]() noexcept
+    {
+        if (keptLeaves && ! ownerLifetime.expired())
+            AttachPagesWhole();
+    });
     Detail::PageInHand incoming(*this, nullptr);
     // A page this call does not install is refused: detached from the host it was attached to, then destroyed.
     const auto refuse = wil::scope_exit([&page, &incomingLifetime, &incoming]() noexcept
@@ -2163,6 +2172,9 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     // refused and the PageHost stays as its own detach left it.
     const auto goesOn = [this, &ownerLifetime, &rolesUnchanged, &page, &incomingLifetime, host]() noexcept
     { return ! ownerLifetime.expired() && rolesUnchanged() && (! page || (! incomingLifetime.expired() && GetHost() == host && page->_host == host)); };
+    // A page whose class keeps the host from it is refused before anything of the PageHost's own pages is touched.
+    if (page && ! goesOn())
+        return;
     // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h), unless the PageHost
     // is not shown: nothing would tick or paint the transition, which would keep the page that leaves until the next show.
     const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove &&
@@ -2173,11 +2185,13 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         const bool landsAtOnce = host && _currentPage && page;
         if (_outgoingPage)
         {
+            keptLeaves = true;
             _outgoingPage->PropagateHost(nullptr);
             if (! goesOn())
             {
                 return;
             }
+            keptLeaves = false;
             _outgoingPage.reset();
             expectedOutgoing = nullptr;
             expectedOutgoingLifetime.reset();
@@ -2189,12 +2203,14 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         }
         if (_currentPage)
         {
+            keptLeaves = true;
             _currentPage->PropagateHost(nullptr);
         }
         if (! goesOn())
         {
             return;
         }
+        keptLeaves    = false;
         incoming.page = nullptr;
         _currentPage  = std::move(page); // destroys the page it replaces
         if (ownerLifetime.expired() || ! FinishTransition())
@@ -2232,11 +2248,13 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     const bool replaceIncoming = interrupted && ! retarget;
     if (replaceIncoming)
     {
+        keptLeaves = true;
         _currentPage->PropagateHost(nullptr);
         if (! goesOn())
         {
             return;
         }
+        keptLeaves = false;
         _currentPage.reset();
         expectedCurrent = nullptr;
         expectedCurrentLifetime.reset();
@@ -2254,11 +2272,13 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
     else if (_outgoingPage)
     {
+        keptLeaves = true;
         _outgoingPage->PropagateHost(nullptr);
         if (! goesOn())
         {
             return;
         }
+        keptLeaves = false;
         _outgoingPage.reset();
         expectedOutgoing = nullptr;
         expectedOutgoingLifetime.reset();
@@ -2678,6 +2698,31 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
             return;
         }
         _transitionState.reset();
+    }
+}
+
+// A page or a child that is on the host already is passed over. What joins it runs application code, which may take the PageHost out
+// of the host, or put it in another, while the walk of the page goes on for the children after it: a second pass follows the PageHost
+// (to no host as well). There is no third: code that moves the PageHost at every attach and detach would never let the call return.
+void PageHost::AttachPagesWhole() noexcept
+{
+    const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (! GetHost())
+        return; // its own detach took every page out whole
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        ControlHost* const host = GetHost();
+        for (std::unique_ptr<Control> PageHost::* const kept : {&PageHost::_currentPage, &PageHost::_outgoingPage, &PageHost::_retiredPage})
+        {
+            if (Control* const page = (this->*kept).get())
+                page->PropagateHost(host);
+            if (ownerLifetime.expired())
+                return;
+            if (GetHost() != host)
+                break;
+        }
+        if (GetHost() == host)
+            return;
     }
 }
 

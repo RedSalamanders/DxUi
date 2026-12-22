@@ -1456,6 +1456,123 @@ inline void TestChildOfALeavingPageDestroysTheHost(GraphicsFixture& gpu, PartlyD
     std::cout << "PASS W5.6 a child of a leaving page destroys the host (" << static_cast<int>(how) << ")\n";
 }
 
+enum class KeptWhole : uint8_t
+{
+    InTheSameHost,    // the PageHost is back in the host it was taken out of
+    InAnotherHost,    // it is put in another one
+    NeverPainted,     // the same as the first, the page being one a second change replaces before any paint
+    OutOnceMore,      // back in its host, and taken out again while SetPage puts the page together
+    DestroyedAtTheEnd // as before, and destroyed there with its page
+};
+
+// A child of the page shown takes the PageHost out and puts it in a host while its siblings are still to be detached: the change is
+// refused, and the page the PageHost keeps stands whole on the PageHost's host.
+inline void TestRefusedChangeKeepsThePageWhole(GraphicsFixture& gpu, KeptWhole how)
+{
+    const D2D1_RECT_F bounds    = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    auto view                   = std::make_unique<PageView>(gpu, bounds);
+    auto other                  = std::make_unique<PageView>(gpu, bounds);
+    PageView& shown             = how == KeptWhole::InAnotherHost ? *other : *view;
+    DxUi::Panel* const holder   = view->root->AddChild<DxUi::Panel>(); // taken out and put in a host with the PageHost in it
+    DxUi::PageHost* const pages = holder->AddChild<DxUi::PageHost>();
+    view->pages                 = pages;
+    pages->SetBounds(bounds);
+    pages->SetPage(MakePage(bounds, 0u));
+    static_cast<void>(MsToLanding(*view));
+    FamilyPage family;
+    pages->SetPage(std::move(family.page));
+    if (how != KeptWhole::NeverPainted)
+    {
+        static_cast<void>(MsToLanding(*view));
+        SetMotionTheme(*view, true, DxUi::MotionMode::Remove);
+    }
+    const std::weak_ptr<int> pagesLifetime = DxUi::GetControlLifetimeToken(*pages);
+    std::unique_ptr<DxUi::Control> removed;
+    size_t runs         = 0u;
+    family.acts->action = [&]
+    {
+        ++runs;
+        shown.view.Controls().SetRoot(TakeOut(*view->root, holder));
+        shown.root = holder;
+        if (how != KeptWhole::OutOnceMore && how != KeptWhole::DestroyedAtTheEnd)
+            return;
+        family.then->atAttach = true;
+        family.then->action   = [&]
+        {
+            ++runs;
+            removed = TakeOut(*holder, pages);
+            if (how == KeptWhole::DestroyedAtTheEnd)
+                removed.reset();
+        };
+    };
+    auto incoming                             = std::make_unique<ActingPage>();
+    const std::weak_ptr<int> incomingLifetime = DxUi::GetControlLifetimeToken(*incoming);
+    pages->SetPage(std::move(incoming));
+    Check(incomingLifetime.expired(), "refused change: the page the call brought is destroyed");
+    if (how == KeptWhole::DestroyedAtTheEnd)
+    {
+        Check(runs == 2u && pagesLifetime.expired() && family.lifetime.expired(), "refused change: the PageHost is destroyed with its page");
+        std::cout << "PASS W5.6 a refused page change whose PageHost is destroyed as its page is put together\n";
+        return;
+    }
+    Check(pages->GetPage() == family.kept && ! family.lifetime.expired() && ! pages->HasActiveTransition(),
+          "refused change: the PageHost keeps its page at rest");
+    if (how == KeptWhole::OutOnceMore)
+    {
+        Check(runs == 2u && removed.get() == pages, "refused change: the PageHost is out of its host again");
+        Check(family.StandsOn(nullptr), "refused change: no child of its page is left on the host it was taken out of");
+        ShowPageHost(shown, std::move(removed), pages);
+    }
+    Check(DxUi::AssignAccess::Host(*pages) == &shown.view.Controls() && family.StandsOn(&shown.view.Controls()),
+          "refused change: the page and every child of it are on the PageHost's host");
+    const std::vector<uint8_t> before = shown.Pixels();
+    family.last->SetText(L"Something else");
+    Check(shown.Pixels() != before, "refused change: a child after the one that acted still has its host paint it");
+    std::cout << "PASS W5.6 a refused page change keeps its page whole (" << static_cast<int>(how) << ")\n";
+}
+
+// A page class that lets no host reach it is refused before anything of the PageHost's own page is touched. With motion it was so
+// before the check that follows the attach: that case is a guard.
+inline void TestPageThatRefusesTheHostChangesNothing(GraphicsFixture& gpu, bool animates)
+{
+    class Unhosted final : public DxUi::Panel
+    {
+    public:
+        Unhosted()                           = default;
+        Unhosted(const Unhosted&)            = delete;
+        Unhosted& operator=(const Unhosted&) = delete;
+        Unhosted(Unhosted&&)                 = delete;
+        Unhosted& operator=(Unhosted&&)      = delete;
+        ~Unhosted() override                 = default;
+
+    protected:
+        void PropagateHost(DxUi::ControlHost* /*host*/) noexcept override
+        {
+        }
+    };
+    PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    if (! animates)
+        SetMotionTheme(view, true, DxUi::MotionMode::Remove);
+    std::string trail;
+    auto first        = std::make_unique<ActingPage>();
+    first->trail      = &trail;
+    auto* const field = first->AddChild<DxUi::Button>(L"First");
+    field->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    DxUi::Control* const kept = first.get();
+    view.pages->SetPage(std::move(first));
+    static_cast<void>(MsToLanding(view));
+    DxUi::ControlHost& host = view.view.Controls();
+    host.SetFocusControl(field, false);
+    auto incoming                             = std::make_unique<Unhosted>();
+    const std::weak_ptr<int> incomingLifetime = DxUi::GetControlLifetimeToken(*incoming);
+    view.pages->SetPage(std::move(incoming));
+    Check(incomingLifetime.expired() && trail.empty() && view.pages->GetPage() == kept && ! view.pages->HasActiveTransition(),
+          "page that refuses the host: it is refused, the page shown was not detached");
+    Check(DxUi::AssignAccess::Host(*kept) == &host && DxUi::AssignAccess::Host(*field) == &host && host.GetFocusControl() == field,
+          "page that refuses the host: the page shown is in the host and keeps the focus");
+    std::cout << "PASS W5.6 a page that refuses the host changes nothing" << (animates ? ", with motion" : "") << '\n';
+}
+
 // A page that runs the application's action in its tick.
 class TickingPage final : public DxUi::Panel
 {
@@ -2786,6 +2903,13 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestChildOfALeavingPageLandedByATick", [&] { TestChildOfALeavingPageDestroysTheHost(gpu, PartlyDetached::LandedByATick); });
     run("TestChildOfALeavingPageRetired", [&] { TestChildOfALeavingPageDestroysTheHost(gpu, PartlyDetached::Retired); });
     run("TestChildOfALeavingPageRefused", [&] { TestChildOfALeavingPageDestroysTheHost(gpu, PartlyDetached::Refused); });
+    run("TestRefusedChangeInTheSameHost", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::InTheSameHost); });
+    run("TestRefusedChangeInAnotherHost", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::InAnotherHost); });
+    run("TestRefusedChangeNeverPainted", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::NeverPainted); });
+    run("TestRefusedChangeOutOnceMore", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::OutOnceMore); });
+    run("TestRefusedChangeDestroyedAtTheEnd", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::DestroyedAtTheEnd); });
+    run("TestPageThatRefusesTheHost", [&] { TestPageThatRefusesTheHostChangesNothing(gpu, false); });
+    run("TestPageThatRefusesTheHostWithMotion", [&] { TestPageThatRefusesTheHostChangesNothing(gpu, true); });
     run("TestPageTickTakesThePageHostOutCurrent", [&] { TestPageTickTakesThePageHostOut(gpu, false, false); });
     run("TestPageTickTakesThePageHostOutCurrentShown", [&] { TestPageTickTakesThePageHostOut(gpu, false, true); });
     run("TestPageTickTakesThePageHostOutLeaving", [&] { TestPageTickTakesThePageHostOut(gpu, true, false); });
