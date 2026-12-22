@@ -9290,7 +9290,9 @@ private:
     bool _embeddedViewHiddenOrEmpty = false; // the EmbeddedHost's view is hidden (SetVisible) or has no size (Prepare)
     friend struct PageTransitionAccess;      // library-internal: whether a page change is made while not shown; not API
     // Whether the native window shows nothing now, asked of the window itself: the suspend latches below follow it only at a message,
-    // a wake or a schedule change. False for an embedded host; a host with no window is judged by its own switches alone.
+    // a wake or a schedule change. It is not visible when it or an ancestor is hidden or in a redraw block, or when its top-level
+    // window is minimized (a minimized child window is not counted). Its own redraw switch is read apart: a show inside the block
+    // makes the window visible again. False for an embedded host; a host with no window is judged by its own switches alone.
     [[nodiscard]] bool IsNativeWindowNotShown() const noexcept;
     void* _embeddedContext                      = nullptr;
     void (*_embeddedInvalidate)(void*) noexcept = nullptr;

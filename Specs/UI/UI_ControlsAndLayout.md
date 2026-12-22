@@ -891,9 +891,12 @@ the flight ends where the target is drawn at rest.
   nothing of a transition, and shown again it shows its page at rest. A page change made while the `PageHost` is not shown
   lands at once under every form of motion: the page that leaves is detached and destroyed inside `SetPage`, one landing is
   recorded, no snapshot is made and no tick is asked, and shown again it shows its page at rest. Not shown is: itself or an
-  ancestor hidden; its embedded view hidden or of no size; its native window not visible (hidden, never shown, hidden through
-  an ancestor window, minimised) or with its presentation or its redraw turned off. The window is asked at the call, so a
-  change made as soon as it is shown again animates. A window that is only occluded is shown.
+  ancestor hidden; its embedded view hidden or of no size; its native window not visible (hidden, never shown, a minimised
+  top-level window, or hidden through an ancestor window: hidden, minimised at the top level or in a redraw block) or with
+  its presentation or its redraw turned off. The window is asked at the call, so a change made as soon as it is shown again
+  animates. A window that is only occluded is shown, and so is a minimised child window (an MDI child). A host with no window
+  yet is shown unless its presentation or its redraw is off, and an embedded view is before its first `Prepare` unless it was
+  hidden: a page that replaces another there begins a transition, which is held until the frames come.
   A page's detach, its destructor and its tick are application code, which may take the `PageHost` out of its host and
   destroy that host. Inside `SetPage` the page the call brought is then refused, also when the `PageHost` is back in the
   host before that code returns: it is detached and destroyed, and the `PageHost` keeps the page its own detach left it, at
@@ -902,9 +905,11 @@ the flight ends where the target is drawn at rest.
   at its unseen release (W10.1,
   [Rendering_Win32Host.md, "Video memory"](../Rendering/Rendering_Win32Host.md#video-memory)): no snapshot is held while it
   is unseen, and shown again it shows the page at rest. A transition that began while the window was shown is not told when the
-  window becomes occluded, or hidden only through an ancestor window: its snapshots are held until the window paints again
-  (or the page changes); that frame draws the transition at the time elapsed since it started (its end, after a long
-  absence) and the tick after it lands the transition.
+  window becomes hidden only through an ancestor window: its ticks stop and its snapshots are held until the window paints
+  again, or until a page change, which is then made while not shown: it lands at once and releases them. The frame painted
+  again draws the transition at the time elapsed since it started (its end, after a long absence) and the tick after it lands
+  the transition. A window that becomes occluded changes nothing: its ticks go on and land the transition in its normal time,
+  and a page change animates from what is shown.
 - **Reduced motion.** While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm` selects what a page change
   does (W5.14). `Remove`, the default: it lands at once, makes no snapshot and asks for no tick. `Reduce`: the two pages
   cross-fade in place on `curve.fade` (140 ms), with no offset or transform in any frame and no connected flight; the
@@ -964,11 +969,12 @@ picture moves; it starts beside the chrome's `spring.spatial` start, after it.
   arriving page's overlay content (`PaintOverlay`) is drawn at full opacity during the fade. Each frame repaints the content
   rectangle alone (a declared ink rectangle, `AdvanceAnimatedInk`): the tab strip and the controls beside the
   `TabControl` are not repainted by the fade.
-- **At once, with no picture.** The page changes as before, with one landing recorded and nothing asked, under the `Remove`
+- **At once, with no picture.** The page changes as before, with one landing recorded and no tick asked by the page change
+  (the selected tab's chrome is a movement of its own, which asks as any control's does), under the `Remove`
   form of reduced motion (the default form), before the control's first paint, with no host, on a hidden or disabled control,
   below a hidden ancestor, in an embedded view that is hidden or of no size, in a native window that is not visible (hidden,
-  never shown, hidden through an ancestor window, minimised) or whose presentation or redraw is turned off (a window that is
-  only occluded is shown), for a control outside the view, when no page leaves or none arrives, when the content
+  never shown, a minimised top-level window, or hidden through an ancestor window: hidden, minimised at the top level or in a
+  redraw block) or whose presentation or redraw is turned off (a window that is only occluded is shown), for a control outside the view, when no page leaves or none arrives, when the content
   rectangle is empty, when the last paint's transform was not a translation, and when the picture does not fit the budget
   (`Detail::PageSnapshotBudget()`, 16 MiB; a 1280x720 content area is 3.4 MiB at 100%, 10.3 MiB at 175%) or cannot be made.
   A page that is hidden is never painted live.

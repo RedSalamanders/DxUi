@@ -381,10 +381,12 @@ then a pointer inside the `PageHost` reaches nothing. At `SetPage` the outgoing 
 contacts are cancelled, a focus inside it is cleared, its scrollers stop. The library sets no new focus: set it into
 the incoming page yourself. Snapshots take at most 16 MiB per `PageHost` (`EmbeddedStatistics::pageSnapshotBytes`); a
 larger page is painted live instead. A hidden page of a `PageHost` is no longer drawn. A `SetPage` made while the
-`PageHost` is not shown (itself or an ancestor hidden, its embedded view hidden or of no size, its window not visible,
-minimised or with its presentation or redraw off) lands inside the call: the page that leaves is destroyed before
-`SetPage` returns. Before, that page lived until the next show, which then played the transition. See [page
-transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
+`PageHost` is not shown (itself or an ancestor hidden, its embedded view hidden or of no size, its window hidden, never
+shown, minimised at the top level, below an ancestor window that is hidden, minimised or in a redraw block, or with its
+own presentation or redraw off) lands inside the call: the page that leaves is destroyed before `SetPage` returns.
+Before, that page lived until the next show, which then played the transition. A host with no window yet, and an
+embedded view before its first `Prepare`, count as shown: a page replaced there leaves in a transition, which is held
+until the frames come. See [page transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
 
 ### Overlay materials
 
