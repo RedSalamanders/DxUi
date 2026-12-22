@@ -3139,7 +3139,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides
           once whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the
           early landing) can turn the theme to `Remove`; a transition then starts, asks one tick and is landed by it.
-          The worker that corrects the two faults below looks at it last, if its budget allows.
+          The first correction worker did not reach it; it is the last, optional point of the follow-up worker below.
         - [x] Tests the review asks for (`85f62156b`, 22 December 2026; tests only, 592 lines added in the page
           transitions group and the control motion group of `Embedded`). Each case was run against a temporary change
           of the library that breaks it, and its first failing line is kept as a log: the two branches of the early
@@ -3155,35 +3155,99 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           with no picture.
           - The worker's runs: both groups and the suites `Animation` and `NewControls` in Debug; every new or changed
             test and the control motion group under the sanitizer. The conductor's quick checks pass on `85f62156b`.
-          - [ ] Not shown able to fail: the `PageHost` destroyed at the page's detach (Debug passed with the answer of
-            `FinishTransition` ignored; not tried under the sanitizer); the `PageHost` removed at the detach (the
-            changed library was run on a binary without the test); a `PageHost` not seen and one before its first
-            paint; the focus ring's landing while a page fade holds the block; the `TabControl`'s held picture in High
-            Contrast (an older catalog check failed first). The worker that corrects the faults below takes the first
-            four.
+          - [ ] Not shown able to fail: a `PageHost` given its second page before its first paint; "no tick is asked"
+            for a hidden `PageHost` (it held before the correction too); the focus ring's landing while a page fade
+            holds the block; the `TabControl`'s held picture in High Contrast (an older catalog check failed first).
+            The follow-up worker below takes the first two. Shown since by the correction worker: the `PageHost`
+            destroyed at the page's detach (a use after free under the sanitizer when the answer of `FinishTransition`
+            is ignored) and the `PageHost` removed at the detach (it fails when the host and role checks are dropped).
           - [ ] Not done: any run in Release (the next round); a turn to `Reduce` under a compositor layer hold (the
             native composition tests cover the hold itself); no window host test was added.
-        - [ ] FAULT found by these tests, on `main` too: a use after free when a page's DESTRUCTOR destroys its
-          `PageHost`. `PageHost::FinishTransition` answers "still exists" before its two local pages are destroyed, so
-          a destructor that destroys the `PageHost` leaves the callers reading it (the sanitizer's report: a read in
-          `Control::GetHost` from `PageHost::SetPage`, freed from the page's destructor inside `FinishTransition`).
-          `PageHost::ReleaseRetiredPage` has the same shape, and `SetPage` reads its members after destroying a page in
-          two more places (by reading). A page that acts at its detach is handled. The test exists and is not
-          registered, since it fails under the sanitizer. A worker is on the correction since 22 December 2026: one
-          rule (a page's destructor is application code; after one ran, the `PageHost` is read only after its lifetime
-          token answered), a survey of every place of `PageHost` that destroys a page, and a sanitizer test for each.
-        - [ ] FAULT found by these tests: a `TabControl` below a hidden ancestor, or in an embedded view that is
-          hidden, makes and holds its page picture at a selection change (140,800 bytes in the test) and asks no tick:
-          nothing lands it until it is shown again. `TabControl::PreparePageChange` tests the control's own visibility
-          and its geometry only. Seen under `Reduce`; the full-motion path uses the same test and was not run.
-          `PageHost::SetPage` has no visibility test at all: called while hidden (itself, an ancestor, the view) it
-          holds an active transition and its leaving page until shown, then plays the transition. Decided by the
-          conductor, under every form: a page change made while the control is not shown lands at once and holds
-          nothing (what the specification says of a `PageHost` hidden during a transition). The same worker corrects
-          both, as a second commit, with the specification's two paragraphs; an independent review follows, since an
-          application sees the change.
-        - [ ] Not done: the conductor's own build and the suites in the three configurations on the tip (the next
-          round); the whole `Embedded` program; the gallery tile for `Reduce`.
+        - [x] FAULT found by these tests, on `main` too, corrected on 22 December 2026 (`d99cad47e`): a use after free
+          when a page's DESTRUCTOR destroys its `PageHost`. `PageHost::FinishTransition` answered "still exists" before
+          its two local pages were destroyed, so a destructor that destroys the `PageHost` left the callers reading it
+          (the sanitizer's report: a read in `Control::GetHost` from `PageHost::SetPage`, freed from the page's
+          destructor inside `FinishTransition`). The rule now stated in the code and in the specification: a page's
+          destructor is application code, as its detach is; after one ran, the `PageHost` is read only after its
+          lifetime token answered. `FinishTransition` and `PageHost::ReleaseRetiredPage` destroy their pages before
+          they answer (same order as before: detach the leaving page, detach the retired one, destroy the retired one,
+          destroy the leaving one), and `SetPage` checks the lifetime after the two destructions of its path that does
+          not animate.
+          - [x] Seen failing first: six sanitizer reports (heap use after free) on the code before the correction, one
+            for each place a leaving page is destroyed: the early landing, a page replaced at once, a transition landed
+            at once, one landed by a tick, the retired page of a retarget, a `PageHost` hidden in mid-flight. All six
+            are clean after it.
+          - The worker's runs on the final code: the page transitions and control motion groups of `Embedded` under the
+            sanitizer, in Debug and in Release.
+        - [ ] FAULT found by these tests, corrected in a first form on 22 December 2026 (`a9155247f`), which an
+          independent review found incomplete (below): a `TabControl` below a hidden ancestor, or in an embedded view
+          that is hidden, made and held its page picture at a selection change (140,800 bytes in the test, under
+          `Reduce` and under full motion) and asked no tick. `PageHost::SetPage` had no visibility test at all: called
+          while hidden (itself, an ancestor, the view), or on a native window hidden, minimised or with its
+          presentation off, it kept an active transition and its leaving page until the next show, then played the
+          transition. Decided by the conductor, under every form: a page change made while the control is not shown
+          lands at once and holds nothing. Both controls ask one helper, `PageTransitionAccess::IsNotShown` (the
+          control or an ancestor hidden, the embedded view hidden through a new private flag of the host, or the host's
+          animation suspended); the landing a `PageHost` records there is on `curve.fade` under `Reduce`, as the
+          `TabControl`'s.
+          - [x] An older test on `main` pinned the opposite: `TestPageHostTransitionBegunWhileHiddenResumesWhenPainted`
+            (suite `Animation`, from the review of October 2026) required that a page change on a hidden `PageHost`
+            begin a transition, which resumed when painted. Its purpose was that the incoming page not stay transparent
+            and refuse input; the new rule serves it at the root, since no transition is left to resume. The conductor
+            rewrote it to the rule as `TestPageHostPageChangeWhileHiddenLandsAtOnce` (`94fae6cb8`), with the contrast
+            that the same change made while shown begins a transition. The conductor's own Debug build and the suite
+            `Animation` whole pass on that commit, and its quick checks pass.
+          - [x] Seen failing first: in the six `PageHost` cases (itself, an ancestor, the view; full motion and
+            `Reduce`) the transition stayed active and the page was held; the `TabControl` below a hidden ancestor and
+            in a hidden view held 140,800 bytes under both forms; on a native window the two presentation-off rows
+            failed (the hide and the minimise rows did not: see the review).
+          - The worker's runs on the final code: both groups of `Embedded` in the three configurations; the unseen
+            motion and animation request groups, `NewControls` and `Control` in Debug; the two native tests by name in
+            Debug.
+          - [x] Independent review, 22 December 2026: no blocker, no memory fault in the new code. It confirms the
+            survey of the first correction (every reset or overwrite of a page in `SetPage` is followed by a lifetime
+            check before the `PageHost` is read; every caller of the two functions respects the answer; the order an
+            application observes is unchanged), the hidden-view flag in every path (before attach, during detach, on a
+            new attach, on a native host), and that the path at once over a held transition releases the pages, the
+            snapshots, their context, the flight and the pending composite.
+          - [ ] Found by the review, medium: for a native window `IsNotShown` reads two flags that messages, a wake or
+            a schedule change set, not the window. A window attached and never shown sets neither: the second `SetPage`
+            of an application at its start still begins a transition and keeps the page. A window hidden only through a
+            parent begins one at the first `SetPage` and lands the second (one state, two results). After the parent is
+            shown again the flag is stale until a wake or a paint: a `SetPage` on a visible window lands with no
+            motion, where it played before this correction. To correct: ask the window itself.
+          - [ ] Found by the review, medium: an embedded view of no size (how an embedding application usually reports
+            a minimised window) gets no tick and no paint, yet the flag stays false: a `SetPage` there begins a
+            transition and keeps the page until the view has a size.
+          - [ ] Found by the review, medium: the specification and the fragment do not name a native window hidden
+            through an ancestor window, which the code counts as not shown, and an older sentence ("hidden only through
+            an ancestor ... the snapshots are held until the window paints again") is now true only of a transition
+            that began while the window was shown. A window that is only occluded is rightly not counted.
+          - [ ] Found by the review, low, older than these corrections: on the path that does not animate, a `SetPage`
+            made again from the leaving page's destructor leaves the `PageHost` holding the new page with no host; and
+            `PageHost::Tick` reads its host after a page's destructor that may have destroyed that host while keeping
+            the `PageHost`.
+          - [ ] No test, by the review: redraw turned off; a page change on an unseen control while a transition is
+            already held; the token of the landing a `PageHost` records there; the hidden-view flag after a detach and
+            a new attach; the resume of a transition's ticks in `PageHost::Paint`, which the rewritten test no longer
+            reaches (it is still reached after the diagnostics freeze is lifted or an explicit `CancelAnimation`).
+            Texts: a stale comment in `PageHost::Paint`; `docs/controls.md` (two rows) and `docs/upgrade.md` describe a
+            page change as always animated with motion on.
+          - [ ] A follow-up worker is on all of the review's points since 22 December 2026, in three commits: the
+            window and the view asked themselves, with the texts; the two older lifetime holes; the missing tests. The
+            optional point above (the form read again after the early landing) is its last.
+          - [ ] Not done: `Animation` whole in Release with the rewritten test; `WindowHost` whole; the native tests in
+            Release and under the sanitizer. With the next round.
+        - [ ] The conductor's own build and suites on the tip. Round on `8204e4d1d` (22 December 2026), Release part:
+          `Control`, `NewControls`, `Accessibility`, the whole `Embedded` program (with the new page change tests) and
+          `MenuExitLifetime` pass; `Animation`, `WindowHost` and `Rendering` each stopped at one test
+          (`TestCaretClockRestartsWhenAnAncestorShowsAgain` at its 300 s limit; a UI Automation test client that timed
+          out while subscribing in `TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents`; a frame that did not
+          draw and present in `TestTextRenderingWindowHostRebindsOnDpiMonitorAndSettingChanges`). The three tests pass
+          when run alone from the same Release build a few minutes later. The cause is not established: two workers
+          were building, and the display, whose timeout is 15 minutes, was probably off. Owed: the three suites whole
+          in Release; the Debug and sanitizer parts of the round (running when this was written); the gallery tile for
+          `Reduce`.
         - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
           forms, and the guide does not present `reducedMotionForm` yet.
