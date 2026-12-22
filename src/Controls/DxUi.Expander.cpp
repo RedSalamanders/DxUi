@@ -686,6 +686,7 @@ void Expander::Paint(ControlHost& host) const
     }
     const D2D1_RECT_F place = content->GetBounds();
     const D2D1_RECT_F clip  = D2D1::RectF(place.left, place.top, place.right, place.top + (place.bottom - place.top) * shown);
+    Detail::NoteMotionOffsetPaint(shown < 1.0f);
     dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     const auto popClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); }); // a content's paint that throws pops it too
     const CountedPaintLayer layer(

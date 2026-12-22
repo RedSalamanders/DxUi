@@ -1490,6 +1490,7 @@ void DrawDisclosureChevronBox(ControlHost& host,
     }
 
     const DisclosureChevronVisualState visual = ResolveDisclosureChevronVisualState(expandedProgress, collapsedDirection);
+    Detail::NoteMotionOffsetPaint(expandedProgress != 0.0f && expandedProgress != 1.0f); // the Button's, the Expander's and the Tree's
     if (visual.rotationDegrees == 0.0f)
     {
         DrawChevronGlyphWithOptions(host, rect, visual.direction, color, kTextDrawOptions, glyphBox);
@@ -1965,6 +1966,7 @@ void Panel::Paint(ControlHost& host) const
             void* observerContext = nullptr;
             if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
                 observer(child, observerContext);
+            Detail::NoteMotionOffsetPaint(glides && drawn.transformed);
             child.Paint(host);
         }
     };
@@ -4833,6 +4835,13 @@ void Button::Paint(ControlHost& host) const
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     const float focusRingOpacity   = Detail::ClampProgress(focusProgress);
     const float disclosureProgress = MotionProgress(host, MotionField::Disclosure);
+    // Only a style that offsets its text pays the second resolution, while a wash is in flight.
+    if ((style.textOffsetXDip != 0.0f || style.textOffsetYDip != 0.0f) &&
+        (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)))
+    {
+        const ButtonVisualStyle ended = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, false);
+        Detail::NoteMotionOffsetPaint(style.textOffsetXDip != ended.textOffsetXDip || style.textOffsetYDip != ended.textOffsetYDip);
+    }
     const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     const auto drawContent         = [&](std::wstring_view text, const D2D1_RECT_F& bounds, FontRole role, const D2D1_COLOR_F& color, bool wrap = false)
     {
@@ -5669,10 +5678,12 @@ void Toggle::Paint(ControlHost& host) const
     DrawRoundedRect(host, metrics.trackRect, style.trackFill, style.trackBorder, kToggleTrackHeightDip * 0.5f);
     // The knob slides between its unchecked and checked places with the checked progress, its trace of overshoot included; it is
     // at its end where the checked change is a fade of the colors alone.
-    const float knobRadius     = style.knobDiameter * 0.5f;
-    const D2D1_RECT_F knobOff  = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
-    const D2D1_RECT_F knobOn   = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
-    const float knobCenterX    = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, CheckedPlaceProgress(host));
+    const float knobRadius    = style.knobDiameter * 0.5f;
+    const D2D1_RECT_F knobOff = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
+    const D2D1_RECT_F knobOn  = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
+    const float knobCenterX   = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, CheckedPlaceProgress(host));
+    Detail::NoteMotionOffsetPaint(CheckedPlaceProgress(host) != MotionRestProgress(MotionField::Checked) ||
+                                  (IsEnabled() && style.knobDiameter != std::lerp(12.0f + 2.0f * hoverRest, 10.0f, MotionRestProgress(MotionField::Press))));
     const D2D1_ELLIPSE ellipse = D2D1::Ellipse(D2D1::Point2F(knobCenterX, (metrics.knobRect.top + metrics.knobRect.bottom) * 0.5f), knobRadius, knobRadius);
     FillEllipseWithColor(host, ellipse, style.knobFill);
     DrawEllipseWithColor(host, ellipse, style.knobBorder, 1.0f);
@@ -5929,9 +5940,10 @@ void Checkbox::Paint(ControlHost& host) const
     if (dashProgress > 0.0f)
     {
         // Horizontal dash (spec §3.6) — 1.5 DIP stroke, centered in indicator; it grows from the centre with its progress (W5.4).
-        const float centerY    = (indicator.top + indicator.bottom) * 0.5f;
-        const float centerX    = (indicator.left + indicator.right) * 0.5f;
-        const float dashInset  = 4.0f;
+        const float centerY   = (indicator.top + indicator.bottom) * 0.5f;
+        const float centerX   = (indicator.left + indicator.right) * 0.5f;
+        const float dashInset = 4.0f;
+        Detail::NoteMotionOffsetPaint(dashProgress < 1.0f);
         const float halfLength = (indicatorSize * 0.5f - dashInset) * dashProgress;
         const D2D1_POINT_2F p0 = D2D1::Point2F(dashProgress >= 1.0f ? indicator.left + dashInset : centerX - halfLength, centerY);
         const D2D1_POINT_2F p1 = D2D1::Point2F(dashProgress >= 1.0f ? indicator.right - dashInset : centerX + halfLength, centerY);
@@ -5952,6 +5964,7 @@ void Checkbox::Paint(ControlHost& host) const
             D2D1_MATRIX_3X2_F saved{};
             context->GetTransform(&saved);
             const float scale = 0.5f + 0.5f * markProgress;
+            Detail::NoteMotionOffsetPaint(true);
             const D2D1_POINT_2F center((checkRect.left + checkRect.right) * 0.5f, (checkRect.top + checkRect.bottom) * 0.5f);
             context->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, center) * saved);
             const float revealed     = (checkRect.right - checkRect.left) * Detail::ClampProgress(markProgress);
@@ -6107,6 +6120,10 @@ void RadioButton::Paint(ControlHost& host) const
     {
         // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
         const float dotRadius       = style.dotDiameterDip * 0.5f * dotPlace;
+        const bool dotRests         = MotionRestProgress(MotionField::Checked) >= 0.5f;
+        const auto dotSizes         = resolveWith(hoverRest, focusRest);
+        const float dotRestDiameter = dotSizes(MotionRestProgress(MotionField::Press) >= 0.5f, dotRests).dotDiameterDip;
+        Detail::NoteMotionOffsetPaint(dotPlace != 1.0f || std::fabs(style.dotDiameterDip - dotRestDiameter) > 0.001f);
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
         // The unselected look has no dot color: where colors never mix, a dot that shrinks away is ink, as the Checkbox's mark.
         const bool leavingInk = Detail::ColorsNeverMix(host.GetTheme()) && MotionRestProgress(MotionField::Checked) < 0.5f;
@@ -6666,6 +6683,7 @@ void ProgressBar::Paint(ControlHost& host) const
 
     if (_indeterminate)
     {
+        Detail::NoteMotionOffsetPaint(_motion && ! _motion->sweep.IsAtRest() && Detail::HostMotionPolicy(host).Allows(MotionClass::Loop));
         const D2D1_RECT_F seg =
             oriented(ComputeIndeterminateSegmentRect(track, ResolveIndeterminatePhase(Detail::HostMotionPolicy(host), GetShownSweepPhase())));
         if (seg.right > seg.left)
@@ -6717,6 +6735,7 @@ void ProgressBar::Paint(ControlHost& host) const
     else
     {
         const double fraction = GetShownFraction(); // W5.4: the fill moves under spring.control
+        Detail::NoteMotionOffsetPaint(fraction != GetRestFraction());
         const float fillWidth = static_cast<float>(fraction) * (bounds.right - bounds.left);
         if (fillWidth > 0.5f)
         {
@@ -7786,6 +7805,7 @@ ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
 
 void ThroughputGraph::Paint(ControlHost& host) const
 {
+    Detail::NoteMotionOffsetPaint(_motion && (! _motion->latest.IsAtRest() || ! _motion->current.IsAtRest()));
     const ThemePalette& palette = host.GetTheme();
     _lastReducedMotion          = ! Detail::ThemeMotionPolicy(palette).ShouldAnimate(); // reported: whether any class of motion is reduced
     _lastHighContrast           = palette.highContrast;
@@ -8784,8 +8804,10 @@ void Slider::Paint(ControlHost& host) const
         }
     }
 
-    const D2D1_RECT_F chrome         = GetHaloRect();
-    const float chromeRadius         = (chrome.right - chrome.left) * 0.5f;
+    const D2D1_RECT_F chrome = GetHaloRect();
+    const float chromeRadius = (chrome.right - chrome.left) * 0.5f;
+    Detail::NoteMotionOffsetPaint(
+        _motion && (! _motion->fields[static_cast<size_t>(MotionField::Position)].IsAtRest() || ThumbSizeLevel() != MotionRest(MotionField::Thumb)));
     const D2D1_ELLIPSE chromeEllipse = D2D1::Ellipse(center, chromeRadius, chromeRadius);
     FillEllipseWithColor(host, chromeEllipse, ResolveChromeColor(theme));
 
@@ -13194,6 +13216,7 @@ void TabControl::Paint(ControlHost& host) const
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
     // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
     // prepares nothing (a preparation repaints the whole control, the page under the strip included).
+    Detail::NoteMotionOffsetPaint(indicatorMoving && indicator && shownPosition.value() != std::floor(shownPosition.value()));
     const bool dragChrome = ! indicatorMoving && indicator && IsTabReorderPreviewShown();
     // While tabs glide past it, the selected tab is painted last: its card covers the titles it passes, in either direction.
     const bool selectedLast = indicator && IsReorderGlideInFlight();
@@ -13340,6 +13363,7 @@ void TabControl::Paint(ControlHost& host) const
         if (dragChrome && selectedLast && _selectedIndex == index)
             paintFloatingChrome();
         const float glideOffset = pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(GetReorderGlideOffsetDip(index) * pixelScale) / pixelScale : 0.0f;
+        Detail::NoteMotionOffsetPaint(glideOffset != 0.0f);
         if (glideOffset != 0.0f)
             dc->SetTransform(D2D1::Matrix3x2F::Translation(glideOffset, 0.0f) * *D2D1::Matrix3x2F::ReinterpretBaseType(&stripTransform));
         const auto restoreTransform    = wil::scope_exit([&]() noexcept
@@ -15294,6 +15318,8 @@ namespace
 void PushScrollOffset(ControlHost& host, const ScrollPanel& panel, bool overlay, RenderEffectsAccess::Pushed& pushed) noexcept
 {
     const float drawn = Detail::ScrollFeelAccess::DrawnScrollOffset(panel);
+    if (! overlay)
+        Detail::NoteMotionOffsetPaint(Detail::ScrollFeelAccess::Glides(panel));
     if (drawn == 0.0f)
         return;
     RenderEffectsAccess::Sample sample;

@@ -259,6 +259,7 @@
   "Tests/Embedded/Embedded.Tests.PreparedTreeAccessibilityFixture.h",
   "Tests/Embedded/Embedded.Tests.PreparedTreeAccessibilityRowsFixture.h",
   "Tests/Embedded/Embedded.Tests.PreparedTreeAccessibilitySemantics.h",
+  "Tests/Embedded/Embedded.Tests.ReducedMotionFx11.h",
   "Tests/Embedded/Embedded.Tests.RenderEffects.h",
   "Tests/Embedded/Embedded.Tests.ResetModelCalls.h",
   "Tests/Embedded/Embedded.Tests.SmallBoundsPaint.h",

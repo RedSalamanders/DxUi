@@ -32,6 +32,7 @@
     X(frame, hitTests)               /* Host hit tests that walked the control tree (overlays, then children) to find the control under a point. */            \
     X(frame, inkEscapes)             /* Controls whose paint first drew text beyond their bounds plus reach (W4.10): their extent becomes unbounded. */        \
     X(frame, invalidations)          /* ControlHost::Invalidate requests (a native InvalidateRect or an embedded invalidation callback), changed or not. */    \
+    X(frame, motionOffsetPaints)     /* Paints that drew content away from its place, or at another size or transform, by a motion in flight (W5.14). */       \
     X(frame, motionSeenRefreshes) /* Tests of whether every motion request's control can be seen, run because a revision that can change it moved (W3.4). */   \
     X(frame,                                                                                                                                                   \
       motionSpringSettleSolves) /* Spring settle-instant solves (SpringSettleSeconds): one per spring retarget of an animated field, none per frame (W5.2). */ \
@@ -602,6 +603,13 @@ inline void NotePaintDispatch() noexcept
     auto& frame = Work().frame;
     ++frame.treeVisitsPaint;
     ++frame.paintExecutions;
+}
+
+// One paint of one moving thing (W5.14): counted when `away`, drawn at a place, a size or a transform that is not its own because a
+// motion is in flight. A color or an opacity in flight is not counted, nor what follows the pointer.
+inline void NoteMotionOffsetPaint(bool away) noexcept
+{
+    Work().frame.motionOffsetPaints += away ? 1u : 0u;
 }
 
 // Counts one created resource and, under a tracker, holds it for destruction counting.

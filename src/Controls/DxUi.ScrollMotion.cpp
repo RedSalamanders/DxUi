@@ -607,6 +607,11 @@ ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const ScrollPan
     return MakeVerticalRoom(panel._scrollOffsetDip, panel.GetScrollableExtent());
 }
 
+bool ScrollFeelAccess::Glides(const ScrollPanel& panel) noexcept
+{
+    return ScrollGlides(panel._scrollFeel.get());
+}
+
 float ScrollFeelAccess::DrawnScrollOffset(const ScrollPanel& panel) noexcept
 {
     return DrawnScrollOffsetAt(panel, panel._scrollOffsetDip);

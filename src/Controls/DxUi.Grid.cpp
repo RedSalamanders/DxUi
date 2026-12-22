@@ -6039,6 +6039,7 @@ void Grid::Paint(ControlHost& host) const
         // frame verifier's paints draw the same and change nothing.
         if (_layoutTransitionEnabled && wholePaint && ! _rowGlide)
             static_cast<void>(Detail::EnsureMotionBlock(_rowGlide));
+        Detail::NoteMotionOffsetPaint(Detail::ScrollGlides(_scrollFeel.get()));
         RowGlide* const rowGlide  = _layoutTransitionEnabled ? _rowGlide.get() : nullptr;
         bool rowGlideStarts       = false;
         size_t rowGlideStarted    = 0u;
@@ -6200,6 +6201,7 @@ void Grid::Paint(ControlHost& host) const
                     else
                         rowGlide->nextOverflow = true;
                 }
+                Detail::NoteMotionOffsetPaint(offset != 0.0f);
                 if (offset != 0.0f)
                 {
                     rowRect.top += offset;

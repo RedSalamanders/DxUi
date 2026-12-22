@@ -2638,6 +2638,7 @@ void Tree::Paint(ControlHost& host) const
                 _scrollAnchor = ScrollAnchor{item.id, static_cast<size_t>(visibleIndex), _modelBindingRevision};
             if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
                 return true;
+            Detail::NoteMotionOffsetPaint(offsetDip != 0.0f);
             const bool failed     = state == ModelRowState::Failed;
             const bool current    = _focusedItemId && _focusedItemId.value() == item.id;
             paintedTurningChevron = isTurning(item.id) || paintedTurningChevron; // its chevron (identity and structure) turns too
@@ -2686,6 +2687,7 @@ void Tree::Paint(ControlHost& host) const
             return false;
         if (layout.rowRect.bottom <= contentRect.top || layout.rowRect.top >= contentRect.bottom)
             return true;
+        Detail::NoteMotionOffsetPaint(offsetDip != 0.0f || rowTopDip != restTopDip);
         if (lifted) // W5.5: the rows a dragged row crosses do not show through it
             DrawRoundedRect(host,
                             D2D1::RectF(contentRect.left, layout.rowRect.top, contentRect.right, layout.rowRect.bottom),
@@ -2777,11 +2779,14 @@ void Tree::Paint(ControlHost& host) const
                 const D2D1_RECT_F clip = D2D1::RectF(contentRect.left, clipTop, contentRect.right, (std::min)(contentRect.bottom, glide.ghostRowsBelowTop));
                 // The picture is at the host's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
                 const PaintExtentAccess::HostScaleScope hostScale(host);
+                Detail::NoteMotionOffsetPaint(clip.bottom > clip.top && ghostBitmap);
                 if (clip.bottom > clip.top && ghostBitmap)
                     PageTransitionAccess::DrawSnapshot(
                         *dc, *ghostBitmap, D2D1::RectF(at.left, at.top, at.right, at.bottom), band->fraction * TreePictureOpacity(glide, segment - 1u), clip);
             }
         }
+        if (segment == 0u)
+            Detail::NoteMotionOffsetPaint(Detail::ScrollGlides(_scrollFeel.get()));
         if (segmentEnd > segmentBegin)
         {
             const VisibleSpan shown = bandCount == 0u ? span : TreeVisibleSpan(rows, _verticalScrollDip - offsetDip, viewportDip);

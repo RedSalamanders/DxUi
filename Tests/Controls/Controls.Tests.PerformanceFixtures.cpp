@@ -15,6 +15,7 @@
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // scenarios are never copied
 #include "Embedded.Tests.PerformanceFixtureSelfTest.h"
+#include "Embedded.Tests.ReducedMotionFx11.h"
 #pragma warning(pop)
 
 #include "Support.Tests.CallTicks.h"
@@ -599,6 +600,13 @@ void TestPerformanceFixturesAreDeterministicOnWindowHost()
                       << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count() << " ms)\n";
         }
     }
+}
+
+// W5.14: the gate of the embedded suite (Embedded.Tests.ReducedMotionFx11.h) on the hidden window host.
+void TestReducedMotionGatesOnWindowFx11()
+{
+    const auto check = [](bool passed, const std::string& what) { Require(passed, what.c_str()); };
+    ReducedMotionFx11::TestMotionOffsetPaintsCount(RunWindow(Fx11::kDefinition, Fx11::kVariants[0]), check);
 }
 
 // W3.1's frame-schedule gate on the window host: every window fixture ticks only due requesters and never takes the legacy

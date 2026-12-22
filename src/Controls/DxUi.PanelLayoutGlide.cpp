@@ -363,6 +363,7 @@ void PaintExtentAccess::PaintLayoutGlidePictures(ControlHost& host, const Panel&
         float opacity = 0.0f;
         if (! glide->PictureVisual(picture, panel._bounds, glide->shownUs, dest, opacity))
             continue;
+        Detail::NoteMotionOffsetPaint(std::fabs((dest.right - dest.left) - (picture.shot.rectDip.right - picture.shot.rectDip.left)) > 0.001f);
         PageTransitionAccess::DrawSnapshot(
             *dc, *picture.shot.bitmap, dest, opacity, D2D1::RectF(dest.left - 1.0f, dest.top - 1.0f, dest.right + 1.0f, dest.bottom + 1.0f));
     }

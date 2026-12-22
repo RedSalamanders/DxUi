@@ -121,6 +121,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
+#include "Embedded.Tests.ReducedMotionFx11.h"
 #include "Embedded.Tests.RenderEffects.h"
 #include "Embedded.Tests.ResetModelCalls.h"
 // W5.5: a Grid's rows glide after a data change (after the accessibility build cost tests, whose client it uses).
@@ -2001,6 +2002,15 @@ struct Report final
 } // namespace VerifyEveryPublication
 #endif
 
+// W5.14 over FX11 on the embedded host (Embedded.Tests.ReducedMotionFx11.h).
+static void TestReducedMotionOverFx11()
+{
+    const auto check = [](bool passed, const std::string& what) { Check(passed, what.c_str()); };
+    ReducedMotionFx11::TestMotionOffsetPaintsCount(
+        PerformanceFixtures::RunEmbedded(PerformanceFixtures::Fx11::kDefinition, PerformanceFixtures::Fx11::kVariants[0]), check);
+    std::cout << "PASS W5.14 over FX11 on the embedded host\n";
+}
+
 // Keep unrelated functional-test locals out of the benchmark entry stack, even under LTCG.
 __declspec(noinline) static int RunFunctionalTests()
 {
@@ -2649,6 +2659,12 @@ __declspec(noinline) static int RunFunctionalTests()
         UnseenMotionTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.14 alone: the paints drawn away from their place over FX11, and the Reduce and Remove forms (a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reduced-motion")
+    {
+        TestReducedMotionOverFx11();
+        return 0;
+    }
     // Plans W5.1 and W5.2 alone: the allocation clauses over FX11 (the core without a device; animated assignment on a WARP view, no window).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-motion-allocations")
     {
@@ -3139,6 +3155,7 @@ __declspec(noinline) static int RunFunctionalTests()
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
+    TestReducedMotionOverFx11();
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();

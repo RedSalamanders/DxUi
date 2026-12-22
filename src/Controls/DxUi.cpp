@@ -4204,6 +4204,8 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
 {
     if (! host.GetDeviceContext() || ! Has(control))
         return;
+    if (const Control::RenderEffects& effects = *control._sideState->effects; ! overlay)
+        Detail::NoteMotionOffsetPaint(! effects.transform.IsAtRest() || (effects.hasClip && ! effects.clip.IsAtRest()));
     PushSample(host, control, Current(control), overlay, pushed);
 }
 
