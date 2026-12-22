@@ -2387,10 +2387,10 @@ void TestTabControlPageFadesUnderReduce()
     Require(PageTransitionAccess::TabPagePictureBytes(*tabs) == 0u && probe.CountFor(*tabs) == 0u, "under remove the page changes at once, with no picture");
 }
 
-// A transition that begins while its panel is hidden receives no ticks, since a panel ticks only visible children. When
-// the panel shows again, painting the page host resumes them, so the incoming page neither stays transparent nor refuses
-// input until some unrelated animation runs.
-void TestPageHostTransitionBegunWhileHiddenResumesWhenPainted()
+// A page change made while the page host's panel is hidden lands at once. A panel ticks only visible children, so a transition
+// begun there would receive no ticks and would keep the page that leaves until the next show. Nothing is left to resume: shown
+// again, the page host shows its page at rest, so the incoming page neither stays transparent nor refuses input.
+void TestPageHostPageChangeWhileHiddenLandsAtOnce()
 {
     using namespace DxUi;
 
@@ -2411,17 +2411,17 @@ void TestPageHostTransitionBegunWhileHiddenResumesWhenPainted()
 
     holder->SetVisible(false);
     pageHost->SetPage(MakeAnimatedPage(L"Second", D2D1::RectF(184.0f, 120.0f, 296.0f, 156.0f), L"hero"), L"hero");
-    Require(pageHost->HasActiveTransition(), "replacing the page of a hidden page host still begins a transition");
-    const uint64_t hiddenAt = pageHost->DebugGetTransitionState(0u).startTickMs + 1000u;
-    static_cast<void>(host.DebugAnimationTickForTest(hiddenAt));
-    Require(pageHost->HasActiveTransition(), "a page host in a hidden panel receives no transition ticks");
-    Require(! host.DebugHasActiveAnimationSubscription(), "a hidden transition keeps no animation ticking");
+    Require(! pageHost->HasActiveTransition(), "replacing the page of a hidden page host lands at once");
+    Require(! host.DebugHasActiveAnimationSubscription(), "a page change made while hidden keeps no animation ticking");
 
     holder->SetVisible(true);
     pageHost->Paint(host);
-    Require(host.DebugHasActiveAnimationSubscription(), "painting the shown page host resumes its transition's ticks");
-    static_cast<void>(host.DebugAnimationTickForTest(hiddenAt + 1000u));
-    Require(! pageHost->HasActiveTransition(), "the resumed transition settles");
+    Require(! pageHost->HasActiveTransition() && ! host.DebugHasActiveAnimationSubscription(),
+            "shown again, the page host shows its page at rest and asks for no tick");
+
+    // The contrast: the same change made while the page host is shown begins a transition.
+    pageHost->SetPage(MakeAnimatedPage(L"Third", D2D1::RectF(20.0f, 52.0f, 116.0f, 88.0f), L"hero"), L"hero");
+    Require(pageHost->HasActiveTransition(), "the same change made while shown begins a transition");
 }
 
 // An open list has nothing that moves on its own: only an editable field's caret blinks, so an open non-editable combo
@@ -2685,7 +2685,7 @@ void RunAnimationTests()
     DXUI_RUN_TEST(TestPageHostCrossFadesInPlaceUnderReduce);
     DXUI_RUN_TEST(TestPageHostFollowsAThemeThatTurnsInMidChange);
     DXUI_RUN_TEST(TestTabControlPageFadesUnderReduce);
-    DXUI_RUN_TEST(TestPageHostTransitionBegunWhileHiddenResumesWhenPainted);
+    DXUI_RUN_TEST(TestPageHostPageChangeWhileHiddenLandsAtOnce);
     DXUI_RUN_TEST(TestMotionSpringRegimesFollowTheirClosedForms);
     DXUI_RUN_TEST(TestMotionRetargetKeepsValueAndVelocityContinuous);
     DXUI_RUN_TEST(TestMotionSamplesMatchAtEveryFrameRate);
