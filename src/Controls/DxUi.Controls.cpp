@@ -2158,12 +2158,13 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
                 return;
             }
             _outgoingPage.reset();
-            if (ownerLifetime.expired())
+            expectedOutgoing = nullptr;
+            expectedOutgoingLifetime.reset();
+            // Its destructor is application code: a page change made there won, and its page is not this call's to detach.
+            if (ownerLifetime.expired() || ! rolesUnchanged())
             {
                 return;
             }
-            expectedOutgoing = nullptr;
-            expectedOutgoingLifetime.reset();
         }
         if (_currentPage)
         {
@@ -2443,7 +2444,8 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     }
     // W5.6: the page a retarget kept is detached once its composite exists (outside paint, its callbacks run once).
-    if (RetiredPageReleasable() && ! ReleaseRetiredPage())
+    // Here and below: a page that leaves runs application code, which may have taken the PageHost out of `host` and destroyed it.
+    if (RetiredPageReleasable() && (! ReleaseRetiredPage() || GetHost() != &host))
     {
         return false;
     }
@@ -2453,7 +2455,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     }
     if (PageTransitionAccess::EndsUnderTheme(*this, host))
     {
-        if (! FinishTransition())
+        if (! FinishTransition() || GetHost() != &host)
         {
             return false;
         }
@@ -2479,7 +2481,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     // connected element), or at once when its snapshots no longer match (size, DPI, device).
     if (! AdvanceTransitionMotion(host, nowTickMs))
     {
-        if (! FinishTransition())
+        if (! FinishTransition() || GetHost() != &host)
         {
             return false;
         }
