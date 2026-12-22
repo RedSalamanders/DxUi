@@ -22,14 +22,17 @@ C.
 - **Measurements**: the receipts of this plan are NOT in the repository. Until 22 December 2026 they were committed
   under a folder of this plan in `Measurements` (127 files, 12.1 MB). On that day the developer decided to take them
   out of the branch and of its history (the audit's hygiene point, under "An audit of this branch"). They are kept
-  outside git, byte for byte as they were committed: in the conductor's worktree under
-  `.build/conductor/measurements-archive-20261222`, with a manifest of the blobs, and in the local branch
-  `backup/part2-with-measurements-20261222`, which holds the history as it was and is never pushed. Below, "receipts
-  archive" followed by a path names a folder or a file of that archive. The history of the branch was rewritten for it:
-  every commit this plan names is named by its new hash, and the twelve commits that only added receipts no longer
-  exist. A receipt made after that day stays outside git too (the developer's decision of the same day, "Yes, keep them
-  out"): the plan records its figures and the command that makes it again, and the receipt joins the archive. Receipts
-  of part 1 stay under `Measurements/PerformanceAndMotion_2026-11-13/`.
+  outside git, byte for byte as they were committed, with a manifest of the blobs: under
+  `Z:\DxUi.Perf\evidence\PerformanceAndMotionPart2_2026-12-13` (the project's measurement root on that drive, created
+  on 22 December 2026 once the developer authorized that exact path, "Yes, create it"; each of the 127 files checked
+  there against its committed blob), in the conductor's worktree under `.build/conductor/measurements-archive-20261222`
+  (the first copy, which goes with the worktree), and in the local branch `backup/part2-with-measurements-20261222`,
+  which holds the history as it was and is never pushed. Below, "receipts archive" followed by a path names a folder or
+  a file of that archive. The history of the branch was rewritten for it: every commit this plan names is named by its
+  new hash, and the twelve commits that only added receipts no longer exist. A receipt made after that day stays
+  outside git too (the developer's decision of the same day, "Yes, keep them out"): the plan records its figures and
+  the command that makes it again, and the receipt joins the archive under that measurement root, in a folder of its
+  own. Receipts of part 1 stay under `Measurements/PerformanceAndMotion_2026-11-13/`.
 - **Budgets, assumptions and fixtures**: `G1`–`G15`, `A1`–`A16` and `FX1`–`FX14` are those of part 1 and keep
   their definitions there. Budgets `G6`, `G7`, `G14` and `G15` get their receipts in this plan.
 
