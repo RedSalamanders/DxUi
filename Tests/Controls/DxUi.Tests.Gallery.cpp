@@ -294,6 +294,10 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
                                                                        std::optional<size_t> submenuItemIndex = std::nullopt,
                                                                        std::wstring_view submenuFirstItemText = {})
 {
+    // A popup is a real window on the desktop: the picture must not depend on where the person's pointer rests.
+    Detail::SetMenuPopupsIgnorePointerForTest(true);
+    const auto restorePointer = wil::scope_exit([]() noexcept { Detail::SetMenuPopupsIgnorePointerForTest(false); });
+
     AttachedHostWindow ownerWindow;
     SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 280, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(ownerWindow.Hwnd(), SW_SHOWNOACTIVATE);
@@ -311,6 +315,11 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
         }
 
         const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissGalleryPopupChain(ownerWindow.Hwnd()); });
+        const auto noHoveredRow = [](HWND popupHwnd)
+        {
+            ContextMenuPopupDebugState state{};
+            return DebugGetContextMenuPopupState(popupHwnd, state) && ! state.hoveredIndex;
+        };
 
         if (dpi != USER_DEFAULT_SCREEN_DPI)
         {
@@ -371,6 +380,12 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
                 return;
             }
 
+            if (! noHoveredRow(rootPopupHwnd) || ! noHoveredRow(submenuHwnd))
+            {
+                driverFailure = "gallery submenu popups are captured with no hovered row";
+                return;
+            }
+
             capture = CombinePopupCapturesHorizontally(rootCapture, submenuCapture);
             return;
         }
@@ -378,6 +393,10 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
         if (! WaitForContextMenuPopupBitmapCapture(rootPopupHwnd, capture))
         {
             driverFailure = "gallery menu popup bitmap capture succeeds";
+        }
+        else if (! noHoveredRow(rootPopupHwnd))
+        {
+            driverFailure = "gallery menu popup is captured with no hovered row";
         }
     });
 

@@ -2790,6 +2790,9 @@ void RebuildMenuPopupRowsForTest(Control& content) noexcept;
 [[nodiscard]] MenuPopupHighlightStateForTest GetMenuPopupHighlightStateForTest(const Control& content) noexcept;
 // The row as the popup's paint draws it, in the view's coordinates (at the content's bounds' origin once painted).
 [[nodiscard]] D2D1_RECT_F MenuPopupRowRectForTest(const Control& content, size_t itemIndex) noexcept;
+// Tests only: while on, no menu popup reads the pointer for its initial hover, and a pointer message to a popup or to the
+// menu's capture changes nothing, so a picture does not depend on where the person's pointer rests. Keys work as ever.
+void SetMenuPopupsIgnorePointerForTest(bool ignore) noexcept;
 #endif
 } // namespace Detail
 

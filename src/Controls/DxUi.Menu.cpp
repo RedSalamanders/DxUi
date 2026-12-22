@@ -1614,6 +1614,7 @@ struct MenuController
 #if DXUI_ENABLE_DIAGNOSTICS
 std::atomic<ContextMenuModalLoopPeekHook> g_menuModalLoopPeekHook{nullptr};
 std::atomic<void*> g_menuModalLoopPeekHookContext{nullptr};
+std::atomic<bool> g_menuPopupsIgnorePointer{false}; // SetMenuPopupsIgnorePointerForTest
 
 // DebugPostMenuLoopMessageForTest's messages, oldest first: a fixed ring, so neither side allocates.
 struct MenuLoopReplayQueue
@@ -4471,7 +4472,11 @@ bool CreateMenuPopupWindow(MenuController& controller,
         // deferred async finalization or the unpublished controller's destructor tears it down.
         return false;
     }
-    if (! registeredPopup->keyboardIndex.has_value())
+    bool hoverFromPointer = ! registeredPopup->keyboardIndex.has_value();
+#if DXUI_ENABLE_DIAGNOSTICS
+    hoverFromPointer = hoverFromPointer && ! g_menuPopupsIgnorePointer.load(std::memory_order_acquire);
+#endif
+    if (hoverFromPointer)
     {
         POINT cursorScreen{};
         if (GetCursorPos(&cursorScreen) != FALSE) // getcursorpos-allow: initialize stationary popup hover on show
@@ -5519,6 +5524,13 @@ void TraceMenuPointerRoute(MenuController& controller,
     {
         return finish(MenuInputDisposition::Ignored);
     }
+#if DXUI_ENABLE_DIAGNOSTICS
+    // Consumed, so that a popup's window procedure does not hand the message on to its host either.
+    if (g_menuPopupsIgnorePointer.load(std::memory_order_acquire))
+    {
+        return finish(MenuInputDisposition::Consumed);
+    }
+#endif
 
     if (event.kind == MenuPointerKind::Move)
     {
@@ -7182,6 +7194,11 @@ D2D1_RECT_F MenuPopupSliderForTest::ThumbRectDip(size_t itemIndex) const noexcep
                                      ShownSliderThumbPosition(popup, itemIndex),
                                      popup.items[itemIndex].sliderStops.size(),
                                      popup.flowDirection == FlowDirection::RightToLeft);
+}
+
+void SetMenuPopupsIgnorePointerForTest(bool ignore) noexcept
+{
+    g_menuPopupsIgnorePointer.store(ignore, std::memory_order_release);
 }
 #endif
 } // namespace Detail
