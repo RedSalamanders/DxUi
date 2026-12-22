@@ -33,6 +33,11 @@ C.
   outside git too (the developer's decision of the same day, "Yes, keep them out"): the plan records its figures and
   the command that makes it again, and the receipt joins the archive under that measurement root, in a folder of its
   own. Receipts of part 1 stay under `Measurements/PerformanceAndMotion_2026-11-13/`.
+  Seen by the conductor on 22 December 2026 at 20:35: the measurement root `Z:\DxUi.Perf` was empty, written last at
+  19:55 that day, by nothing the conductor ran (another root at the top of the drive was written at 20:19, and 237 GB
+  of the drive were freed between 19:50 and 20:35). Nothing is lost: the first copy in the worktree (129 files with its
+  two lists) and the backup branch are whole. The copy under the measurement root is NOT restored: whether to restore
+  it is put to the developer.
 - **Budgets, assumptions and fixtures**: `G1`–`G15`, `A1`–`A16` and `FX1`–`FX14` are those of part 1 and keep
   their definitions there. Budgets `G6`, `G7`, `G14` and `G15` get their receipts in this plan.
 
