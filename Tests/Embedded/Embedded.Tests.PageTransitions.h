@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -884,16 +885,23 @@ public:
     ActingPage& operator=(ActingPage&&)      = delete;
     ~ActingPage() override
     {
+        if (trail)
+            trail->push_back(static_cast<char>(mark - 'A' + 'a'));
         if (atDestruction)
             Act();
     }
     std::function<void()> action;
     bool atDestruction = false;
+    std::string* trail = nullptr; // takes mark at the page's detach and its small letter at its destruction
+    char mark          = 'A';
 
 protected:
     void PropagateHost(DxUi::ControlHost* host) noexcept override
     {
+        const bool left = ! host && DxUi::AssignAccess::Host(*this);
         DxUi::Panel::PropagateHost(host);
+        if (left && trail)
+            trail->push_back(mark);
         if (! host && ! atDestruction)
             Act();
     }
@@ -1175,6 +1183,211 @@ inline void TestLeavingPageDestroysTheHostAtATick(GraphicsFixture& gpu, TickLand
         Check(removed.get() == pages && ! DxUi::AssignAccess::Host(*pages) && ! pages->HasActiveTransition(),
               "leaving page destroys the host: the PageHost is kept, its page at rest");
     std::cout << "PASS W5.6 a page whose destructor destroys the host at a tick (" << static_cast<int>(how) << ")\n";
+}
+
+// Takes the PageHost out of its view: what an application's code does with it next is the caller's.
+[[nodiscard]] inline std::unique_ptr<DxUi::Control> TakePageHostOut(PageView& view, const DxUi::PageHost* pages)
+{
+    for (size_t index = 0u; index < view.root->GetChildren().size(); ++index)
+        if (view.root->GetChildren()[index].get() == pages)
+            return view.root->TakeChild(index);
+    return {};
+}
+
+// The view shows `pages` alone, in place of its root.
+inline void ShowPageHost(PageView& view, std::unique_ptr<DxUi::Control> taken, DxUi::PageHost* pages)
+{
+    view.root  = nullptr;
+    view.pages = pages;
+    view.view.Controls().SetRoot(std::move(taken));
+}
+
+enum class HostLeft : uint8_t
+{
+    AtTheDetachOfThePageShown, // a change that lands at once: the page at rest
+    InADestructor,             // a change that lands at once: the page that leaves a slide, destroyed
+    AtTheDetachOfASlide,       // a change that lands at once: the page that leaves a slide, detached
+    BeforeAnyPaint,            // a change that animates: it replaces a page never painted
+};
+enum class HostThen : uint8_t
+{
+    Destroyed, // the host the PageHost was taken out of is destroyed there
+    Kept,      // it stays, and the PageHost is shown by another host after the call
+    TakenBack, // the PageHost is back in it before the page's code returns
+};
+
+// A page whose detach or destructor takes the PageHost out of its host, inside SetPage: the page that call brought is refused. It is
+// detached and destroyed, the PageHost keeps the page it has, at rest and with nothing held, and it works in the host that shows it
+// next (a page that kept the destroyed host is a use after free, seen under the address sanitizer).
+inline void TestLeavingPageTakesThePageHostOut(GraphicsFixture& gpu, HostLeft when, HostThen then)
+{
+    const D2D1_RECT_F bounds    = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    auto view                   = std::make_unique<PageView>(gpu, bounds);
+    auto other                  = std::make_unique<PageView>(gpu, bounds);
+    DxUi::PageHost* const pages = view->pages;
+    auto first                  = std::make_unique<ActingPage>();
+    first->atDestruction        = when == HostLeft::InADestructor;
+    ActingPage* const acts      = first.get();
+    first->AddChild<DxUi::Button>(L"First")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    pages->SetPage(std::move(first));
+    if (when != HostLeft::BeforeAnyPaint)
+    {
+        static_cast<void>(MsToLanding(*view));
+        if (when != HostLeft::AtTheDetachOfThePageShown)
+        {
+            view->Change(1u, false);
+            view->Advance(16u);
+            view->Advance(32u);
+        }
+        SetMotionTheme(*view, true, DxUi::MotionMode::Remove);
+    }
+    Check(pages->HasActiveTransition() == (when != HostLeft::AtTheDetachOfThePageShown), "page host taken out: the transition the change finds");
+    DxUi::Control* const kept             = pages->GetPage();
+    const std::weak_ptr<int> keptLifetime = DxUi::GetControlLifetimeToken(*kept);
+    std::unique_ptr<DxUi::Control> removed;
+    size_t runs  = 0u;
+    acts->action = [&]
+    {
+        ++runs;
+        removed = TakePageHostOut(*view, pages);
+        if (then == HostThen::Destroyed)
+            view.reset();
+        else if (then == HostThen::TakenBack)
+            ShowPageHost(*view, std::move(removed), pages);
+    };
+    auto incoming          = std::make_unique<ActingPage>();
+    size_t refusedDetaches = 0u;
+    incoming->action       = [&] { ++refusedDetaches; };
+    incoming->AddChild<DxUi::Button>(L"Incoming")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    const std::weak_ptr<int> incomingLifetime = DxUi::GetControlLifetimeToken(*incoming);
+    pages->SetPage(std::move(incoming));
+
+    const bool refused = incomingLifetime.expired();
+    const bool atRest =
+        ! pages->HasActiveTransition() && DxUi::PageTransitionAccess::SnapshotBytes(*pages) == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*pages);
+    if (then != HostThen::TakenBack)
+        ShowPageHost(*other, std::move(removed), pages);
+    PageView& shown               = then == HostThen::TakenBack ? *view : *other;
+    DxUi::ControlHost* const host = &shown.view.Controls();
+    Check(runs == 1u && refused && refusedDetaches == 1u, "page host taken out: the page the call brought is detached once and destroyed");
+    Check(atRest, "page host taken out: no transition, picture or context is left");
+    Check(pages->GetPage() == kept && ! keptLifetime.expired(), "page host taken out: the PageHost keeps its page");
+    Check(DxUi::AssignAccess::Host(*pages) == host && DxUi::AssignAccess::Host(*kept) == host, "page host taken out: both are in the host that shows them");
+    shown.Frame();
+    static_cast<void>(MsToLanding(shown));
+    Check(! AsksForATick(shown), "page host taken out: it asks for no tick at rest");
+    SetMotionTheme(shown, false, DxUi::MotionMode::Reduce);
+    shown.Change(3u, false);
+    Check(pages->HasActiveTransition() && AsksForATick(shown), "page host taken out: its next page change animates");
+    static_cast<void>(MsToLanding(shown));
+    Check(! pages->HasActiveTransition() && shown.view.GetStatistics().pageSnapshotBytes == 0u && (then != HostThen::Kept || ! AsksForATick(*view)),
+          "page host taken out: and lands");
+    std::cout << "PASS W5.6 a page that takes its PageHost out of its host in SetPage (" << static_cast<int>(when) << ", " << static_cast<int>(then) << ")\n";
+}
+
+// A transition that ends with two pages to let go: the page that leaves and the one kept for a composite not made yet. The order an
+// application sees, also when the detach of the first takes the PageHost out and destroys the host the second is still in.
+inline void TestTwoLeavingPages(GraphicsFixture& gpu, bool hostDestroyed)
+{
+    auto view = std::make_unique<PageView>(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1000u); // the pages are painted live, so the interrupted one is kept
+    const auto budget           = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    DxUi::PageHost* const pages = view->pages;
+    std::string order;
+    const auto make = [&order](char mark)
+    {
+        auto page   = std::make_unique<ActingPage>();
+        page->trail = &order;
+        page->mark  = mark;
+        page->AddChild<DxUi::Button>(L"Leaving")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+        return page;
+    };
+    pages->SetPage(make('R'));
+    static_cast<void>(MsToLanding(*view));
+    std::unique_ptr<ActingPage> leaving = make('L');
+    ActingPage* const acts              = leaving.get();
+    pages->SetPage(std::move(leaving));
+    view->Advance(16u);
+    view->Advance(32u);
+    view->Change(2u, false); // starts from what is shown, at a paint that does not come
+    Check(pages->HasActiveTransition() && order.empty(), "two leaving pages: both are kept");
+    SetMotionTheme(*view, true, DxUi::MotionMode::Remove);
+    std::unique_ptr<DxUi::Control> removed;
+    if (hostDestroyed)
+        acts->action = [&]
+        {
+            removed = TakePageHostOut(*view, pages);
+            view.reset();
+        };
+    static_cast<void>(pages->Tick(view->view.Controls(), view->view.Controls().GetAnimationTickMs() + 16u));
+    Check(order == "LRrl", "two leaving pages: the page that leaves is detached, then the one kept, which is destroyed first");
+    Check(! pages->HasActiveTransition() && pages->GetPage() && (removed.get() == pages) == hostDestroyed && ! view == hostDestroyed,
+          "two leaving pages: the PageHost has its page at rest");
+    std::cout << "PASS W5.6 a transition that ends with two leaving pages" << (hostDestroyed ? ", the host destroyed by the first" : "") << '\n';
+}
+
+// A page that runs the application's action in its tick.
+class TickingPage final : public DxUi::Panel
+{
+public:
+    TickingPage()                              = default;
+    TickingPage(const TickingPage&)            = delete;
+    TickingPage& operator=(const TickingPage&) = delete;
+    TickingPage(TickingPage&&)                 = delete;
+    TickingPage& operator=(TickingPage&&)      = delete;
+    ~TickingPage() override                    = default;
+    bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
+    {
+        const bool again = DxUi::Panel::Tick(host, nowTickMs);
+        const auto run   = std::exchange(action, nullptr);
+        if (! run)
+            return again;
+        run(); // may destroy this page
+        return true;
+    }
+    std::function<void()> action;
+};
+
+// A page whose tick, inside a direct call of its PageHost's, takes the PageHost out of its host and destroys the host: the call reads
+// the host no more, also when the PageHost has a transition in the host that shows it next.
+inline void TestPageTickTakesThePageHostOut(GraphicsFixture& gpu, bool leavingPageTicks, bool shownByAnother)
+{
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+    auto view                = std::make_unique<PageView>(gpu, bounds);
+    auto other               = std::make_unique<PageView>(gpu, bounds);
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1000u); // the page that leaves is painted live, so it is ticked too
+    const auto budget           = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    DxUi::PageHost* const pages = view->pages;
+    auto ticking                = std::make_unique<TickingPage>();
+    TickingPage* const acts     = ticking.get();
+    pages->SetPage(std::move(ticking));
+    if (leavingPageTicks)
+    {
+        static_cast<void>(MsToLanding(*view));
+        view->Change(1u, false);
+    }
+    view->Advance(16u);
+    view->Advance(32u);
+    Check(pages->HasActiveTransition(), "page tick: a painted slide is in flight");
+    std::unique_ptr<DxUi::Control> removed;
+    size_t runs  = 0u;
+    acts->action = [&]
+    {
+        ++runs;
+        removed = TakePageHostOut(*view, pages);
+        view.reset();
+        if (shownByAnother)
+        {
+            ShowPageHost(*other, std::move(removed), pages);
+            other->Change(3u, false);
+        }
+    };
+    const bool again = pages->Tick(view->view.Controls(), view->view.Controls().GetAnimationTickMs() + 16u);
+    Check(runs == 1u && ! view && ! again, "page tick: the host is gone and the call asks it for no other tick");
+    Check(pages->HasActiveTransition() == shownByAnother && DxUi::AssignAccess::Host(*pages) == (shownByAnother ? &other->view.Controls() : nullptr),
+          "page tick: the transition begun in the other host goes on");
+    std::cout << "PASS W5.6 a page whose tick destroys the host (" << (leavingPageTicks ? "leaving" : "current")
+              << (shownByAnother ? ", shown by another)\n" : ")\n");
 }
 
 // High Contrast under Reduce: the same cross-fade in place.
@@ -2433,6 +2646,16 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestLeavingPageDestroysTheHostAtItsEnd", [&] { TestLeavingPageDestroysTheHostAtATick(gpu, TickLanding::AtItsEnd); });
     run("TestLeavingPageDestroysTheHostUnderTheTheme", [&] { TestLeavingPageDestroysTheHostAtATick(gpu, TickLanding::UnderTheTheme); });
     run("TestLeavingPageDestroysTheHostRetired", [&] { TestLeavingPageDestroysTheHostAtATick(gpu, TickLanding::OfARetiredPage); });
+    for (const HostLeft when : {HostLeft::AtTheDetachOfThePageShown, HostLeft::InADestructor, HostLeft::AtTheDetachOfASlide, HostLeft::BeforeAnyPaint})
+        for (const HostThen then : {HostThen::Destroyed, HostThen::Kept, HostThen::TakenBack})
+            run(std::format("TestLeavingPageTakesThePageHostOut{}{}", static_cast<int>(when), static_cast<int>(then)),
+                [&] { TestLeavingPageTakesThePageHostOut(gpu, when, then); });
+    run("TestTwoLeavingPages", [&] { TestTwoLeavingPages(gpu, false); });
+    run("TestTwoLeavingPagesHostDestroyed", [&] { TestTwoLeavingPages(gpu, true); });
+    run("TestPageTickTakesThePageHostOutCurrent", [&] { TestPageTickTakesThePageHostOut(gpu, false, false); });
+    run("TestPageTickTakesThePageHostOutCurrentShown", [&] { TestPageTickTakesThePageHostOut(gpu, false, true); });
+    run("TestPageTickTakesThePageHostOutLeaving", [&] { TestPageTickTakesThePageHostOut(gpu, true, false); });
+    run("TestPageTickTakesThePageHostOutLeavingShown", [&] { TestPageTickTakesThePageHostOut(gpu, true, true); });
     run("TestEarlyLandingRemovesAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, false); });
     run("TestEarlyLandingRemovesAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, true); });
     run("TestEarlyLandingChangesPageAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, false); });

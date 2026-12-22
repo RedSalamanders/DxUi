@@ -893,7 +893,11 @@ the flight ends where the target is drawn at rest.
   recorded, no snapshot is made and no tick is asked, and shown again it shows its page at rest. Not shown is: itself or an
   ancestor hidden; its embedded view hidden or of no size; its native window not visible (hidden, never shown, hidden through
   an ancestor window, minimised) or with its presentation or its redraw turned off. The window is asked at the call, so a
-  change made as soon as it is shown again animates. A window that is only occluded is shown. A
+  change made as soon as it is shown again animates. A window that is only occluded is shown.
+  A page's detach, its destructor and its tick are application code, which may take the `PageHost` out of its host and
+  destroy that host. Inside `SetPage` the page the call brought is then refused, also when the `PageHost` is back in the
+  host before that code returns: it is detached and destroyed, and the `PageHost` keeps the page its own detach left it, at
+  rest, with nothing of a transition held. A
   native window hidden or minimised in mid-flight, or whose presentation is turned off, lands the transition the same way
   at its unseen release (W10.1,
   [Rendering_Win32Host.md, "Video memory"](../Rendering/Rendering_Win32Host.md#video-memory)): no snapshot is held while it
