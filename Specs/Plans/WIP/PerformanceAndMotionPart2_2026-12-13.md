@@ -4584,7 +4584,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         declared.
       - [ ] The second review's points, all OLDER than the keys and beside what the follow-up corrected, with a third
         worker since 22 December 2026 (in this order; the first three re-read by the conductor in the code):
-        - [ ] A release acts on an index, not on the tab pressed. A held press on a close button or on a tab is
+        - [x] A release acts on an index, not on the tab pressed. A held press on a close button or on a tab is
           compared with the tab under the pointer by index, and nothing ends it when the tabs change (only hiding that
           very tab does): the application removes the tab whose close button is held, the next tab slides under the
           pointer, and the release CLOSES it. The review ranked it low; the conductor puts it first, for what it can
@@ -4593,30 +4593,88 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           there: the drop is made anyway; a wrong move, never an access out of range). To build: a gesture names its
           tab by identity, found again at the release. With it: the index passed to the callback is read before an
           invalidation that can run the application; the key move uses its `host` after application code with the host
-          tested one step late.
-        - [ ] High in the review: `CancelTabReorderDrag` called by a change of the tabs or of the control (not Escape)
+          tested one step late. Built on 23 December 2026 (below).
+        - [x] High in the review: `CancelTabReorderDrag` called by a change of the tabs or of the control (not Escape)
           releases the capture, which a native window is told at once, then goes on with no lifetime test, and so do
           eleven callers; two comments say nothing runs there. An application that destroys the control in that message
           during a programmatic change in mid-drag reads freed memory. The twin path (Escape) was shown by the
           sanitizer and corrected by the follow-up. The base classes' own lines after these virtuals are to be read and
-          listed, not changed.
-        - [ ] Medium: a right button released during a left drag ends the gesture with no repaint and no glide back
+          listed, not changed. Built on 23 December 2026 (below).
+        - [x] Medium: a right button released during a left drag ends the gesture with no repaint and no glide back
           (the preview stays until something repaints, then jumps; in mid-glide tabs are drawn at wrong offsets). On
           `main` too. To build: a release of a button that did not start the gesture leaves the gesture, the capture
-          and the preview alone, as the window host's own comment says.
+          and the preview alone, as the window host's own comment says. Built on 23 December 2026 (below).
         - [ ] Low, new with the follow-up: the ring of the selected tab is clipped to the strip only while tabs glide,
           so after a key move and a wheel scroll that cuts the tab it comes back over the scroll button at the landing
           (the unclipped ring at rest is older). Asked as an optional last commit: the same clip whenever the strip
-          overflows, unless a frozen picture of the gallery would change.
+          overflows, unless a frozen picture of the gallery would change. Not made by the third worker: its test is
+          written and fails on the code before, the one-condition correction was never run against it. With a fourth
+          worker since 23 December 2026, unless a frozen picture would change.
         - [ ] Low, tests: the plain-arrow scene of the region-frames test samples no frame for the card's place; a
           comment of the ring test does not match its code; no test reaches the fallback where the prediction says "no
           scroll" and the layout scrolls (the move lands); no test reads the pixels of a pointer drag's chrome over the
           tabs gliding past. `TestTabControlReorderEndsLetTheApplicationRetireTheTabs` fails on the code before only
-          under the sanitizer.
+          under the sanitizer. None of these was addressed by the third worker.
         - Left as they are, stated: a mouse resting in a gap or past the last tab is not hovered when a key move puts a
           tab under it (the next mouse move corrects it); an unselected tab pressed and dragged at once shows titles
           overlapping while the selection still travels (the specification says so); under a rotation or a skew the
           ring is not clipped.
+        - [ ] Built by the third worker and picked onto this branch on 23 December 2026 (`0b907e919`, `0344ce293`,
+          `78a095b62`, `8d000c962`: "Act on the tab that was pressed or dragged, not on the index it had", "Check the
+          control's lifetime after a change of the tabs ends a reorder drag", "Leave a tab gesture alone when another
+          mouse button is released", "Say what ends a tab gesture and what a release acts on"); the four apply with no
+          conflict. A gesture now names its tab by the tab's own identity and finds it again at the release: a release
+          or a drop acts on the tab that was pressed or dragged, or on nothing. A change of the tabs that ends a drag
+          is followed by a lifetime test in every caller. A release of another button leaves the gesture, its capture
+          and its preview alone. Two more faults were found and corrected with them: a tab retitled, made closable or
+          hidden in mid-drag used its index after the drag's end had run the application (a read out of range when a
+          tab was removed there); and a press armed its gesture on another tab when the selection callback changed the
+          tabs. Read by the conductor in the worker's logs: on the code before, four tests fail by name, four clauses
+          of the glide group fail, one test stops on an out-of-range read and one reads freed memory under the
+          sanitizer. The conductor's own run on the tip with the four commits, in Debug, on 23 December 2026, with five
+          workers building: `NewControls`, `Control`, `Accessibility` and `Animation` pass whole, and the embedded
+          groups of the tab reorder glide, of the unseen motion, of the animation request and of the motion catalog end
+          with no failure. OWED: Release and the sanitizer in the proof round.
+          - Not shown able to fail, by the worker's own account: the host a key move left is asked nothing more (its
+            test is a guard); the host tests of the drop; the sixteen causes that end a drag were not each seen failing
+            (the sanitizer stops at the first).
+        - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the three
+          corrections do what they say, and it found no way for a release or a drop to act on another tab through a
+          change of the tabs; the identity cannot collide in practice (a 64-bit counter per control, never reused);
+          nothing is added to a paint, a tick or a pointer move, and the gesture's size is unchanged. Its points, the
+          first four confirmed by the conductor in the code, with a fourth worker since 23 December 2026:
+          - [ ] Medium, a text, new: the specification now says that a press on a tab outlives a change of the tabs
+            that leaves its tab shown. With reordering on, which is the default, that is false: such a press is a drag
+            that has not started, and any change of the tabs, a retitle included, ends it (the release then does
+            nothing). The conductor's choice, to tell the developer: the behaviour stays and the text is corrected, in
+            the specification and in the fragment.
+          - [ ] Low to medium, older: a drag can start on a hidden tab. A selection callback that hides the tab just
+            pressed leaves a gesture on it; a move of 6 DIP starts a drag of a tab of no width and the drop reorders it
+            and calls the reorder callback.
+          - [ ] Low, partly new: the tabs are read after the press takes the capture, which tells at once another
+            window of the thread that held it (application code), with no test after it; the close-button case reads
+            the pressed tab there.
+          - [ ] Low, older: a press on a tab or on a close button still closes or selects when the application disabled
+            or hid the control in the release's own capture message.
+          - [ ] Low, older, NOT checked by the conductor: the host is used after application code with no test where a
+            tab closes (after its two callbacks), where a close-button press takes the focus, and where a lost capture
+            asks its glide. Library-wide and recorded apart: the host's own capture release reads the host after the
+            system call, so an application that destroys the HOST in that message is unsafe for every control.
+          - [ ] Possible, new with the other-button commit: if a left release never reaches the control, a later right
+            release now leaves the gesture, and the window host releases the capture without telling the control; a
+            pointer move could then go on with a drag. No ordinary route to that state was found. Asked of the fourth
+            worker only if a test can produce it.
+          - [ ] Low, tests and texts: the test of the host a key move left proves nothing; one glide test accepts zero
+            callbacks; no test changes the tabs (rather than destroys the control) inside the release's own capture
+            message, nor reaches the host tests of the release and of the drop; the fragment names a right click only
+            during a drag (during a held press it used to cancel the press; now the left release acts) and overstates
+            what stayed on screen on a native window.
+          - Differences an application can see that the review listed and the texts do not say, small: a right release
+            no longer releases a capture held through an overflow button; hiding a tab changes the selection before the
+            capture is released; the reorder callback is not called when the moved tab is removed in the drop's last
+            repaint request (the code before called it with a stale index); one more repaint when the moved tab went
+            earlier in the drop. Noted beside: the `Grid` ends a column resize or a thumb drag on a right release,
+            where `Slider`, `Splitter`, `ColorPicker`, `Expander` and now `TabControl` ignore it.
   - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
     repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
     main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
