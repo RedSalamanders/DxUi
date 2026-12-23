@@ -887,6 +887,39 @@ inline void TestTabReorderGlideCallbackNamesTheMovedTab(GraphicsFixture& gpu)
     Check(failed.empty(), "tab reorder glide: the callback's final index is the moved tab's");
 }
 
+// A right button's release in mid-glide leaves the drag's picture and its glide as they are: the frame after it is the frame of a
+// twin that never saw it, and the left release drops once.
+inline void TestTabReorderGlideRightReleaseLeavesTheGlide(GraphicsFixture& gpu)
+{
+    const auto run = [&](bool rightClick)
+    {
+        TabView view(gpu);
+        size_t moves = 0u;
+        view.tabs->SetOnTabReordered([&](size_t, size_t) { ++moves; });
+        Check(BringStripTo(view, StripState::Gliding), "tab reorder glide: a tab glides in the drag");
+        const float drawn = view.Drawn(1u);
+        if (rightClick)
+        {
+            Check(! view.tabs->OnMouseDown(view.Host(), view.At(view.Past(2u)), true, MK_LBUTTON | MK_RBUTTON) &&
+                      ! view.tabs->OnMouseUp(view.Host(), view.At(view.Past(2u)), true, MK_LBUTTON),
+                  "tab reorder glide: a right click during a drag is not the TabControl's");
+        }
+        Check(view.Drawn(1u) == drawn && view.Rest(1u) < view.rest[1].left && moves == 0u, "tab reorder glide: a right release leaves the glide where it was");
+        view.Advance(16u);
+        std::vector<std::vector<uint8_t>> frames;
+        frames.push_back(view.Pixels());
+        view.Settle();
+        frames.push_back(view.Pixels());
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(2u)), false, 0u));
+        Check(moves == 1u && view.Model() == L"Bravo,Charlie,Alpha,Delta", "tab reorder glide: the left release drops once");
+        view.Frame();
+        view.Settle();
+        frames.push_back(view.Pixels());
+        return frames;
+    };
+    Check(run(true) == run(false), "tab reorder glide: a right click during a drag changes no pixel");
+}
+
 // The same causes with an application that keeps the TabControl: a landing asks no repaint itself, so the cause's own must cover
 // the whole control. The last case has no cause that repaints: reordering turned off under reduced motion with the slot back
 // home, where nothing but the landing changes the picture.
@@ -1516,6 +1549,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideEveryEndLeavesNothing", &TestTabReorderGlideEveryEndLeavesNothing},
     {L"TestTabReorderGlideHitTestingReadsRest", &TestTabReorderGlideHitTestingReadsRest},
     {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideRightReleaseLeavesTheGlide", &TestTabReorderGlideRightReleaseLeavesTheGlide},
     {L"TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing", &TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing},
     {L"TestTabReorderGlideReleaseClosesOnlyThePressedTab", &TestTabReorderGlideReleaseClosesOnlyThePressedTab},
     {L"TestTabReorderGlideCallbackNamesTheMovedTab", &TestTabReorderGlideCallbackNamesTheMovedTab},

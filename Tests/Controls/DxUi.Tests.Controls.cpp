@@ -1936,7 +1936,6 @@ void TestTabControlReorderEndsLetTheApplicationRetireTheTabs()
     using namespace DxUi;
     const std::pair<const char*, void (*)(TabControl&, ControlHost&, D2D1_POINT_2F)> ends[]{
         {"the drop", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F at) { static_cast<void>(tabs.OnMouseUp(host, at, false, 0u)); }},
-        {"a right button's release", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F at) { static_cast<void>(tabs.OnMouseUp(host, at, true, 0u)); }},
         {"Escape", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F) { static_cast<void>(tabs.OnKeyDown(host, VK_ESCAPE, 0u)); }},
         {"reordering turned off", [](TabControl& tabs, ControlHost&, D2D1_POINT_2F) { tabs.SetTabReorderingEnabled(false); }},
     };
@@ -2221,6 +2220,60 @@ void TestTabControlChangesThatEndADragReadTheTabsAgain()
     retitled.onCaptureChanged = [](TabCaptureScene& s) { s.tabs->RemoveTab(3u); };
     retitled.tabs->SetTabTitle(3u, L"A longer title");
     Require(retitled.Model() == L"Alpha,Bravo,Charlie", "tab capture: a tab retitled while the application removes it");
+}
+
+// A second mouse button pressed and released while a tab is dragged leaves the drag alone: the gesture, the capture and the
+// preview go on, and the left button's release drops once. The messages are sent to a real window that never takes the focus.
+void TestTabControlRightClickLeavesATabGestureAlone()
+{
+    using namespace DxUi;
+    {
+        TabCaptureScene scene;
+        scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, scene.At(0u));
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, past);
+        const D2D1_RECT_F alpha   = scene.tabs->DebugGetTabRect(0u);
+        const D2D1_RECT_F bravo   = scene.tabs->DebugGetTabRect(1u);
+        const auto previewIsShown = [&]
+        {
+            return scene.tabs->DebugGetTabRect(0u).left == alpha.left && scene.tabs->DebugGetTabRect(1u).left == bravo.left && bravo.left < alpha.left &&
+                   GetCapture() == scene.window.Hwnd() && scene.window.Host().GetCapturedControl() == scene.tabs && scene.moves.empty();
+        };
+        Require(previewIsShown(), "second button: the drag shows its preview and holds the capture");
+        scene.captureChanges = 0u;
+        SendTabPointer(scene.window, WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, past);
+        Require(previewIsShown(), "second button: a right press leaves the drag alone");
+        SendTabPointer(scene.window, WM_RBUTTONUP, MK_LBUTTON, past);
+        Require(previewIsShown() && scene.captureChanges == 0u, "second button: a right release leaves the drag, its capture and its preview");
+        // The drag still follows the pointer.
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, scene.At(2u, 4.0f));
+        SendTabPointer(scene.window, WM_LBUTTONUP, 0u, past);
+        Require(scene.moves == std::vector<std::pair<size_t, size_t>>{{0u, 2u}} && scene.Model() == L"Bravo,Charlie,Alpha,Delta" &&
+                    GetCapture() != scene.window.Hwnd() && ! scene.window.Host().GetCapturedControl(),
+                "second button: the left release drops once and lets the capture go");
+    }
+    // A press on a close button and a press on a tab that has not moved go on too.
+    for (const bool closeButton : {true, false})
+    {
+        TabCaptureScene scene;
+        std::wstring closed;
+        scene.tabs->SetFocusable(false);
+        EqualClosableTabs(*scene.tabs, true, closed);
+        const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, closeButton);
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+        SendTabPointer(scene.window, WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, over);
+        SendTabPointer(scene.window, WM_RBUTTONUP, MK_LBUTTON, over);
+        Require(GetCapture() == scene.window.Hwnd(), "second button: the press keeps its capture");
+        SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+        Require(closed == (closeButton ? L"Tab 3" : L"") && scene.moves.empty(), "second button: the left release acts on the pressed tab");
+    }
+    // A right click with no gesture is not the TabControl's.
+    TabCaptureScene idle;
+    idle.tabs->SetFocusable(false);
+    SendTabPointer(idle.window, WM_RBUTTONDOWN, MK_RBUTTON, idle.At(1u));
+    SendTabPointer(idle.window, WM_RBUTTONUP, 0u, idle.At(1u));
+    Require(idle.tabs->GetSelectedIndex() == 0u && GetCapture() != idle.window.Hwnd(), "second button: a right click alone selects and holds nothing");
 }
 
 #if defined(_DEBUG)
@@ -5034,6 +5087,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlKeyboardReorderReadsTheTabsAfterTheHeldPress);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton);
     DXUI_RUN_TEST(TestTabControlReorderEndsLetTheApplicationRetireTheTabs);
+    DXUI_RUN_TEST(TestTabControlRightClickLeavesATabGestureAlone);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);

@@ -13595,18 +13595,16 @@ void TabControl::OnCaptureLost(ControlHost& host)
 
 bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
 {
+    // Only the left button holds a gesture: the release of a second button pressed during it leaves the gesture, the capture and
+    // the strip's preview to the left button's own release, as the window host does.
+    if (rightButton)
+        return false;
+
     // A window is told that its capture went (WM_CAPTURECHANGED), where the application may destroy the control.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     host.ReleaseMouseCapture();
     if (lifetime.expired())
         return false;
-
-    if (rightButton)
-    {
-        _headerGesture.Reset();
-        EndReorderGlideDrag();
-        return false;
-    }
 
     if (IsTabReorderPreviewShown())
     {
