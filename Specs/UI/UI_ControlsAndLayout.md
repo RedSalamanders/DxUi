@@ -590,7 +590,14 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   the tab lands where it started. Escape while the control has the focus (the key is handled), losing the capture,
   `SetTabReorderingEnabled(false)`, a tab added, removed, hidden, shown, retitled or made closable or not, the control
   disabled, hidden or leaving its host, and a DPI, density, flow-direction or bounds change end the drag with the order
-  unchanged and no callback. During an active drag no hover highlight follows the pointer, no tooltip is scheduled (a
+  unchanged and no callback. A release acts on the tab that was pressed, found again by its identity, or on nothing: the
+  application may change the tabs while the button is held, and a tab that slid under the pointer is neither closed nor
+  selected. A press on a tab or on a close button outlives a change of the tabs that leaves its tab shown, and does
+  nothing when that tab is gone, hidden or no longer under the pointer. A change of the tabs or of the host, or
+  reordering turned off, made in a request of the release itself ends the drag as above: nothing is dropped. The left
+  button alone holds a gesture: a second button pressed and released during one changes nothing, and the gesture, its
+  capture and its preview go on to the left button's release. During an active drag no hover highlight follows the
+  pointer, no tooltip is scheduled (a
   shown one starts its hide delay), a move allocates nothing, a move within the slot invalidates nothing and a slot
   change invalidates the header band only: the selected chrome is drawn where the strip shows its tab without a
   preparation pass, which would repaint the whole control. While the pointer rests within 24 DIP of an overflowing
@@ -611,7 +618,11 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   other control motions.
   The application may destroy the control inside any request a drag's end, a landing or an auto-scroll tick makes (an
   embedded host calls `requestPreparation` at once): a landing asks no repaint of its own, the change that caused it
-  repaints the whole control, and nothing of the control is read after a request that can run the application's code.
+  repaints the whole control, and nothing of the control is read after a request that can run the application's code. The
+  same holds where a window is told that a gesture's capture went (`WM_CAPTURECHANGED`), at each release and at each
+  change of the tabs or of the control that ends a drag. There the application may also change the tabs or move the
+  control to another host: the tabs are read again, the callback's final index is the moved tab's when it is called, and
+  the host the control left is asked nothing more.
   The keyboard reorders too, only while reordering is enabled: Ctrl+Shift+Left and Ctrl+Shift+Right (Alt not held) move
   the selected tab to the place of the nearest visible tab on that side of the strip, mirrored in right-to-left, passing
   over hidden tabs and never wrapping. At the strip's end, with one visible tab, and while a drag shows its preview, the
