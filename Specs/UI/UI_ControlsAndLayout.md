@@ -955,8 +955,8 @@ the flight ends where the target is drawn at rest.
   and a host destroyed there leaves none of them on it, nor any of the children `ClearChildren` is taking out. A `PageHost`
   that goes from one host to another ends its transition before a page of it joins the next host. A host that is destroyed
   ends no change between two other places: a control on its way to another host still ends there. All this limits the harm;
-  it permits nothing: a callback must not destroy its own host ([hosting](../../docs/hosting.md)), and
-  `ControlHost::SetRoot` still reads a host destroyed while its new root joins it.
+  it permits nothing: an embedded view's preparation callback must not destroy the view
+  ([hosting](../../docs/hosting.md)), and `ControlHost::SetRoot` still reads a host destroyed while its new root joins it.
 
   `SetPage` refuses the page change when such code takes the `PageHost` out of its host, puts it in another, or takes it out
   and puts it back, between the end of the new page's attach and its installation, whether a transition was running or not.

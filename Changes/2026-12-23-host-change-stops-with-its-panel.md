@@ -1,10 +1,10 @@
 - A control whose attach or detach moves the panel it is in, or destroys the window or view, no longer leaves its
   siblings on the window or view the panel has left, and none of them reads the destroyed one afterwards. This holds
   for every panel, for the children `ClearChildren` takes out, for `PageHost` and for `Expander`.
-  - Destroying a window or view from inside one of its own callbacks stays forbidden (`docs/hosting.md`). When it
-    happens while a control joins or leaves it in `AddChild`, `TakeChild`, `SetPage` or `ClearChildren`, the library
-    no longer reads freed memory, and what outlives the window or view is on none. `ControlHost::SetRoot` is not
-    covered: it still reads a window or view destroyed while its new root joins.
+  - A view's preparation callback still must not destroy that view (`docs/hosting.md`). When a window or view is
+    destroyed all the same while a control joins or leaves it in `AddChild`, `TakeChild`, `SetPage` or
+    `ClearChildren`, these calls no longer read its freed memory, and what outlives it is on no window or view.
+    `ControlHost::SetRoot` is not covered: it still reads a window or view destroyed while its new root joins.
   - A `PageHost` taken out as it is hidden in the middle of an interrupted page transition, its view then destroyed,
     no longer has the page kept for that transition read the destroyed view. A `PageHost` that goes from one window
     or view straight to another ends its transition there, before its page joins the next one.
