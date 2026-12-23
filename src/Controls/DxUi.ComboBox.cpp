@@ -806,8 +806,11 @@ void ComboBox::OnHidden() noexcept
 
 void ComboBox::OnHoverChanged(ControlHost& host, bool hovered)
 {
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     Control::OnHoverChanged(host, hovered);
     MoveMotion(MotionField::Hover, hovered);
+    if (! lifetime.expired())
+        TagPickerHoverAccess::InnerHoverChanged(GetParent(), *this, host);
 }
 
 ComboBoxVisualStyle ComboBox::ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept

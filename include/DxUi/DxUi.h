@@ -5715,6 +5715,7 @@ private:
     void OnEnabledChanged(bool enabled) noexcept override;
     void OnHidden() noexcept override;
     void PropagateHost(ControlHost* host) noexcept override;
+    friend struct TagPickerHoverAccess;
     [[nodiscard]] bool FrameHoverWanted() const noexcept;
     void MoveFrameHover(bool hovered) noexcept;
     void LandFrameMotion() noexcept;
@@ -5733,7 +5734,8 @@ private:
     bool _syncingCombo = false;
     bool _frameHovered = false; // W5.4: the frame hover's target
     // A hover change the picker resolves at its next tick: one leaving the picker may be the pointer moving onto the inner box,
-    // whose hover the host gives it after, and the box's own hover changes reach the picker at its paint.
+    // whose hover the host gives it after, and the box's own hover changes reach the picker at its paint (one that lands: at
+    // once, TagPickerHoverAccess).
     mutable bool _frameHoverCheck   = false;
     mutable bool _frameFollowsFocus = false; // the picker repaints the frames of the inner box's focus motion
 };

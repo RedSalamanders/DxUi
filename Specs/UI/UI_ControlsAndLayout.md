@@ -553,7 +553,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     box (or back) starts no motion and the frame repaints nothing of its own. The host tells a hover change to the hovered
     control alone, so the inner box's own hover changes (the pointer straight onto the box from outside the picker, or off it)
     reach the picker only at the paint the host gives it for them (the picker paints its inner box's hover, below): the frame's
-    motion then starts at the picker's next tick, one frame after the change, from the look it had. Its focus is the inner
+    motion then starts at the picker's next tick, one frame after the change, from the look it had. A change of the inner
+    box's hover that lands at once (High Contrast, reduced motion that removes fades) does not wait for that paint: the box
+    tells the picker (`TagPickerHoverAccess`), whose hover lands in the same frame and asks no tick. Its focus is the inner
     box's own focus field, read through `ComboBoxMotionAccess` (no second motion): while it moves the picker asks its own
     frames. The Edit variant has no open look, so the list opening and closing changes nothing of the frame. Each frame
     repaints the picker's bounds and the library's paint reach as one rectangle, never the view. With the inner box's list

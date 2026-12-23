@@ -2457,6 +2457,14 @@ struct ComboBoxMotionAccess
     };
     [[nodiscard]] static ShownFocus Focus(const ComboBox& comboBox, const ControlHost& host) noexcept;
 };
+// A TagPicker's inner box telling the picker around it that its hover changed: the host tells a hover change to the hovered
+// control alone. A change that lands at once is the picker's at once, as its own is (TagPicker::OnHoverChanged), and asks no
+// tick; one that moves still reaches the picker at its paint.
+struct TagPickerHoverAccess
+{
+    // Last in the box's OnHoverChanged: the repaint it asks can run the application's code, which may destroy the picker.
+    static void InnerHoverChanged(Control* parent, const ComboBox& box, ControlHost& host) noexcept;
+};
 // W10.3: the placeholder of a cell whose row the model has not got (Pending) or could not get (Failed), derived from the
 // row's opaque fill and its text: a tint in ordinary contrast (the text over the fill at 10 %, 12 % in dark, 25 % on a
 // selected row; errorText at 20 % for a failed row), a 1 DIP outline and no fill in High Contrast (GrayText, the selection

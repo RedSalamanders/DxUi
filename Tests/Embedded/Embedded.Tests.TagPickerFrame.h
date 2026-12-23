@@ -122,10 +122,12 @@ struct PickerView
             static_cast<void>(view.DispatchKey(VK_SHIFT, false));
         }
     }
-    // The view's picture, painted whole (the probe installed on this thread, if any, freezes what it paints).
-    [[nodiscard]] std::vector<uint8_t> Capture()
+    // The view's picture, painted whole (the probe installed on this thread, if any, freezes what it paints); `whole` false
+    // paints only what the view was asked to.
+    [[nodiscard]] std::vector<uint8_t> Capture(bool whole = true)
     {
-        view.MarkDirty();
+        if (whole)
+            view.MarkDirty();
         Hr(view.Prepare(kViewWidth, kViewHeight, 96.0f), "W5.4 TagPicker capture prepare");
         gpu.Bind();
         Hr(view.Composite(gpu.context.get(), D3D11_VIEWPORT{0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight), 0.0f, 1.0f}),
@@ -825,6 +827,69 @@ inline void MeasureRepaintAllocations(GraphicsFixture& gpu)
     }
 }
 
+// High Contrast (its colors never mix) under each form of motion: the pointer from outside straight onto the inner box, onto a
+// tag, back and away. The first frame shows the frame's look for the pointer whole, as a whole paint does; the change asks no
+// tick, and the frames after it paint nothing.
+inline void TestInnerHoverLandsInHighContrast(GraphicsFixture& gpu)
+{
+    size_t failures = 0u;
+    for (const DxUi::MotionMode form : {DxUi::MotionMode::Full, DxUi::MotionMode::Reduce, DxUi::MotionMode::Remove})
+    {
+        PickerView scene(gpu, CatalogTheme::HighContrast, true);
+        scene.view.Controls().SetTheme(MakeCatalogTheme(CatalogTheme::HighContrast, form != DxUi::MotionMode::Full, form));
+        const D2D1_POINT_2F tag   = scene.Centre(scene.picker->DebugGetDisplayTagRect(0u));
+        const D2D1_POINT_2F onBox = scene.Centre(scene.picker->DebugGetInputRect());
+        scene.PointAt(kOutside);
+        scene.Settle();
+        const auto away = scene.Capture();
+        scene.PointAt(kPadding);
+        scene.Settle();
+        const auto hovered = scene.Capture();
+        scene.PointAt(kOutside);
+        scene.Settle();
+        Check(scene.Hash(away) != scene.Hash(hovered), "High Contrast: the TagPicker's frame shows its hover");
+        struct Move
+        {
+            const char* name;
+            D2D1_POINT_2F to;
+            bool over;
+        };
+        for (const Move& move : {Move{"outside -> box", onBox, true},
+                                 Move{"box -> outside", kOutside, false},
+                                 Move{"outside -> tag", tag, true},
+                                 Move{"tag -> box", onBox, true},
+                                 Move{"box -> tag", tag, true},
+                                 Move{"tag -> outside", kOutside, false}})
+        {
+            ProbeScope probe;
+            const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+            scene.PointAt(move.to);
+            const bool asked = scene.Holds(scene.picker);
+            // The change's own frame, with no tick before it, read as it was painted.
+            const auto first = scene.Capture(false);
+            const bool again = scene.Holds(scene.picker);
+            const DxUi::Detail::WorkCounterScope counted;
+            for (int frame = 0; frame < 4; ++frame)
+                scene.Frame();
+            const uint64_t painted = counted.Delta().frame.pixelsPainted;
+            const uint64_t ticked  = DxUi::Detail::Work().frame.tickCalls - ticks;
+            const auto whole       = scene.Capture();
+            const uint32_t border  = scene.Pixel(whole, 8u, 40u);
+            const bool landed      = first == whole && border == scene.Pixel(move.over ? hovered : away, 8u, 40u);
+            const size_t starts    = probe.probe.CountFor(*scene.picker);
+            if (asked || again || painted != 0u || ticked != 0u || ! landed || starts != 0u)
+            {
+                std::cout << "  [High Contrast inner hover] motion form " << static_cast<int>(form) << ", " << move.name << ": tick asked at the change "
+                          << asked << ", by its paint " << again << ", ticks " << ticked << ", pixels painted after the first frame " << painted
+                          << ", first frame landed " << landed << ", starts " << starts << '\n';
+                ++failures;
+            }
+        }
+    }
+    Check(failures == 0u, "High Contrast: a hover reaching the TagPicker through its inner box lands in its first frame and asks no tick");
+    std::cout << "PASS the TagPicker's inner hover lands in High Contrast without a tick\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestFrameAtRestPixels(gpu);
@@ -833,6 +898,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestFrameMotionRepaints(gpu);
     TestFrameLandings(gpu);
     TestLandingsLetTheApplicationRetireThePicker(gpu);
+    TestInnerHoverLandsInHighContrast(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -852,6 +918,8 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestFrameLandings(gpu);
     else if (name == L"retire")
         TestLandingsLetTheApplicationRetireThePicker(gpu);
+    else if (name == L"high-contrast")
+        TestInnerHoverLandsInHighContrast(gpu);
     else if (name == L"allocations")
         MeasureRepaintAllocations(gpu);
     else

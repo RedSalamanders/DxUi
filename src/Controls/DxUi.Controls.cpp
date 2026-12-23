@@ -9443,8 +9443,8 @@ void TagPicker::Paint(ControlHost& host) const
     const bool comboOpen      = _combo && _combo->IsPopupOpen();
     // W5.4: the frame's fill and border at the frame hover's progress (the picker's own) and the inner box's focus progress (its
     // own field), each color mixed in the space of its ends at rest; at rest, the Edit style of the frame hover's target and the
-    // box's focus, as before. A hover the picker has not taken up yet (the inner box's, which reaches it here) is resolved at its
-    // next tick, and a focus motion of the box asks the picker's frames.
+    // box's focus, as before. A hover the picker has not taken up yet (the inner box's, which reaches it here unless it landed at
+    // once, TagPickerHoverAccess) is resolved at its next tick, and a focus motion of the box asks the picker's frames.
     const ComboBoxMotionAccess::ShownFocus focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host) : ComboBoxMotionAccess::ShownFocus{};
     const bool hoverPending                      = FrameHoverWanted() != _frameHovered;
     // Only a paint of the picker on its own host asks anything: a picture painted outside it (a removed child's, a page's) and
@@ -9456,8 +9456,8 @@ void TagPicker::Paint(ControlHost& host) const
         if (focus.moving && ! std::exchange(_frameFollowsFocus, true))
             static_cast<void>(Detail::AnimatedAssignmentDetail::RequestWake(host, *this, Detail::AnimationClockUs(host.GetAnimationTickMs()), *focus.moving));
     }
-    // A pending hover that would land (reduced motion, hidden, disabled, before the first paint) is drawn at once, as before; one
-    // that moves is drawn from where it was until the tick starts it.
+    // A pending hover that would land (the list open, or a theme that lands it turned in since) is drawn at once; one that moves is
+    // drawn from where it was until the tick starts it.
     const bool hoverLands = hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::ColorChangeLandsAtOnce(&host, *this));
     const float hoverRest = (hoverLands ? FrameHoverWanted() : _frameHovered) ? 1.0f : 0.0f;
     const float hover =
@@ -9693,6 +9693,13 @@ void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
     }
     if (FrameHoverWanted() != _frameHovered && ! std::exchange(_frameHoverCheck, true))
         MotionScheduleAccess::RequestOnce(host, *this);
+}
+
+void TagPickerHoverAccess::InnerHoverChanged(Control* parent, const ComboBox& box, ControlHost& host) noexcept
+{
+    auto* const picker = dynamic_cast<TagPicker*>(parent);
+    if (picker && picker->_combo == &box && picker->GetHost() == &host && Detail::ColorChangeLandsAtOnce(&host, *picker))
+        picker->MoveFrameHover(picker->FrameHoverWanted());
 }
 
 void TagPicker::OnEnabledChanged(bool enabled) noexcept
