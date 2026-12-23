@@ -1714,9 +1714,15 @@ inline void TestTooltipFadeLandsOnAViewNotShown(GraphicsFixture& gpu)
             Check(*change.text ? host.SetTooltip(change.text, origin) : host.ClearTooltip(), "W5.4 tooltip: the change while not shown");
             require(host.HasTooltip() == (*change.text != L'\0'), "the state changes at once");
             size_t started = 0u;
+            size_t landed  = 0u;
             for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
-                started += probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed ? 1u : 0u;
+                if (probe.starts[index].token == MotionToken::CurveFade)
+                    ++(probe.starts[index].landed ? landed : started);
             require(started == 0u, "no fade starts");
+            // New text while the tooltip shows moves nothing, on any view (it replaces the old text at the opacity shown), so
+            // it records no landing; the show and the hide record one each.
+            const bool newText = std::string_view(change.name) == "new text";
+            require(landed == (newText ? 0u : 1u), "the show and the hide land once, new text has nothing to land");
             require(View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "nothing is asked for while not shown");
             require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is held for the show");
             require(DxUi::Detail::Work().frame.tickCalls == ticks, "nothing is ticked while not shown");
@@ -1735,5 +1741,136 @@ inline void TestTooltipFadeLandsOnAViewNotShown(GraphicsFixture& gpu)
     DxUi::Detail::InstallMotionProbe(previous);
     Check(held, "W5.4: a tooltip that changes on a view not shown lands at the change");
     std::cout << "PASS a tooltip change on a view not shown lands at once\n";
+}
+
+// A tooltip whose fade is moving when its view loses its size (a preparation of no size) lands at that call, as when the view
+// is hidden: the block is released there (a hide's leaving picture with it), nothing is asked for or ticked while the view
+// has no size, and the first frame at a real size draws the end state. A tooltip still waiting to show is kept: a view of no
+// size is paused, where a hidden one drops it (Embedded.Tests.AnimationRequest.h proves both for a show with no fade).
+inline void TestTooltipFadeLandsWhenAViewLosesItsSize(GraphicsFixture& gpu)
+{
+    constexpr Row kScene = {"Tooltip fade on a view that loses its size", MotionToken::CurveFade, [](DxUi::Panel& parent) -> DxUi::Control* {
+        return parent.AddChild<DxUi::Button>(L"Under the tooltip");
+    }, None, [](Scene&, bool) {}};
+    Scene scene;
+    Build(scene, kScene, gpu);
+    scene.control->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+    Settle(scene, 300u);
+    DxUi::ControlHost& host = scene.port->Controls();
+    host.DebugSetTooltipHoverTimeForTest(400u);
+    const D2D1_POINT_2F origin{20.0f, 4.0f};
+    using Request = DxUi::EmbeddedAnimationRequest::Kind;
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+    // The fade starts the probe recorded: those whose block still holds a value, and those whose block was released (landed).
+    const auto fades = [&probe](bool released) noexcept
+    {
+        size_t found = 0u;
+        for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+            found += probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed &&
+                             (probe.starts[index].field == nullptr) == released
+                         ? 1u
+                         : 0u;
+        return found;
+    };
+    const auto loseSize = [&]() { Hr(View(scene).Prepare(0u, 0u), "W5.4 tooltip: the view loses its size"); };
+
+    // What a view of no size keeps with no tooltip at all: the leaving picture's layout is measured against it.
+    loseSize();
+    const uint64_t layoutsWithoutTooltip = View(scene).GetStatistics().retainedTextLayouts;
+    Settle(scene, 100u);
+
+    enum class Case : uint8_t
+    {
+        Show,
+        Hide,
+        HideWithAShowWaiting
+    };
+    for (const Case change : {Case::Show, Case::Hide, Case::HideWithAShowWaiting})
+    {
+        const bool waiting     = change == Case::HideWithAShowWaiting;
+        const char* const name = change == Case::Show ? "show" : waiting ? "hide with a show waiting" : "hide";
+        const auto require     = [&](bool condition, const char* what)
+        {
+            if (! condition)
+            {
+                std::cout << "  tooltip " << name << " moving when the view loses its size: " << what << '\n';
+                held = false;
+            }
+        };
+        if (waiting)
+        {
+            Check(host.SetTooltip(L"Help", origin), "W5.4 tooltip: shown before the hide");
+            Settle(scene, 300u);
+        }
+        probe.Clear();
+        Check(change == Case::Show ? host.SetTooltip(L"Help", origin) : host.ClearTooltip(), "W5.4 tooltip: the change at a real size");
+        if (waiting)
+            Check(host.SetTooltipDelayed(L"Next help", origin), "W5.4 tooltip: the next one waits to show");
+        Settle(scene, 48u);
+        // The fade is moving: its block is alive, its opacity is between its ends, and the schedule asks for every frame.
+        const auto* const field = probe.count != 0u ? static_cast<const DxUi::Detail::MotionValue*>(probe.starts[0].field) : nullptr;
+        const float opacity     = field ? field->SampleAt(DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs())).value : -1.0f;
+        require(fades(false) == 1u && opacity > 0.0f && opacity < 1.0f && host.DebugGetFrameScheduleWakeForTest().kind == 1u, "the fade is moving before it");
+        require(View(scene).GetAnimationRequest().kind == Request::Continuous, "the application was asked for every frame");
+
+        const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+        const uint64_t ticks     = DxUi::Detail::Work().frame.tickCalls;
+        const uint64_t dropped   = DxUi::Detail::Work().frame.tooltipShowsDropped;
+        loseSize();
+        require(fades(false) == 0u && fades(true) == 1u && probe.count == 1u, "the fade lands at the call, once, and no other starts");
+        require(host.HasTooltip() == (change == Case::Show), "the state is the one the change made");
+        if (change != Case::Show)
+            require(View(scene).GetStatistics().retainedTextLayouts == layoutsWithoutTooltip, "the leaving picture is released at the call");
+        // Kinds: 0 none, 1 every frame, 2 a deadline (the waiting show's, held while the view has no size).
+        const uint8_t restKind = waiting ? 2u : 0u;
+        require(host.DebugGetFrameScheduleWakeForTest().kind == restKind, "the schedule holds nothing for the fade");
+        for (size_t step = 0u; step < 3u; ++step)
+        {
+            scene.clockMs += 16u;
+            require(View(scene).GetAnimationRequest().kind == Request::None && View(scene).AdvanceAnimation(scene.clockMs).kind == Request::None,
+                    "nothing is asked for while the view has no size");
+            loseSize();
+        }
+        require(probe.count == 1u && fades(true) == 1u, "a later preparation of no size lands nothing");
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, "nothing is ticked while the view has no size");
+        require(DxUi::Detail::Work().frame.tooltipShowsDropped == dropped && (host.DebugGetPendingTooltipText() == L"Next help") == waiting,
+                "a tooltip waiting to show is kept");
+
+        scene.clockMs += 16u;
+        Frame(scene, "W5.4 tooltip: first frame at a real size");
+        const std::vector<uint8_t> first = ReadPrepared(scene, gpu);
+        require(View(scene).GetAnimationRequest().kind == (waiting ? Request::Deadline : Request::None), "no frame is asked for at a real size");
+        Settle(scene, 200u); // less than the waiting show's delay
+        require(first == ReadPrepared(scene, gpu), "the first frame at a real size draws the end state");
+        require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks, "no fade tick follows");
+        if (waiting)
+        {
+            Settle(scene, 700u);
+            require(host.GetTooltipText() == L"Next help", "the waiting tooltip shows once its delay has passed at a real size");
+            static_cast<void>(host.ClearTooltip());
+            Settle(scene, 300u);
+        }
+    }
+
+    // The application last heard "every frame", and does not read the request while the view has no size: a later deadline,
+    // sooner than the nothing that is left, still wakes it.
+    Check(host.SetTooltip(L"Help", origin), "W5.4 tooltip: a show before the size is lost unread");
+    Settle(scene, 48u);
+    loseSize();
+    Frame(scene, "W5.4 tooltip: a frame at a real size, its request unread");
+    const bool clean = ! View(scene).NeedsPreparation();
+    Check(host.BeginTooltipHideDelay(1'000u), "W5.4 tooltip: a hide deadline from rest");
+    if (! clean || ! View(scene).NeedsPreparation())
+    {
+        std::cout << "  tooltip fade landed by a lost size: a later deadline does not wake the application (clean before it " << clean << ")\n";
+        held = false;
+    }
+
+    host.DebugSetTooltipHoverTimeForTest(std::nullopt);
+    DxUi::Detail::InstallMotionProbe(previous);
+    Check(held, "W5.4: a tooltip's fade that moves when an embedded view loses its size lands at that call");
+    std::cout << "PASS a tooltip fade lands when the view loses its size\n";
 }
 } // namespace ControlMotionCatalog

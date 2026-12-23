@@ -1057,6 +1057,13 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             _host._root->OnHidden();
         if (! preparationIsCurrent())
             return E_ABORT;
+        // W5.4: a tooltip's fade in flight lands with the size, as when the view is hidden, and the schedule forgets the frames
+        // it asked for. A tooltip still waiting to show is kept: the view is paused, and its delay goes on at the next size.
+        if (s.zeroSized && ! wasZeroSized && _host._tooltipLayer.IsFading())
+        {
+            _host._tooltipLayer.LandFade();
+            _host.OnTooltipScheduleChanged();
+        }
         return S_FALSE;
     }
     if (! std::isfinite(dpi) || dpi < 48 || dpi > 768 || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)

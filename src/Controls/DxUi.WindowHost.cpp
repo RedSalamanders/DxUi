@@ -3032,7 +3032,8 @@ bool ControlHost::MarkTooltipTargetStale() noexcept
 void ControlHost::DropPendingTooltipShowWhileHidden() noexcept
 {
     // W5.4: every way a host is seen hidden ends here; the tooltip picture's fade lands with it (no tick for a picture nobody
-    // sees; each caller reads its schedule after this), and the frame that shows the host again is whole.
+    // sees; each caller reads its schedule after this), and the frame that shows the host again is whole. An embedded view
+    // that loses its size is paused, not hidden: EmbeddedHost::Prepare lands the fade there and keeps the pending show.
     _tooltipLayer.LandFade();
     const auto deadline = _tooltipLayer.GetPendingDeadline();
     if (! deadline || ! deadline->show)
