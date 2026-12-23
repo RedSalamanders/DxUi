@@ -4353,11 +4353,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - [x] Still to correct: the `ComboBox` page's list highlight "at once … under reduced motion", false under
               `Reduce` (given to the worker of the hovered fields, which edits that line). Corrected on 23 December
               2026 with the hovered fields' follow-up (`cef2faab3`): the page names the `Remove` form.
-            - [ ] Left for the conductor, after the dragged tab's picture is on this branch (its worker edits those
+            - [x] Left for the conductor, after the dragged tab's picture is on this branch (its worker edits those
               declarations): ONE comment of the `TabControl`'s page change in the public header (its `Lands` case) says
               "reduced motion" where the code asks the `Remove` form only; under `Reduce` the content cross-fades. The
               other comment the review named (the selection's move) is true: read by the conductor on 23 December 2026,
-              it asks the movement class, which lands under both forms.
+              it asks the movement class, which lands under both forms. Corrected by the conductor on 23 December 2026
+              (`dbbe524cd`, two comment lines, done before the picture since its branch does not touch them): the
+              `Lands` case names the `Remove` form, and the block says that the fade takes `curve.fade` under `Reduce`.
+              The format check passes; the next build compiles it.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
