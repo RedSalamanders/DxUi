@@ -2697,7 +2697,7 @@ struct HostChange final
     const ControlHost* left;
     ControlHost* joined;
     // Of a move: `control` stands on the host it joins; and the move is over, its control having been told of another host since, or
-    // one of the two hosts being destroyed.
+    // the host it joins being destroyed, or the one it leaves before it has arrived.
     bool arrived    = false;
     bool superseded = false;
     // Of a walk: the children it holds itself while they leave (Panel::ClearChildren), in no tree and no longer the container's.

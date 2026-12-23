@@ -4520,7 +4520,9 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
     {
         if (move->left != &host && move->joined != &host)
             continue;
-        move->superseded = true;
+        // A control that has reached the host it joins stays there when only the host it left goes: the rest of its join is done.
+        if (! move->arrived || move->joined == &host)
+            move->superseded = true;
         if (! move->lifetime.expired())
             release(*move->control);
     }

@@ -1195,6 +1195,43 @@ inline void TestClearedChildGoesWithTheHost(GraphicsFixture& gpu)
     }
 }
 
+// A control that asked for a tick goes straight to another host, whose request destroys the host it left: it is on the next host by
+// then, and the rest of its join is done. That host counts it among the controls whose hit testing it cannot see, and so reuses no
+// hit result.
+inline void TestJoinIsWholeWhenOnlyTheHostLeftGoes(GraphicsFixture& gpu)
+{
+    std::string failures;
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        Scene other(gpu);
+        auto left          = std::make_unique<Scene>(gpu);
+        auto* const moved  = left->Branch<MovedPanel>();
+        auto* const ticked = moved->AddChild<WalkHook>();
+        ticked->SetBounds(D2D1::RectF(0.0f, 0.0f, 100.0f, 30.0f)); // a control of no size is not ticked
+        left->Settle();
+        left->view.Controls().RequestAnimation(*ticked);
+        Quiet(other);
+        other.act                                  = [&left] { left.reset(); };
+        other.pass                                 = request;
+        other.armed                                = true;
+        moved->instead                             = &other.view.Controls();
+        const std::unique_ptr<DxUi::Control> taken = left->root->TakeChild(0u);
+        other.armed                                = false;
+        other.act                                  = nullptr;
+        // The panel and its child are both of a type of the application.
+        if (! StandsWholeOn(*moved, moved->instead) || moved->instead->DebugGetUnreportedHitControlCount() != 2u)
+            failures += " " + std::to_string(request + 1u);
+        moved->instead = nullptr;
+        moved->PropagateHost(nullptr);
+        if (left)
+            break;
+    }
+    std::cout << "attach, the host left destroyed as a control joins another: " << request << " requests\n";
+    Check(request > 0u && request < 16u, "the host that is joined makes a request, and an end of them");
+    Check(failures.empty(), ("a control that has reached its next host joins it whole; the requests:" + failures).c_str());
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -1235,6 +1272,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestHostLeftGoesAsAPageHostWithAnOutgoingPageJoins",
      [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsOutgoingPage); }},
     {L"TestClearedChildGoesWithTheHost", &TestClearedChildGoesWithTheHost},
+    {L"TestJoinIsWholeWhenOnlyTheHostLeftGoes", &TestJoinIsWholeWhenOnlyTheHostLeftGoes},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 
