@@ -1042,10 +1042,10 @@ the flight ends where the target is drawn at rest.
   that has not goes to no host first, and only the move of its container, or the attach that is running, then brings it to
   the next host. When the host it joins is destroyed, a control that has reached it goes to no host, and one that has not
   stays where it was. A child then follows its container, as above. Where a `PropagateHost` override keeps such a
-  "no host" from the library, the library takes the control it was releasing off the destroyed host by its own step,
-  and that control's logical children after it. It reaches no override below a control that passed the call on, nor a
-  child that is not a logical one (the content of a collapsed `Expander`), and it runs nothing of what a derived
-  control does after its base call: an override must still pass the call on each time.
+  "no host" from the library, the library takes that control off the destroyed host by its own step. It does so for a
+  control that is itself changing host, and at any depth below one, also below a control that passed the call on and in
+  a collapsed `Expander`, whose content is no logical child. It runs nothing of what a derived control does after its
+  base call: an override must still pass the call on each time.
 
   A rich title that a control was showing as a tooltip is closed when that control's own leaving reaches the host, and
   stays closed when the control is put back on the host it was leaving: the pointer's next move over the titled element

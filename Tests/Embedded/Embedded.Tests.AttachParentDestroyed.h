@@ -1327,7 +1327,8 @@ inline void TestJoinIsWholeWhenThePanelIsOutAndBack(GraphicsFixture& gpu)
     Check(failures.empty(), ("a control whose panel is out and back while it joins has joined whole; the two requests:" + failures).c_str());
 }
 
-// A type of the application whose override keeps from the library a "no host" that comes while another host change of it runs.
+// A type of the application whose override keeps from the library a "no host" that comes while another host change of it runs, or
+// every one.
 template <typename TBase> struct KeepsNoHost final : public TBase
 {
     KeepsNoHost()                              = default;
@@ -1340,7 +1341,7 @@ template <typename TBase> struct KeepsNoHost final : public TBase
     }
     void PropagateHost(DxUi::ControlHost* host) noexcept override
     {
-        if (! host && moving)
+        if (! host && (moving || always))
         {
             ++kept;
             return;
@@ -1352,6 +1353,7 @@ template <typename TBase> struct KeepsNoHost final : public TBase
             moving = false;
     }
     bool moving = false;
+    bool always = false;
     size_t kept = 0u;
 };
 // The host is destroyed by a request made as such a control leaves it: neither the control nor its children name that host afterwards,
@@ -1389,6 +1391,80 @@ template <typename TBase> void TestHostGoesWithADetachKeptFromTheLibrary(Graphic
     }
     std::cout << "attach, the host destroyed with a detach kept from the library: " << request << " requests, " << kept << " kept\n";
     Check(request > 0u && request < 16u && kept > 0u, "the control that leaves makes a request, and an end of them; it keeps a detach");
+}
+// Where a panel that keeps a detach stands in a tree that joins the host.
+enum class KeptBelow : uint8_t
+{
+    WalkingInAnExpander, // a collapsed Expander's content, no logical child, which keeps the detach only while its own join runs
+    PassingPanel,        // a child of a plain panel, which passes the call on; it keeps every detach
+    PassingExpander,     // a collapsed Expander's content; it keeps every detach
+    WalkingOutOfTheTree, // the request takes it out of its panel first, which it keeps: only its own running join still names it
+};
+// Each request of the join destroys the host: no control of the tree names it afterwards, the panel that kept its detach included.
+inline void TestHostGoesWithADetachKeptBelow(GraphicsFixture& gpu, KeptBelow place)
+{
+    std::string failures;
+    size_t request = 0u;
+    size_t kept    = 0u;
+    for (; request < 64u; ++request)
+    {
+        auto scene         = std::make_unique<Scene>(gpu);
+        const auto top     = std::make_unique<MovedPanel>();
+        const bool inPanel = place == KeptBelow::PassingPanel || place == KeptBelow::WalkingOutOfTheTree;
+        using Keeper       = KeepsNoHost<DxUi::Panel>;
+        auto* const holder = inPanel ? top->AddChild<DxUi::Panel>() : nullptr;
+        auto* const keeper = holder ? holder->AddChild<Keeper>() : top->AddChild<DxUi::Expander>()->SetContent<Keeper>();
+        keeper->always     = place == KeptBelow::PassingPanel || place == KeptBelow::PassingExpander;
+        keeper->AddChild<JoinProbe>();
+        top->AddChild<JoinProbe>(); // joins last: its requests come when the panel has joined whole
+        std::unique_ptr<DxUi::Control> taken;
+        scene->Settle();
+        scene->act = [&]
+        {
+            if (place == KeptBelow::WalkingOutOfTheTree)
+                taken = holder->TakeChild(0u);
+            scene.reset();
+        };
+        scene->pass  = request;
+        scene->armed = true;
+        top->PropagateHost(&scene->view.Controls());
+        if (scene)
+        {
+            scene->armed   = false;
+            scene->act     = nullptr;
+            keeper->always = false;
+            top->PropagateHost(nullptr);
+            break;
+        }
+        kept += keeper->kept;
+        if (taken)
+            static_cast<void>(holder->CompactChildren()); // the empty slot it left
+        if (! StandsWholeOn(*top, nullptr) || (taken && ! StandsWholeOn(*taken, nullptr)))
+            failures += " " + std::to_string(request + 1u);
+    }
+    std::cout << "attach, the host destroyed with a detach kept below (" << static_cast<int>(place) << "): " << request << " requests, " << kept
+              << " kept, left on the host after:" << failures << std::endl;
+    Check(request > 0u && request < 64u && kept > 0u, "the tree that joins makes a request, and an end of them; its panel keeps a detach");
+    Check(failures.empty(), ("a tree that joins a host destroyed meanwhile is whole on no host; the requests:" + failures).c_str());
+}
+// ClearChildren still holds a panel that has left, with a control below it that kept its detach, when the next child destroys the host.
+inline void TestHostGoesWithADetachKeptBelowAClearedChild(GraphicsFixture& gpu)
+{
+    auto scene          = std::make_unique<Scene>(gpu);
+    auto* const cleared = scene->Branch<DxUi::Panel>();
+    auto* const keeper  = cleared->AddChild<DxUi::Panel>()->AddChild<KeepsNoHost<DxUi::Panel>>();
+    keeper->always      = true;
+    keeper->AddChild<JoinProbe>();
+    size_t kept                            = 0u;
+    bool whole                             = false;
+    cleared->AddChild<WalkHook>()->onLeave = [&]
+    {
+        kept = keeper->kept;
+        scene.reset();
+        whole = StandsWholeOn(*keeper, nullptr);
+    };
+    cleared->ClearChildren();
+    Check(! scene && kept == 1u && whole, "a control that kept its detach below a cleared child is on no host once the host is gone");
 }
 
 // A rich editor put back on its host by a request made as it leaves: the title it was showing as a tooltip is closed, as for an editor
@@ -1494,6 +1570,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestJoinIsWholeWhenThePanelIsOutAndBack", &TestJoinIsWholeWhenThePanelIsOutAndBack},
     {L"TestHostGoesWithAControlsKeptDetach", &TestHostGoesWithADetachKeptFromTheLibrary<DxUi::Control>},
     {L"TestHostGoesWithAPanelsKeptDetach", &TestHostGoesWithADetachKeptFromTheLibrary<DxUi::Panel>},
+    {L"TestHostGoesWithACollapsedContentsKeptDetach", [](GraphicsFixture& gpu) { TestHostGoesWithADetachKeptBelow(gpu, KeptBelow::WalkingInAnExpander); }},
+    {L"TestHostGoesWithADetachKeptBelowAPassingPanel", [](GraphicsFixture& gpu) { TestHostGoesWithADetachKeptBelow(gpu, KeptBelow::PassingPanel); }},
+    {L"TestHostGoesWithADetachKeptBelowAPassingExpander", [](GraphicsFixture& gpu) { TestHostGoesWithADetachKeptBelow(gpu, KeptBelow::PassingExpander); }},
+    {L"TestHostGoesWithAWalkingPanelTakenOut", [](GraphicsFixture& gpu) { TestHostGoesWithADetachKeptBelow(gpu, KeptBelow::WalkingOutOfTheTree); }},
+    {L"TestHostGoesWithADetachKeptBelowAClearedChild", &TestHostGoesWithADetachKeptBelowAClearedChild},
     {L"TestRichTitlePutBackAsItLeavesIsClosed", &TestRichTitlePutBackAsItLeavesIsClosed},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };

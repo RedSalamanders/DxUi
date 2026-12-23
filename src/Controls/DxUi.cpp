@@ -4505,14 +4505,33 @@ struct RunningAttach final
 thread_local RunningAttach* t_runningAttach = nullptr;
 
 // `host` is being destroyed: `control`, or the children of `container`, leave it if they are on it. A PropagateHost override that keeps
-// this call from the library would leave them naming a freed host: the library then takes them off itself.
+// this call from the library would leave them naming a freed host: the library then takes them off itself, at any depth.
 void TakeOffHost(Control& control, ControlHost& host) noexcept;
 void TakeChildrenOffHost(Control& container, ControlHost& host) noexcept
 {
     const std::weak_ptr<int> lifetime = GetControlLifetimeToken(container);
-    for (size_t index = 0u; ! lifetime.expired() && index < container.GetLogicalChildCount(); ++index)
-        if (Control* const child = container.GetLogicalChild(index))
+    // A panel's own children: a collapsed Expander's content is no logical child. A PageHost ends its transition as it leaves (it
+    // is final: no override keeps the call from it), so its page is all it holds.
+    Panel* const panel = dynamic_cast<Panel*>(&container);
+    for (size_t index = 0u; ! lifetime.expired() && index < (panel ? panel->GetChildren().size() : container.GetLogicalChildCount()); ++index)
+    {
+        Control* const child = panel ? panel->GetChildren()[index].get() : container.GetLogicalChild(index);
+        if (! child)
+            continue;
+        if (AssignAccess::Host(*child))
             TakeOffHost(*child, host);
+        else
+            TakeChildrenOffHost(*child, host); // it has left: a control below it may have kept the call
+    }
+}
+// The call itself has been made: `control` leaves the host past an override that kept it, and so does whatever is below `control`.
+void TakeOffHostPastOverrides(Control& control, ControlHost& host) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
+    if (AssignAccess::Host(control) == &host) [[unlikely]]
+        ControlModelQueryAccess::LeaveHostPastOverrides(control);
+    if (! lifetime.expired())
+        TakeChildrenOffHost(control, host);
 }
 void TakeOffHost(Control& control, ControlHost& host) noexcept
 {
@@ -4520,11 +4539,8 @@ void TakeOffHost(Control& control, ControlHost& host) noexcept
         return;
     const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
     ControlModelQueryAccess::ChildPropagateHost(control, nullptr);
-    if (lifetime.expired() || AssignAccess::Host(control) != &host) [[likely]]
-        return;
-    ControlModelQueryAccess::LeaveHostPastOverrides(control);
     if (! lifetime.expired())
-        TakeChildrenOffHost(control, host);
+        TakeOffHostPastOverrides(control, host);
 }
 } // namespace
 
@@ -4557,7 +4573,11 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
                 if (! child || (child.get() == walk->leaving && walk->leavingLifetime->expired()))
                     continue;
                 const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
-                release(*child);
+                // One that has left may hold a control that kept the call. The one that is leaving may be in its destructor: not walked.
+                if (child.get() == walk->leaving || AssignAccess::Host(*child))
+                    release(*child);
+                else
+                    TakeChildrenOffHost(*child, host);
                 if (childLifetime.expired())
                     static_cast<void>(child.release());
             }
@@ -4578,7 +4598,7 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
         }
         ControlModelQueryAccess::ChildPropagateHost(*walk->control, endsOn == &host ? nullptr : endsOn);
         if (! walk->lifetime.expired())
-            TakeChildrenOffHost(*walk->control, host); // none is left, unless an override kept that call from the library
+            TakeOffHostPastOverrides(*walk->control, host); // nothing is left, unless an override kept that call from the library
     }
 }
 

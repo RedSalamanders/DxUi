@@ -16,9 +16,10 @@
     when the one it left is destroyed joins it completely: its pending layout and preparation are requested there, and
     a control type of your own is counted, so that no stale hit result is reused. The same holds for a control whose
     panel your code takes out and puts back while it is joining.
-  - A control of your own whose `PropagateHost` override does not pass a "no host" on to the library is taken, with its
-    direct children, off a window or view destroyed while it leaves it. Pass the call on each time all the same: an
-    override deeper in the tree is not reached.
+  - A control of your own whose `PropagateHost` override does not pass a "no host" on to the library is taken off a
+    window or view destroyed while the control, or a panel above it, joins or leaves it. This holds at any depth and in
+    a collapsed `Expander`. Pass the call on each time all the same: nothing that a library control does after that
+    call is run for it.
   - A focused text field that a request puts back on its window or view as it leaves keeps its blinking caret. If the
     focus has gone to another field meanwhile, the caret stays with that field.
   - Validation: the `Embedded` suite destroys the view at every request of these calls, and moves the panel from its
