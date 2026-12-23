@@ -1898,10 +1898,12 @@ inline void TestTabLiftedPictureMovesCostNothing(GraphicsFixture& gpu)
     static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(0u)), false, 0u));
 }
 
-// Each end of a drag releases the picture; a theme change in mid-drag makes it again; the control may be destroyed in mid-drag.
+// Each end of a drag releases the picture, in the call that ends it: no frame and no tick is needed. A theme change in mid-drag
+// makes it again.
 inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
 {
-    const auto ends = [&](const char* what, bool atOnce, auto&& end)
+    std::string kept; // the ends whose call returned with the picture still held
+    const auto ends = [&](const char* what, auto&& end)
     {
         TabView view(gpu);
         view.Start(0u);
@@ -1912,25 +1914,25 @@ inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
         Check(held.pageSnapshotBytes == LiftedBytes(view) && held.retainedBitmaps == 1u && held.retainedBitmapBytes == held.pageSnapshotBytes,
               std::format("tab lifted picture ends ({}): the view's statistics count it", what).c_str());
         end(view);
-        Check(! atOnce || LiftedBytes(view) == 0u, std::format("tab lifted picture ends ({}): released at once", what).c_str());
+        if (LiftedBytes(view) != 0u)
+            kept.append(kept.empty() ? "" : "; ").append(what);
         view.Settle();
         Check(LiftedBytes(view) == 0u && ! view.TickRequested() && view.view.GetStatistics().pageSnapshotBytes == 0u,
               std::format("tab lifted picture ends ({}): nothing is left", what).c_str());
     };
-    ends("drop", false, [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); });
-    ends("Escape", false, [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u)); });
-    ends("capture lost", false, [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); });
-    ends("reordering off", false, [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); });
-    ends("tab removed", true, [](TabView& v) { v.tabs->RemoveTab(3u); });
-    ends("dragged tab removed", true, [](TabView& v) { v.tabs->RemoveTab(0u); });
-    ends("title", true, [](TabView& v) { v.tabs->SetTabTitle(1u, L"Other"); });
-    ends("disabled", true, [](TabView& v) { v.tabs->SetEnabled(false); });
-    ends("hidden", true, [](TabView& v) { v.tabs->SetVisible(false); });
-    ends("bounds", true, [](TabView& v) { v.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 390.0f, 120.0f)); });
-    ends("direction", true, [](TabView& v) { v.tabs->SetFlowDirection(DxUi::FlowDirection::RightToLeft); });
-    ends("density", true, [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); });
+    ends("drop", [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); });
+    ends("Escape", [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u)); });
+    ends("capture lost", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); });
+    ends("reordering off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); });
+    ends("tab removed", [](TabView& v) { v.tabs->RemoveTab(3u); });
+    ends("dragged tab removed", [](TabView& v) { v.tabs->RemoveTab(0u); });
+    ends("title", [](TabView& v) { v.tabs->SetTabTitle(1u, L"Other"); });
+    ends("disabled", [](TabView& v) { v.tabs->SetEnabled(false); });
+    ends("hidden", [](TabView& v) { v.tabs->SetVisible(false); });
+    ends("bounds", [](TabView& v) { v.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 390.0f, 120.0f)); });
+    ends("direction", [](TabView& v) { v.tabs->SetFlowDirection(DxUi::FlowDirection::RightToLeft); });
+    ends("density", [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); });
     ends("view hidden",
-         true,
          [](TabView& v)
     {
         v.view.SetVisible(false);
@@ -1939,13 +1941,13 @@ inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
         v.Frame();
     });
     ends("left its host",
-         true,
          [](TabView& v)
     {
         std::unique_ptr<DxUi::Control> taken = static_cast<DxUi::Panel*>(v.Host().GetRoot())->TakeChild(0u);
         Check(LiftedBytes(v) == 0u, "tab lifted picture ends: released as the control leaves its host");
         v.tabs = nullptr;
     });
+    Check(kept.empty(), ("tab lifted picture ends: released in the call that ends the drag, but not by: " + kept).c_str());
 
     TabView view(gpu);
     view.Start(0u);
