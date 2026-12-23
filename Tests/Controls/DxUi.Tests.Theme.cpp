@@ -2500,6 +2500,92 @@ void TestHighContrastHoveredComboBoxTakesPaletteColorsWhole()
     }
 }
 
+// The drawn parts by which two looks of a box differ, as "border buttonBorder ..."; empty when they look alike.
+[[nodiscard]] std::string DifferingBoxParts(const DxUi::ComboBoxVisualStyle& a, const DxUi::ComboBoxVisualStyle& b)
+{
+    std::string parts;
+    const auto add = [&](bool differs, const char* part)
+    {
+        if (differs)
+            parts += std::string(parts.empty() ? "" : " ") + part;
+    };
+    add(! SameColor(a.fieldFill, b.fieldFill), "fill");
+    add(a.showOuterBorder && ! SameColor(a.fieldBorder, b.fieldBorder), "border");
+    add(a.showButtonBackground != b.showButtonBackground, "backplate");
+    const bool button = a.showButtonBackground && b.showButtonBackground;
+    add(button && ! SameColor(a.buttonFill, b.buttonFill), "buttonFill");
+    add(button && ! SameColor(a.buttonBorder, b.buttonBorder), "buttonBorder");
+    add(a.showButtonSplit && ! SameColor(a.splitStroke, b.splitStroke), "split");
+    add(a.showLeftFocusAccent != b.showLeftFocusAccent, "accent");
+    return parts;
+}
+
+void TestHighContrastHoveredFieldAgainstFocusedOne()
+{
+    using namespace DxUi;
+
+    for (const HoveredFieldPalette& palette : HighContrastHoveredFieldPalettes())
+    {
+        const ThemePalette& theme = palette.theme;
+        const bool alike          = palette.focusStrokeIsText;
+        const auto equal          = [&](const std::string& actual, const char* expected, const char* what)
+        {
+            const std::string message = std::format("{}: {} differ by [{}], not [{}]", palette.name, what, actual, expected);
+            Require(actual == expected, message.c_str());
+        };
+
+        // The text field's focus accent bar (showFocus) is its second cue, whatever the colours.
+        const TextFieldVisualStyle hovered = ResolveTextFieldVisualStyle(theme, true, true, false, false);
+        const TextFieldVisualStyle focused = ResolveTextFieldVisualStyle(theme, true, false, true, true);
+        Require(
+            SameColor(hovered.border, focused.border) == alike && SameColor(hovered.fill, focused.fill) && focused.showFocus && ! hovered.showFocus,
+            std::format("{}: a hovered and a focused text field differ by the accent bar, and by the border unless the stroke is the text colour", palette.name)
+                .c_str());
+
+        const auto box = [&](ComboBoxVariant variant, bool enabled, bool isHovered, bool open, bool isFocused, bool keyboard)
+        { return ResolveComboBoxVisualStyle(theme, variant, enabled, isHovered, open, isFocused, keyboard); };
+        const auto pair = [&](ComboBoxVariant variant)
+        { return DifferingBoxParts(box(variant, true, true, false, false, false), box(variant, true, false, false, true, true)); };
+        equal(pair(ComboBoxVariant::Window), alike ? "buttonBorder" : "border buttonBorder split", "hovered and focused Window boxes");
+        // The Edit look is also the TagPicker's frame: it has no focus accent, so an alike stroke leaves the caret alone.
+        equal(pair(ComboBoxVariant::Edit), alike ? "" : "border buttonBorder split", "hovered and focused Edit boxes and TagPicker frames");
+        equal(pair(ComboBoxVariant::Modern), "backplate accent", "hovered and focused Modern boxes");
+
+        // Focus from the pointer looks as focus from the keyboard does in High Contrast, hovered or not.
+        for (const bool isHovered : {false, true})
+        {
+            const TextFieldVisualStyle pointer = ResolveTextFieldVisualStyle(theme, true, isHovered, true, false);
+            Require(SameColor(pointer.border, theme.focusStroke) && SameColor(pointer.fill, theme.inputFill) && pointer.showFocus,
+                    "a pointer-focused text field takes the focus look, hovered or not");
+            for (const ComboBoxVariant variant : {ComboBoxVariant::Window, ComboBoxVariant::Edit, ComboBoxVariant::Modern})
+                equal(DifferingBoxParts(box(variant, true, isHovered, false, true, false), box(variant, true, isHovered, false, true, true)),
+                      "",
+                      "pointer-focused and keyboard-focused boxes");
+        }
+
+        // A disabled field shows no hover.
+        const TextFieldVisualStyle disabled        = ResolveTextFieldVisualStyle(theme, false, false, false, false);
+        const TextFieldVisualStyle disabledHovered = ResolveTextFieldVisualStyle(theme, false, true, false, false);
+        Require(SameColor(disabled.border, disabledHovered.border) && SameColor(disabled.fill, disabledHovered.fill), "a disabled text field shows no hover");
+        // The resolver still gives a disabled Window box under the pointer the hot button fill, as it did before; only that box.
+        equal(
+            DifferingBoxParts(box(ComboBoxVariant::Window, false, false, false, false, false), box(ComboBoxVariant::Window, false, true, false, false, false)),
+            "buttonFill",
+            "disabled and disabled hovered Window boxes");
+        equal(DifferingBoxParts(box(ComboBoxVariant::Edit, false, false, false, false, false), box(ComboBoxVariant::Edit, false, true, false, false, false)),
+              "",
+              "disabled and disabled hovered Edit boxes");
+        // Open and not under the pointer: unchanged, the drop button keeps the palette's pressed look.
+        const ComboBoxVisualStyle window = box(ComboBoxVariant::Window, true, false, true, false, false);
+        RequireSameColor(window.buttonFill, theme.buttonPressedFill, "an open Window box's button fill");
+        RequireSameColor(
+            window.buttonBorder, BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.24f : 0.18f), "an open Window box's button border");
+        RequireSameColor(window.splitStroke, theme.inputBorder, "an open Window box's split line");
+        const ComboBoxVisualStyle modern = box(ComboBoxVariant::Modern, true, false, true, false, false);
+        RequireSameColor(modern.buttonFill, theme.buttonPressedFill, "an open Modern box's button fill");
+        RequireSameColor(modern.buttonBorder, theme.buttonBorder, "an open Modern box's button border");
+    }
+}
 void TestHoveredFieldsKeepTheirMixesOutsideHighContrast()
 {
     using namespace DxUi;
@@ -3193,6 +3279,7 @@ void RunThemeTests()
     DXUI_RUN_TEST(TestHighContrastHoveredTextFieldTakesPaletteColorsWhole);
     DXUI_RUN_TEST(TestHighContrastHoveredComboBoxTakesPaletteColorsWhole);
     DXUI_RUN_TEST(TestHoveredFieldsKeepTheirMixesOutsideHighContrast);
+    DXUI_RUN_TEST(TestHighContrastHoveredFieldAgainstFocusedOne);
     DXUI_RUN_TEST(TestGridRowIconChromeFollowsResolvedRowVisuals);
     DXUI_RUN_TEST(TestGridRowIconChromeFollowsViewerDerivedRowVisuals);
     DXUI_RUN_TEST(TestGridCellChromeFollowsResolvedCellVisuals);
