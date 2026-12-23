@@ -2799,6 +2799,17 @@ and the tab drag picture. Two items that edit the same source file do not run at
     - [ ] Not assessed: the tests of the focus-taking `Menu` suite one by one (they show popups on the screen, and the
       seam is set by the gallery alone), the `InteractiveLease` tests, and menus opened indirectly (a `MenuBar` opened
       by a key).
+- [x] The conductor's early proof round of 23 December 2026 on `b5c09d4fe`, in the verification folder, with up to two
+  workers building meanwhile. Release: all fifteen suites pass (`Animation`, `Control` with its 2 capability skips,
+  `NewControls`, `Accessibility`, `WindowHost`, `Grid`, `Tree`, `ComboBox`, `TextField`, `Theme`, `Tooltip`,
+  `EditorControls`, `Rendering`, `Embedded` whole, `MenuExitLifetime`). Under the sanitizer: the same fifteen pass,
+  `EditorControls` included, which had stopped at the 300 s limit in the round before; its slow test
+  `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` took 277 s this time, close to that limit. The round holds the tab
+  gesture follow-ups, the fourth part of the reduced-motion gate, the `Grid`'s right release, the High Contrast
+  follow-up and its tests, the host change corrections, the hovered fields' pure colours and the reduced-motion texts.
+  It does NOT hold what was picked after it: the hovered fields' text colour and its follow-up, the dragged tab's
+  lifted picture and the colour pairs test's correction; Release and the sanitizer are owed for those at the final
+  round.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
