@@ -1169,6 +1169,32 @@ inline void TestHostLeftGoesAsThePageHostJoinsAnother(GraphicsFixture& gpu, Stra
     Check(failures.empty(), ("a PageHost that goes straight to another host ends its transition before its page joins; the requests:" + failures).c_str());
 }
 
+// A child of a cleared panel that the application deletes as it leaves, and the host with it: the child is not read again, and the
+// others leave the host.
+inline void TestClearedChildGoesWithTheHost(GraphicsFixture& gpu)
+{
+    for (size_t place = 0u; place < 3u; ++place)
+    {
+        auto scene          = std::make_unique<Scene>(gpu);
+        auto* const cleared = scene->Branch<DxUi::Panel>();
+        size_t gone         = 0u;
+        for (size_t index = 0u; index < 3u; ++index)
+        {
+            auto* const hook = cleared->AddChild<WalkHook>();
+            hook->onLeave    = [&scene, &gone, hook, acts = index == place]
+            {
+                ++gone;
+                if (! acts)
+                    return;
+                delete hook;
+                scene.reset();
+            };
+        }
+        cleared->ClearChildren();
+        Check(! scene && gone == 3u, "every child of a cleared panel leaves a host destroyed after one of them");
+    }
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -1208,6 +1234,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
      [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsRetiredPage); }},
     {L"TestHostLeftGoesAsAPageHostWithAnOutgoingPageJoins",
      [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsOutgoingPage); }},
+    {L"TestClearedChildGoesWithTheHost", &TestClearedChildGoesWithTheHost},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

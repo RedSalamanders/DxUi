@@ -2702,6 +2702,9 @@ struct HostChange final
     bool superseded = false;
     // Of a walk: the children it holds itself while they leave (Panel::ClearChildren), in no tree and no longer the container's.
     std::vector<std::unique_ptr<Control>>* held = nullptr;
+    // The one of them whose detach is running, which may destroy it: its slot is read only while the lifetime says that it exists.
+    const Control* leaving                    = nullptr;
+    const std::weak_ptr<int>* leavingLifetime = nullptr;
     HostChange* outer;
     HostChange*& chain;
 };

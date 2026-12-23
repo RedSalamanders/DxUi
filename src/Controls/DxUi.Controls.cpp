@@ -1821,7 +1821,11 @@ void Panel::ClearChildren() noexcept
         if (child)
         {
             const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
+            walk.leaving                           = child.get();
+            walk.leavingLifetime                   = &childLifetime;
             child->PropagateHost(nullptr);
+            walk.leaving         = nullptr;
+            walk.leavingLifetime = nullptr;
             if (childLifetime.expired())
             {
                 static_cast<void>(child.release());

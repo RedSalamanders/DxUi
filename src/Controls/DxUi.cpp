@@ -4533,7 +4533,7 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
         {
             for (std::unique_ptr<Control>& child : *walk->held)
             {
-                if (! child)
+                if (! child || (child.get() == walk->leaving && walk->leavingLifetime->expired()))
                     continue;
                 const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
                 release(*child);
