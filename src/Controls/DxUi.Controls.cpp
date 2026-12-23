@@ -13485,7 +13485,7 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
     else if (byKey)
         LandReorderGlide();
     else
-        TravelLiftedTab(); // from where the drag left the picture to the slot the new layout gives the tab; asks its frames too
+        TravelLiftedTab(); // from where the drag left the picture to the tab's new slot; the callback below runs while it travels
     if (ownerLifetime.expired())
     {
         return;
@@ -13915,7 +13915,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
     {
         return false;
     }
-    // A press lands a dropped tab's picture at once, and a held drag that it ends sends none on its way.
+    // A left press, wherever it is, lands a dropped tab's picture at once, and a held drag that it ends sends none on its way.
     const bool landed = IsLiftedTabTravelling();
     ReleaseLiftedTab();
     if (landed || IsTabReorderPreviewShown())
