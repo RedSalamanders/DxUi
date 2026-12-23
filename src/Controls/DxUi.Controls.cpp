@@ -3671,16 +3671,6 @@ bool PageHost::FinishTransition() noexcept
     }
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     DeactivateTransition();
-    if (ControlHost* const host = GetHost(); host && wasActive)
-    {
-        // W5.6: the transition drew inside the PageHost's bounds alone; the page at rest reaches as far as it does: every cached
-        // extent of the host is stale, and the page's extent repaints.
-        ++host->_paintTopologyRevision;
-        RequestInvalidate();
-        if (ownerLifetime.expired())
-            return false;
-    }
-    ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     auto outgoing = std::move(_outgoingPage);
     auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite
     // Both pages outlive a PageHost their leaving destroys (application code): neither reads its ancestors through it.
@@ -3688,10 +3678,19 @@ bool PageHost::FinishTransition() noexcept
         outgoing->_parent = nullptr;
     if (retired)
         retired->_parent = nullptr;
-    // The detach of the first, or of a child of either, may take the PageHost out and destroy the host: the PageHost's own detach
-    // has taken both pages out of it by then, with every child still there.
+    // The request below, the detach of the first, or of a child of either, may take the PageHost out and destroy the host: the
+    // PageHost's own detach has taken both pages out of it by then, with every child still there.
     Detail::PageInHand outgoingInHand(*this, outgoing.get());
     Detail::PageInHand retiredInHand(*this, retired.get());
+    if (ControlHost* const host = GetHost(); host && wasActive)
+    {
+        // W5.6: the transition drew inside the PageHost's bounds alone; the page at rest reaches as far as it does: every cached
+        // extent of the host is stale, and the page's extent repaints.
+        ++host->_paintTopologyRevision;
+        RequestInvalidate();
+    }
+    if (! ownerLifetime.expired())
+        ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     if (outgoing)
     {
         outgoing->PropagateHost(nullptr);

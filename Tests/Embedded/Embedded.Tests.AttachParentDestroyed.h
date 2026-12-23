@@ -846,6 +846,54 @@ inline void TestRequestTakesTheJoiningBranchOut(GraphicsFixture& gpu)
     Check(failures.empty(), ("a branch taken out while one of its controls joins leaves none on the host; the requests:" + failures).c_str());
 }
 
+// A transition that ends in a hide while it still holds the page an interrupted one kept: the application takes the PageHost out in a
+// request of that ending, and destroys the host. Neither leaving page is left on it (a read of the destroyed host under the sanitizer).
+inline void TestRequestOfAnEndingTransitionDestroysTheHost(GraphicsFixture& gpu, bool hidesParent)
+{
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1000u); // the page that leaves is painted live, so a retarget keeps it
+    const auto budget = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    size_t request    = 0u;
+    for (; request < 16u; ++request)
+    {
+        auto scene            = std::make_unique<Scene>(gpu);
+        auto* const holder    = scene->Branch<DxUi::Panel>();
+        auto* const pages     = holder->AddChild<DxUi::PageHost>();
+        const auto pageBounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
+        pages->SetBounds(pageBounds);
+        pages->SetPage(std::make_unique<Family>());
+        const std::weak_ptr<int> retired = DxUi::GetControlLifetimeToken(*pages->GetPage());
+        scene->Settle();
+        pages->SetPage(std::make_unique<Family>());
+        const std::weak_ptr<int> leaving = DxUi::GetControlLifetimeToken(*pages->GetPage());
+        scene->Settle();
+        pages->SetPage(std::make_unique<Family>());
+        scene->Settle();
+        Check(pages->HasActiveTransition() && ! retired.expired() && ! leaving.expired(), "an ending transition holds the page a retarget kept");
+        std::unique_ptr<DxUi::Control> taken;
+        scene->act = [&]
+        {
+            taken = holder->TakeChild(0u);
+            scene.reset();
+        };
+        scene->pass  = request;
+        scene->armed = true;
+        if (hidesParent)
+            holder->SetVisible(false);
+        else
+            pages->SetVisible(false);
+        if (scene)
+        {
+            scene->armed = false;
+            scene->act   = nullptr;
+            break;
+        }
+        Check(taken.get() == pages && retired.expired() && leaving.expired() && ! pages->HasActiveTransition() && StandsWholeOn(*pages->GetPage(), nullptr),
+              "a PageHost taken out as its transition ends has its page at rest, on no host");
+    }
+    std::cout << "attach, the host destroyed as a transition ends (" << hidesParent << "): " << request << " requests\n";
+    Check(request > 0u && request < 16u, "the ending makes a request, and an end of them");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -871,6 +919,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestRequestOfTakeChildDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestDestroysTheHost(gpu, HostRequest::TakeChild); }},
     {L"TestRequestOfSetPageDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestDestroysTheHost(gpu, HostRequest::SetPage); }},
     {L"TestRequestTakesTheJoiningBranchOut", &TestRequestTakesTheJoiningBranchOut},
+    {L"TestRequestOfAHiddenPageHostDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestOfAnEndingTransitionDestroysTheHost(gpu, false); }},
+    {L"TestRequestOfAHiddenParentDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestOfAnEndingTransitionDestroysTheHost(gpu, true); }},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 
