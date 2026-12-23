@@ -39,8 +39,9 @@ inline void StartTravel(TabView& view, const TravelEnd& end)
     end.run(view, DragAway(view, end.elsewhere));
 }
 
-// At each such end the picture is where it was, then goes to the tab's slot in one direction, by whole device pixels, and is
-// released there with the motion block. The order and the callback are done at the release and not again. Both flows, four scales.
+// At each such end the picture is where it was, then goes to the tab's slot without turning back before it, passes it by no more
+// than its spring does and comes back, by whole device pixels, and is released there with the motion block. The order and the
+// callback are done at the release and not again. Both flows, four scales.
 inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu)
 {
     for (const bool rtl : {false, true})
@@ -87,7 +88,7 @@ inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu)
                 }
                 std::cout << "tab travel (" << end.what << ", " << dpi << " DPI, rtl " << rtl << "): from " << from << " to " << slot << ", " << between
                           << " frames between, last at " << last << ", " << frames << " frames\n";
-                check(between >= 3u && oneWay, "it goes to the slot in one direction");
+                check(between >= 3u && oneWay, "it goes to the slot without turning back, then stays within 2.5 percent of the way and a pixel of it");
                 check(wholePixels, "it is on whole device pixels at every frame");
                 check(std::fabs(last - slot) <= 3.0f, "it is at the slot when it is released");
                 check(frames < 300u && LiftedBytes(view) == 0u && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs), "nothing is held at rest");
@@ -132,7 +133,179 @@ inline void TestTabTravelLeavesAGapThenTheTab(GraphicsFixture& gpu)
     Check(LiftedBytes(view) == 0u, "tab travel: a drop with the picture at its slot releases it in the call");
 }
 
-// What else happens to the control while the picture travels lands it in the same call, and nothing is left after.
+// Delta, the last tab, is dropped 40 DIP past its place, over the empty end of the strip. Every frame of the travel draws the
+// picture where TabLiftedPictureRect puts it: inside the tab's edges its pixels are those the drag showed, moved with it by whole
+// device pixels, and the slot it left shows the strip's background. The frame that lands it draws the tab in its slot: the view is
+// then, pixel for pixel, one never dragged. In High Contrast the picture's edge is the border, square at its corner, and no shadow
+// falls beside it.
+inline void TravelIsDrawn(GraphicsFixture& gpu, float dpi, bool rtl, bool highContrast)
+{
+    const auto check = [&](bool ok, const char* text)
+    {
+        Check(ok,
+              std::format("tab travel drawn ({} DPI, {}{}): {}", dpi, rtl ? "right to left" : "left to right", highContrast ? ", High Contrast" : "", text)
+                  .c_str());
+    };
+    using Color              = std::array<uint8_t, 3u>;
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    theme.highContrast       = highContrast;
+    if (highContrast)
+        theme.border = D2D1::ColorF(0.0f, 1.0f, 0.0f);
+    const auto dress = [&theme](TabView& v)
+    {
+        v.Host().SetTheme(theme);
+        v.Frame();
+        v.Settle();
+    };
+    TabView still(gpu, dpi, rtl);
+    dress(still);
+    static_cast<void>(still.tabs->OnMouseDown(still.Host(), still.At(still.Mid(3u)), false, 0u));
+    static_cast<void>(still.tabs->OnMouseUp(still.Host(), still.At(still.Mid(3u)), false, 0u));
+    still.Settle();
+    const std::vector<uint8_t> never = still.Pixels();
+
+    TabView view(gpu, dpi, rtl);
+    dress(view);
+    const float scale = dpi / 96.0f;
+    const auto pixel  = [&view](const std::vector<uint8_t>& pixels, long x, long y)
+    {
+        const size_t offset = (static_cast<size_t>(y) * view.width + static_cast<size_t>(x)) * 4u;
+        return Color{pixels[offset], pixels[offset + 1u], pixels[offset + 2u]};
+    };
+    const auto device = [scale](float dip) { return std::lround(dip * scale); };
+    const float x     = view.Mid(3u) + (rtl ? -40.0f : 40.0f);
+    view.Start(3u);
+    view.Move(x);
+    view.Settle();
+    view.Frame();
+    const std::vector<uint8_t> held = view.Pixels();
+    const D2D1_RECT_F from          = DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs);
+    const D2D1_RECT_F slot          = view.rest[3];
+    const long middle               = device(view.y);
+    const Color strip               = pixel(never, device(rtl ? 4.0f : 396.0f), middle);
+    // Inside the tab's edges, its rounded corners left out.
+    const long left = device(from.left + 9.0f), right = device(from.right - 9.0f), top = device(from.top + 5.0f), bottom = device(from.bottom - 5.0f);
+    size_t colors = 0u;
+    for (long px = left; px < right; ++px)
+        colors += pixel(held, px, middle) != pixel(held, left, middle) ? 1u : 0u;
+    check(right - left > 20 && bottom - top > 8 && colors > 0u && pixel(held, left, middle) != strip, "the drag shows a picture with its title on it");
+
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(x), false, 0u));
+    size_t between = 0u, gaps = 0u, elsewhere = 0u, inTheGap = 0u, offPixel = 0u, edges = 0u;
+    for (size_t frame = 0u; frame < 300u && LiftedBytes(view) != 0u; ++frame)
+    {
+        view.Advance(16u);
+        if (LiftedBytes(view) == 0u)
+            break; // the frame that lands it
+        const std::vector<uint8_t> now = view.Pixels();
+        const D2D1_RECT_F at           = DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs);
+        const float moved              = (at.left - from.left) * scale;
+        const long shift               = std::lround(moved);
+        offPixel += std::fabs(moved - static_cast<float>(shift)) >= 0.01f ? 1u : 0u;
+        between += shift != 0 && std::fabs(at.left - slot.left) * scale >= 1.0f ? 1u : 0u;
+        for (long py = top; py < bottom; ++py)
+            for (long px = left; px < right; ++px)
+                elsewhere += pixel(now, px + shift, py) != pixel(held, px, py) ? 1u : 0u;
+        // The slot, from its far edge to the picture's shadow.
+        const long first = device(rtl ? at.right + 31.0f : slot.left + 1.0f), last = device(rtl ? slot.right - 1.0f : at.left - 31.0f);
+        gaps += last > first ? 1u : 0u;
+        for (long py = device(slot.top + 1.0f); py < device(slot.bottom - 2.0f); ++py)
+            for (long px = first; px < last; ++px)
+                inTheGap += pixel(now, px, py) != strip ? 1u : 0u;
+        if (highContrast)
+        {
+            constexpr Color border{0u, 255u, 0u};
+            const long edge = device(at.left), above = device(at.top);
+            // The two pixels that follow the corner's own: a rounded corner has the strip there.
+            const bool square = pixel(now, edge + 1, above) == border && pixel(now, edge, above + 1) == border;
+            edges += pixel(now, edge, middle) == border && square && pixel(now, edge - 2, middle) == strip ? 0u : 1u;
+        }
+    }
+    const std::vector<uint8_t> landed = view.Pixels();
+    std::cout << "tab travel drawn (" << dpi << " DPI, rtl " << rtl << ", high contrast " << highContrast << "): " << between << " frames between, " << gaps
+              << " with a gap to read, " << elsewhere << " pixels of the picture elsewhere, " << inTheGap << " in the gap, " << edges
+              << " frames without its edge\n";
+    check(between >= 3u && gaps >= 1u, "it is seen between the drop and the slot");
+    check(offPixel == 0u, "it is on whole device pixels at every frame");
+    check(elsewhere == 0u, "each frame draws the picture where its rectangle is");
+    check(inTheGap == 0u, "the slot shows the strip's background");
+    check(edges == 0u, "its edge is the border, square, with no shadow beside it");
+    check(landed == never, "the frame that lands it draws the tab in its slot, as if never dragged");
+    view.Settle();
+    check(view.Pixels() == never && ! view.TickRequested(), "and it stays so");
+}
+inline void TestTabTravelIsDrawnWhereItIs(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+        for (const float dpi : {96.0f, 144.0f})
+            TravelIsDrawn(gpu, dpi, rtl, false);
+}
+inline void TestTabTravelHighContrast(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+        for (const float dpi : {96.0f, 144.0f})
+            TravelIsDrawn(gpu, dpi, rtl, true);
+}
+
+// While the picture travels the strip answers for the final order: the reorder callback has run in the release's call, the pointer
+// finds the tabs in their new slots, UI Automation reads them there. A right press leaves the travel going, and a strip that
+// scrolls takes the picture along with the slot.
+inline void TestTabTravelTheStripIsFinal(GraphicsFixture& gpu)
+{
+    {
+        TabView view(gpu);
+        view.tabs->SetTabClosable(1u, true);
+        view.Frame();
+        view.Settle();
+        for (size_t index = 0u; index < view.rest.size(); ++index)
+            view.rest[index] = view.tabs->DebugGetTabRect(index);
+        size_t calls = 0u, travelling = 0u;
+        view.tabs->SetOnTabReordered([&](size_t from, size_t to)
+        {
+            ++calls;
+            travelling += from == 0u && to == 1u && DxUi::PageTransitionAccess::TabLiftedPictureTravels(*view.tabs) ? 1u : 0u;
+        });
+        StartTravel(view, kTravelEnds[0]);
+        Check(calls == 1u && travelling == 1u, "tab travel final: the reorder callback runs in the release's call, while the picture travels");
+        view.Advance(16u);
+        view.Advance(16u);
+        Check(LiftedBytes(view) != 0u, "tab travel final: in flight");
+        const D2D1_RECT_F bravo = view.tabs->DebugGetTabRect(0u);
+        const D2D1_RECT_F uia   = DxUi::ControlModelQueryAccess::TabHeaderVisibleRect(*view.tabs, 1u);
+        const D2D1_RECT_F alpha = view.tabs->DebugGetTabRect(1u);
+        Check(uia.left == alpha.left && uia.right == alpha.right && std::fabs(LiftedLeft(view) - alpha.left) > 1.0f,
+              "tab travel final: UI Automation reads the tab in its new slot, not where the picture is");
+        const bool before = view.tabs->DebugIsCloseButtonVisible(0u);
+        static_cast<void>(view.tabs->OnMouseMove(view.Host(), view.At((bravo.left + bravo.right) * 0.5f), 0u));
+        Check(! before && view.tabs->DebugIsCloseButtonVisible(0u) && LiftedBytes(view) != 0u, "tab travel final: the pointer finds Bravo in its new slot");
+        static_cast<void>(view.tabs->OnMouseDown(view.Host(), view.At((bravo.left + bravo.right) * 0.5f), true, 0u));
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At((bravo.left + bravo.right) * 0.5f), true, 0u));
+        Check(LiftedBytes(view) != 0u && view.tabs->GetSelectedIndex() == 1u, "tab travel final: a right press does not land it");
+        view.Settle();
+    }
+    TabView view(gpu);
+    view.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 260.0f, 120.0f));
+    view.Frame();
+    view.Settle();
+    for (size_t index = 0u; index < view.rest.size(); ++index)
+        view.rest[index] = view.tabs->DebugGetTabRect(index);
+    StartTravel(view, kTravelEnds[1]);
+    view.Advance(16u);
+    view.Advance(16u);
+    const float slot   = view.Rest(0u);
+    const float away   = LiftedLeft(view) - slot;
+    const float offset = view.tabs->DebugGetHeaderScrollOffsetDip();
+    Check(LiftedBytes(view) != 0u && view.tabs->OnMouseWheel(view.Host(), view.At(100.0f), -120.0f, 0u) && view.tabs->DebugGetHeaderScrollOffsetDip() > offset,
+          "tab travel final: the strip scrolls in mid-travel");
+    std::cout << "tab travel final: scrolled from " << offset << " to " << view.tabs->DebugGetHeaderScrollOffsetDip() << ", the slot from " << slot << " to "
+              << view.Rest(0u) << ", the picture " << away << " then " << LiftedLeft(view) - view.Rest(0u) << " DIP away\n";
+    Check(LiftedBytes(view) != 0u && view.Rest(0u) < slot - 1.0f && std::fabs(LiftedLeft(view) - view.Rest(0u) - away) <= 1.01f,
+          "tab travel final: the picture goes with the slot when the strip scrolls");
+    view.Settle();
+}
+
+// What else happens to the control while the picture travels lands it, and nothing is left after: in the same call, but at the
+// first frame for another scale or another theme, and at the next tick for reduced motion turned on (those ends run it).
 inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu)
 {
     std::string kept;
@@ -161,7 +334,7 @@ inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu)
     ends("density", [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); });
     ends("another tab selected", [](TabView& v) { v.tabs->SetSelectedIndex(2u); });
     ends("a move by key", [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_RIGHT, kTabMoveKeys)); });
-    ends("DPI",
+    ends("the first frame at another scale",
          [](TabView& v)
     {
         v.dpi    = 144.0f;
@@ -169,13 +342,13 @@ inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu)
         v.height = 180u;
         v.Frame();
     });
-    ends("another theme",
+    ends("the first frame in another theme",
          [](TabView& v)
     {
         v.Host().SetTheme(DxUi::MakeDefaultThemePalette(true));
         v.Frame(); // the frame that finds the picture's colors gone
     });
-    ends("a lost device", [](TabView& v) { DxUi::RetainedCacheAccess::Drop(v.view); });
+    ends("the cached device resources dropped", [](TabView& v) { DxUi::RetainedCacheAccess::Drop(v.view); });
     ends("a hidden window", [](TabView& v) { DxUi::PageTransitionAccess::LandUnseenPictures(v.Host()); });
     ends("view hidden",
          [](TabView& v)
@@ -192,13 +365,13 @@ inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu)
         Check(LiftedBytes(v) == 0u, "tab travel ends: released as the control leaves its host");
         v.tabs = nullptr;
     });
-    ends("full motion turned off",
+    ends("the next tick under reduced motion",
          [](TabView& v)
     {
         v.SetReducedMotion(true);
         v.Advance(16u);
     });
-    Check(kept.empty(), ("tab travel ends: released in the call that ends it, but not by: " + kept).c_str());
+    Check(kept.empty(), ("tab travel ends: released by the call, frame or tick that ends it, but not by: " + kept).c_str());
 }
 
 // A press while the picture travels lands it, then is a press: it selects, and can start a drag of its own.
@@ -331,6 +504,61 @@ inline void TestTabTravelProbeForgetsTheField(GraphicsFixture& gpu)
     Check(namedInFlight == std::size(releases), "tab travel probe: in flight it names the travel's field");
 }
 
+// An application that answers each wake inside it (a tick, then a preparation), and in the first one after the travel has started
+// destroys the TabControl or hands it to another host. That one is the request TravelLiftedTab makes: nothing is asked between.
+struct TravelRetirer
+{
+    TabView* view             = nullptr; // set while it answers
+    DxUi::EmbeddedHost* other = nullptr; // the host the control goes to; destroyed without one
+    size_t answered           = 0u;
+    size_t after              = 0u; // the wakes of the first host once the control has left it
+    bool retired              = false;
+    bool answering            = false;
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<TravelRetirer*>(context);
+        if (! self.view || self.answering)
+            return;
+        if (self.retired)
+        {
+            ++self.after;
+            return;
+        }
+        TabView& view  = *self.view;
+        self.answering = true;
+        if (DxUi::PageTransitionAccess::TabLiftedPictureTravels(*view.tabs))
+        {
+            self.retired                         = true;
+            view.tabs                            = nullptr;
+            view.deep                            = nullptr;
+            std::unique_ptr<DxUi::Control> taken = static_cast<DxUi::Panel*>(view.Host().GetRoot())->TakeChild(0u);
+            if (self.other)
+                self.other->Controls().SetRoot(std::move(taken));
+            taken.reset();
+            // It answers the wake it makes by that change, so that a request of the call that goes on would wake it again.
+            static_cast<void>(view.view.Prepare(view.width, view.height, view.dpi));
+        }
+        else
+        {
+            ++self.answered;
+            view.clockMs += 16u;
+            static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            // A preparation whose scale is refused draws nothing: one that drew the strip between the gesture's end and the travel
+            // would release the picture. The first can end by asking for another (a capture still held), which is a wake to answer.
+            static_cast<void>(view.view.Prepare(view.width, view.height, 0.0f));
+            static_cast<void>(view.view.Prepare(view.width, view.height, 0.0f));
+        }
+        self.answering = false;
+    }
+    [[nodiscard]] DxUi::EmbeddedCallbacks Callbacks() noexcept
+    {
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.requestPreparation = &TravelRetirer::Request;
+        callbacks.context            = this;
+        return callbacks;
+    }
+};
+
 // The application destroys the control in each request its end or a tick of the travel makes, or it goes with its parent or its
 // view in mid-travel (what that proves is seen under the sanitizer).
 inline void TestTabTravelLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)
@@ -364,6 +592,39 @@ inline void TestTabTravelLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)
             }
             std::cout << "tab travel retired (" << end.what << (inTick ? ", in a tick" : "") << "): in " << dropped << " requests\n";
             Check(dropped != 0u, "tab travel retired: the application retires the TabControl");
+        }
+    // In the travel's own request. An idle view wakes the application once, and what the end asks before the travel spends that
+    // wake: an application that answers each wake there leaves the next one to the travel. The drags that are cancelled stay in
+    // their slot: a passed tab that glides back asks for every frame already, and the travel's request then wakes nobody.
+    for (const bool toAnotherHost : {false, true})
+        for (const TravelEnd& end : kTravelEnds)
+        {
+            std::shared_ptr<DxUi::GraphicsDevice> graphics;
+            Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "tab travel retired: the other host's graphics");
+            DxUi::EmbeddedHost other;
+            Hr(other.Attach(std::move(graphics), StoppedTestClock()), "tab travel retired: the other host");
+            TravelRetirer retirer;
+            TabView view(gpu, 96.0f, false, false, SIZE_MAX, retirer.Callbacks());
+            const float x           = DragAway(view, end.commits);
+            DxUi::TabControl* moved = view.tabs;
+            retirer.view            = &view;
+            retirer.other           = toAnotherHost ? &other : nullptr;
+            end.run(view, x);
+            retirer.view = nullptr;
+            std::cout << "tab travel retired (" << end.what << (toAnotherHost ? ", to another host" : ", destroyed") << "): after " << retirer.answered
+                      << " answered wakes, in the travel's " << retirer.retired << ", then " << retirer.after << " of the host it left\n";
+            Check(retirer.retired, std::format("tab travel retired ({}): the travel's own request reaches the application", end.what).c_str());
+            Check(retirer.after == 0u, std::format("tab travel retired ({}): the host it left is asked nothing more", end.what).c_str());
+            view.Frame();
+            Check(view.Settle() < 300u, "tab travel retired: the view goes on without the strip");
+            if (toAnotherHost)
+            {
+                Check(other.Controls().GetRoot() == moved && ! DxUi::PageTransitionAccess::TabLiftedPictureTravels(*moved) &&
+                          DxUi::PageTransitionAccess::TabLiftedPictureBytes(*moved) == 0u,
+                      "tab travel retired: the strip is on the other host, with no picture");
+                Hr(other.Prepare(view.width, view.height, view.dpi), "tab travel retired: the other host's frame");
+                other.Controls().SetRoot({});
+            }
         }
     for (const bool removed : {false, true})
     {

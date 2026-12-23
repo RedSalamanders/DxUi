@@ -11559,6 +11559,11 @@ uint64_t PageTransitionAccess::TabLiftedPictureBytes(const TabControl& tabs) noe
     return tabs._motion && tabs._motion->lifted ? tabs._motion->lifted->shot.Bytes() : 0u;
 }
 
+bool PageTransitionAccess::TabLiftedPictureTravels(const TabControl& tabs) noexcept
+{
+    return tabs.IsLiftedTabTravelling();
+}
+
 bool PageTransitionAccess::TabMotionHeld(const TabControl& tabs) noexcept
 {
     return static_cast<bool>(tabs._motion);

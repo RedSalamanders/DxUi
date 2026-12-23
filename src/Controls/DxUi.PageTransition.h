@@ -188,6 +188,8 @@ struct PageTransitionAccess final
     // The picture of a TabControl's dragged tab: its pixel bytes (0 without one), and the place the strip draws the tab at in it.
     [[nodiscard]] static uint64_t TabLiftedPictureBytes(const TabControl& tabs) noexcept;
     [[nodiscard]] static D2D1_RECT_F TabLiftedPictureRect(const TabControl& tabs) noexcept;
+    // Whether that picture travels to its slot: its drag is over.
+    [[nodiscard]] static bool TabLiftedPictureTravels(const TabControl& tabs) noexcept;
     // Whether the TabControl holds its motion block (the picture's state is in it).
     [[nodiscard]] static bool TabMotionHeld(const TabControl& tabs) noexcept;
     // The implementation (DxUi.PageTransition.cpp): a member of the friend, so it reads the PageHost's pages and state.

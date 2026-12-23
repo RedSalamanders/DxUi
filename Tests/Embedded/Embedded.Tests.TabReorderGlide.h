@@ -2597,6 +2597,9 @@ inline void TestTabLiftedPictureStaysWhileTheStripScrolls(GraphicsFixture& gpu)
 // The travel of a dropped or cancelled tab's picture: defined in Embedded.Tests.TabTravel.h.
 inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu);
 inline void TestTabTravelLeavesAGapThenTheTab(GraphicsFixture& gpu);
+inline void TestTabTravelIsDrawnWhereItIs(GraphicsFixture& gpu);
+inline void TestTabTravelHighContrast(GraphicsFixture& gpu);
+inline void TestTabTravelTheStripIsFinal(GraphicsFixture& gpu);
 inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu);
 inline void TestTabTravelANewPressLandsIt(GraphicsFixture& gpu);
 inline void TestTabTravelReducedMotionLandsAtOnce(GraphicsFixture& gpu);
@@ -2659,6 +2662,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureStaysWhileTheStripScrolls", &TestTabLiftedPictureStaysWhileTheStripScrolls},
     {L"TestTabTravelGoesToTheSlot", &TestTabTravelGoesToTheSlot},
     {L"TestTabTravelLeavesAGapThenTheTab", &TestTabTravelLeavesAGapThenTheTab},
+    {L"TestTabTravelIsDrawnWhereItIs", &TestTabTravelIsDrawnWhereItIs},
+    {L"TestTabTravelHighContrast", &TestTabTravelHighContrast},
+    {L"TestTabTravelTheStripIsFinal", &TestTabTravelTheStripIsFinal},
     {L"TestTabTravelEveryOtherEndReleasesIt", &TestTabTravelEveryOtherEndReleasesIt},
     {L"TestTabTravelANewPressLandsIt", &TestTabTravelANewPressLandsIt},
     {L"TestTabTravelReducedMotionLandsAtOnce", &TestTabTravelReducedMotionLandsAtOnce},
