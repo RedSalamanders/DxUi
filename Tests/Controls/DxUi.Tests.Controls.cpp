@@ -2327,6 +2327,7 @@ struct TabPressCaptureScene final
 {
     TabCaptureScene scene;
     AttachedHostWindow other{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    DxUi::WindowHost live;                             // another host, for a control the application moves
     std::function<void(TabPressCaptureScene&)> onLost; // run once, inside the message
     std::wstring closed;
     bool told = false;
@@ -2361,13 +2362,17 @@ struct TabPressCaptureScene final
         if (GetCapture() == other.Hwnd())
             ReleaseCapture();
     }
-    // Sends a press on the third tab to the window while the other one holds the capture.
-    void Press(bool closeButton, std::function<void(TabPressCaptureScene&)> change)
+    // Presses the third tab while the other window holds the capture: by a message to the window, or straight on the control.
+    void Press(bool closeButton, std::function<void(TabPressCaptureScene&)> change, bool direct = false)
     {
         SetCapture(other.Hwnd());
         Require(GetCapture() == other.Hwnd(), "tab press capture: the other window holds the capture");
-        onLost = std::move(change);
-        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, HeldPressPoint(*scene.tabs, 2u, closeButton));
+        onLost                 = std::move(change);
+        const D2D1_POINT_2F at = HeldPressPoint(*scene.tabs, 2u, closeButton);
+        if (direct)
+            static_cast<void>(scene.tabs->OnMouseDown(scene.window.Host(), at, false, 0u));
+        else
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, at);
         Require(told, "tab press capture: the other window is told as the press takes the capture");
     }
 };
@@ -2376,39 +2381,88 @@ void TestTabControlPressReadsTheTabsAfterItsCapture()
 {
     using namespace DxUi;
     using Change = void (*)(TabPressCaptureScene&);
-    static constexpr std::pair<const char*, Change> kEnds[]{
-        {"the pressed tab hidden", [](TabPressCaptureScene& s) { s.scene.tabs->SetTabVisible(2u, false); }},
+    struct End
+    {
+        const char* what = "";
+        Change change    = nullptr;
+        Change undo      = nullptr; // makes the pressed tab reachable again, where the application can
+    };
+    static constexpr End kEnds[]{
+        {"the pressed tab hidden",
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetTabVisible(2u, false); },
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetTabVisible(2u, true); }},
         {"the pressed tab removed", [](TabPressCaptureScene& s) { s.scene.tabs->RemoveTab(2u); }},
         {"every tab removed", [](TabPressCaptureScene& s) { s.scene.tabs->ClearChildren(); }},
-        {"the control disabled", [](TabPressCaptureScene& s) { s.scene.tabs->SetEnabled(false); }},
-        {"its parent hidden", [](TabPressCaptureScene& s) { s.scene.window.Host().GetRoot()->SetVisible(false); }},
-        {"the capture taken back", [](TabPressCaptureScene& s) { SetCapture(s.other.Hwnd()); }},
+        {"the control disabled",
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetEnabled(false); },
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetEnabled(true); }},
+        {"its parent hidden",
+         [](TabPressCaptureScene& s) { s.scene.window.Host().GetRoot()->SetVisible(false); },
+         [](TabPressCaptureScene& s) { s.scene.window.Host().GetRoot()->SetVisible(true); }},
+        {"the capture taken back", [](TabPressCaptureScene& s) { SetCapture(s.other.Hwnd()); }, [](TabPressCaptureScene&) { ReleaseCapture(); }},
+        {"the control moved to another host",
+         [](TabPressCaptureScene& s) { s.live.SetRoot(static_cast<Panel*>(s.scene.window.Host().GetRoot())->TakeChild(0u)); }},
     };
-    std::string failed;
-    const auto fail = [&](const char* what, bool closeButton)
-    { failed.append(failed.empty() ? "" : "; ").append(what).append(closeButton ? " (close button)" : " (tab)"); };
-    for (const bool closeButton : {true, false})
+    enum class Gesture
     {
-        for (const auto& [what, change] : kEnds)
+        CloseButton,
+        CloseButtonOverflowing, // more tabs than the strip shows, with its scroll buttons
+        Tab,
+        Drag,
+    };
+    static constexpr std::pair<const char*, Gesture> kGestures[]{{"close button", Gesture::CloseButton},
+                                                                 {"close button, overflowing", Gesture::CloseButtonOverflowing},
+                                                                 {"tab", Gesture::Tab},
+                                                                 {"tab that can be dragged", Gesture::Drag}};
+    std::string failed;
+    const auto fail = [&](const char* what, const char* gesture)
+    { failed.append(failed.empty() ? "" : "; ").append(what).append(" (").append(gesture).append(")"); };
+    for (const auto& [name, gesture] : kGestures)
+    {
+        const bool closeButton = gesture == Gesture::CloseButton || gesture == Gesture::CloseButtonOverflowing;
+        for (const End& end : kEnds)
         {
-            TabPressCaptureScene press;
-            press.Press(closeButton, change);
-            TabCaptureScene& scene   = press.scene;
-            const std::wstring model = scene.Model();
-            // Straight to the control, as a host that does not prune a hidden or disabled one would. A window may hold the capture until
-            // the release, as for any press a control handled; what must not exist is the gesture.
-            const float y = 14.0f;
-            for (const float x : {200.0f, 260.0f, 20.0f})
-                static_cast<void>(scene.tabs->OnMouseMove(scene.window.Host(), D2D1::Point2F(x, y), MK_LBUTTON));
-            static_cast<void>(scene.tabs->OnMouseUp(scene.window.Host(), D2D1::Point2F(20.0f, y), false, 0u));
-            const bool held = scene.window.Host().GetCapturedControl() || GetCapture() == scene.window.Hwnd();
-            if (held || ! press.closed.empty() || ! scene.moves.empty() || scene.Model() != model)
+            TabPressCaptureScene press(gesture != Gesture::Tab);
+            TabCaptureScene& scene = press.scene;
+            if (gesture == Gesture::CloseButtonOverflowing)
             {
-                std::cout << "  tab press, " << what << ": held " << held << ", still captured " << (scene.window.Host().GetCapturedControl() != nullptr)
-                          << ", closed " << ! press.closed.empty() << ", moves " << scene.moves.size() << '\n';
-                fail(what, closeButton);
+                scene.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 100.0f));
+                scene.tabs->SetSelectedIndex(0u);
+                scene.tabs->SetSelectedIndex(2u); // scrolls the strip to it
+                Require(scene.tabs->DebugGetTabRect(0u).left < 0.0f, "tab press capture: the strip overflows and is scrolled");
+            }
+            // Straight to the control: a window captures for itself any press a control handled, which would hide a capture the
+            // control kept. The control asks its capture with the gesture, so none is held where no gesture started.
+            press.Press(closeButton, end.change, true);
+            const bool held = scene.window.Host().GetCapturedControl() || GetCapture() == scene.window.Hwnd();
+            if (end.undo)
+                end.undo(press);
+            // The pressed tab is reachable again: a gesture that started would act at this release over it.
+            const std::wstring model = scene.Model();
+            scene.tabs->SetSelectedIndex(closeButton ? 2u : 0u); // close buttons show on the selected tab
+            const auto selected = scene.tabs->GetSelectedIndex();
+            ControlHost& host   = press.live.GetRoot() == scene.tabs ? press.live : scene.window.Host();
+            D2D1_POINT_2F over  = D2D1::Point2F(20.0f, 14.0f);
+            if (scene.tabs->GetTabCount() > 2u)
+                over = HeldPressPoint(*scene.tabs, 2u, closeButton);
+            if (gesture == Gesture::Drag)
+            {
+                for (const float x : {200.0f, 260.0f, 20.0f})
+                    static_cast<void>(scene.tabs->OnMouseMove(host, D2D1::Point2F(x, 14.0f), MK_LBUTTON));
+                over = D2D1::Point2F(20.0f, 14.0f);
+            }
+            static_cast<void>(scene.tabs->OnMouseUp(host, over, false, 0u));
+            const bool acted = ! press.closed.empty() || ! scene.moves.empty() || scene.Model() != model ||
+                               (gesture == Gesture::Tab && scene.tabs->GetSelectedIndex() != selected);
+            if (held || acted)
+            {
+                std::cout << "  tab press, " << end.what << " (" << name << "): held " << held << ", acted " << acted << '\n';
+                fail(end.what, name);
             }
         }
+    }
+    for (const bool closeButton : {true, false})
+    {
         // A tab before the pressed one goes: the gesture is the pressed tab's, at its new index.
         TabPressCaptureScene press;
         press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.tabs->RemoveTab(0u); });
@@ -2418,7 +2472,7 @@ void TestTabControlPressReadsTheTabsAfterItsCapture()
         {
             SendTabPointer(scene.window, WM_LBUTTONUP, 0u, HeldPressPoint(*scene.tabs, 1u, true));
             if (! held || press.closed != L"Tab 3" || scene.Model() != L"Tab 2,Tab 4")
-                fail("a tab before it removed", true);
+                fail("a tab before it removed", "close button");
         }
         else
         {
@@ -2426,7 +2480,7 @@ void TestTabControlPressReadsTheTabsAfterItsCapture()
             SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, first);
             SendTabPointer(scene.window, WM_LBUTTONUP, 0u, first);
             if (! held || scene.Model() != L"Tab 3,Tab 2,Tab 4" || scene.moves != std::vector<std::pair<size_t, size_t>>{{1u, 0u}})
-                fail("a tab before it removed", false);
+                fail("a tab before it removed", "tab");
         }
     }
     if (! failed.empty())
@@ -2434,16 +2488,28 @@ void TestTabControlPressReadsTheTabsAfterItsCapture()
     Require(failed.empty(), "tab press: the tabs are read again once the press has taken the capture");
 }
 
-// The same with an application that destroys the TabControl there. What it proves is seen under the sanitizer: no use after free.
+// The same with an application that destroys the TabControl there, or hides the pressed tab there and destroys the TabControl when
+// its own window is told that the press lets its capture go. What it proves is seen under the sanitizer: no use after free.
 void TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures()
 {
     for (const bool closeButton : {true, false})
     {
-        TabPressCaptureScene press;
-        std::cout << "tab press capture (" << (closeButton ? "close button" : "tab") << "): " << std::flush;
-        press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.Retire(); });
-        std::cout << "retired " << ! press.scene.tabs << '\n';
-        Require(! press.scene.tabs && press.closed.empty(), "tab press capture: the application retires the TabControl as the press captures");
+        for (const bool asItReleases : {false, true})
+        {
+            TabPressCaptureScene press;
+            std::cout << "tab press capture (" << (closeButton ? "close button" : "tab") << (asItReleases ? ", released" : "") << "): " << std::flush;
+            if (asItReleases)
+                press.Press(closeButton,
+                            [](TabPressCaptureScene& s)
+                {
+                    s.scene.onCaptureChanged = [](TabCaptureScene& scene) { scene.Retire(); };
+                    s.scene.tabs->SetTabVisible(2u, false);
+                });
+            else
+                press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.Retire(); });
+            std::cout << "retired " << ! press.scene.tabs << '\n';
+            Require(! press.scene.tabs && press.closed.empty(), "tab press capture: the application retires the TabControl as the press captures");
+        }
     }
 }
 
