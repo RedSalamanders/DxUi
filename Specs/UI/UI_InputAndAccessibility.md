@@ -1243,7 +1243,9 @@ band and 24 DIP grab radius do not change with hover, press or the halo. Keyboar
 RequestValue ease the painted thumb to the committed value, then stop requesting ticks; so does a press on the track that
 jumps the thumb. From the first pointer move of a drag, and on a SetValue that changes the value, the painted position snaps
 so neither the pointer nor live acknowledgement can lag. Under the `Remove` form of reduced motion every visual snaps and
-no slider tick is requested; under `Reduce` the thumb's and the focus ring's colors and opacity still fade.
+no slider tick is requested; under `Reduce` the inner thumb's and the chrome disc's colors and the focus ring's
+opacity still fade, the touch halo fades in at its full size at a touch press and is gone at once at the release, and the
+thumb's size and place snap.
 The halo's 48 DIP target is clipped to the Slider bounds and any active ancestor viewport and host clips; hit testing stays
 within the declared control bounds, and popup/menu overlay layers paint above it. Give the Slider 48 DIP of cross-axis room
 to show the full halo while keeping neighboring content outside its bounds.

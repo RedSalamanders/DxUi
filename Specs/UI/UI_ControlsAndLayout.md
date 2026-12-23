@@ -321,8 +321,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   colour), never by a keyed entry. A plain scope (a Tree row's fade) sends every colour the cache does not hold to the
   transition brushes.
 - [Reduced motion](UI_ThemeAndTypography.md#reduced-motion) has two forms. Where the motion policy does not play the
-  token's class (every token under `Remove`, a movement's or a loop's under `Reduce`) a changed target lands at once: one
-  routing, no request, no tick; a policy that turns so in flight lands the field at the next tick.
+  motion's class (its token's, unless the call names the class of what it moves: every motion under `Remove`, a movement
+  or a loop under `Reduce`) a changed target lands at once: one routing, no request, no tick; a policy that turns so in
+  flight lands the field at the next tick.
 - A field's target is the final visual quantity it draws (W5.4): `Paint` reads each field alone and never combines two
   fields' progress with `max` or a product. A state change that moves two quantities starts two fields. The `Checkbox`
   moves its indicator fill toward "checked or indeterminate", its check mark toward "checked and not indeterminate" and
@@ -2033,7 +2034,8 @@ Keyboard and `RequestValue` ease the painted inner thumb to the new value, and s
 thumb (a release with no move lets that jump finish); from the first pointer move with the button held the thumb follows the
 pointer exactly for the rest of the drag, and `SetValue` snaps. A touch press and its release never show the hover look:
 the inner thumb goes between its rest and pressed sizes directly.
-Under `Remove` every visual snaps; under `Reduce` the thumb's and the focus ring's colors and opacity fade, and the
+Under `Remove` every visual snaps; under `Reduce` the inner thumb's and the chrome disc's colors and the focus ring's
+opacity fade, the touch halo fades in at its full size at a touch press and is gone at once at the release, and the
 thumb's size and place snap. Keyboard steps still use `SetStep` / `SetLargeStep`. Consumers that need a
 fat-finger target size the control to at least the 48 DIP hit band; they do not enlarge the chrome disc to match. Give the
 Slider 48 DIP of cross-axis room to show the full touch halo and keep neighboring content outside its bounds; a scrolled

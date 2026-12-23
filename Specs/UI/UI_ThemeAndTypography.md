@@ -151,10 +151,13 @@ While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm`, a 
   opacity (a tooltip, a render effect's opacity, a focus ring). A `spring.micro` fade settles about 220 ms after the
   change, a `curve.fade` one after 140 ms. A movement (a place, a size, a turn, a glide, a scroll, a text's offset, a
   drawn mark) lands at once and a loop rests; where one change both fades a color and moves something, the color fades
-  and the movement lands. A checked change of a `Toggle`, `Checkbox` or `RadioButton` fades its colors on
-  `spring.micro` while the knob, the mark or the dot lands. A page change of `PageHost` or of `TabControl` content is a
-  cross-fade on `curve.fade` where both pictures exist; a movement with no picture to fade from lands. A child added to
-  a panel whose layout transition is on fades in, and a removed child is gone at once.
+  and the movement lands. An opacity that is part of a movement lands with it: the `Expander`'s reveal fades its
+  content's opacity by the same progress as its clip, and the whole reveal is judged a movement. A checked change of a
+  `Toggle`, `Checkbox` or `RadioButton` fades its colors on `spring.micro` while the knob, the mark or the dot lands. A
+  page change of `PageHost` or of `TabControl` content is a cross-fade on `curve.fade` into the arriving page, painted
+  live, where what leaves can be drawn: a `TabControl` from a picture of the page that leaves, a `PageHost` from its
+  picture or, where none is made, from its live paint; a movement with no picture to fade from lands. A child added to a
+  panel whose layout transition is on fades in, and a removed child is gone at once.
 
 In High Contrast, under either form, no color is shown between two colors while a state changes
 ([control motion](UI_ControlsAndLayout.md#animated-assignment)).
