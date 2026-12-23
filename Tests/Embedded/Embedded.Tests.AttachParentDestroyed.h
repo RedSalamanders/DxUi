@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace AttachParentDestroyedTests
@@ -1326,6 +1327,129 @@ inline void TestJoinIsWholeWhenThePanelIsOutAndBack(GraphicsFixture& gpu)
     Check(failures.empty(), ("a control whose panel is out and back while it joins has joined whole; the two requests:" + failures).c_str());
 }
 
+// A type of the application whose override keeps from the library a "no host" that comes while another host change of it runs.
+template <typename TBase> struct KeepsNoHost final : public TBase
+{
+    KeepsNoHost()                              = default;
+    KeepsNoHost(const KeepsNoHost&)            = delete;
+    KeepsNoHost& operator=(const KeepsNoHost&) = delete;
+    KeepsNoHost(KeepsNoHost&&)                 = delete;
+    KeepsNoHost& operator=(KeepsNoHost&&)      = delete;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        if (! host && moving)
+        {
+            ++kept;
+            return;
+        }
+        const std::weak_ptr<int> lifetime = this->GetLifetimeToken();
+        moving                            = true;
+        TBase::PropagateHost(host);
+        if (! lifetime.expired())
+            moving = false;
+    }
+    bool moving = false;
+    size_t kept = 0u;
+};
+// The host is destroyed by a request made as such a control leaves it: neither the control nor its children name that host afterwards,
+// so nothing reads it, their own destruction included.
+template <typename TBase> void TestHostGoesWithADetachKeptFromTheLibrary(GraphicsFixture& gpu)
+{
+    size_t request = 0u;
+    size_t kept    = 0u;
+    for (; request < 16u; ++request)
+    {
+        auto scene          = std::make_unique<Scene>(gpu);
+        auto* const leaving = scene->Branch<KeepsNoHost<TBase>>();
+        if constexpr (std::is_same_v<TBase, DxUi::Panel>)
+        {
+            leaving->template AddChild<JoinProbe>();
+            leaving->template AddChild<DxUi::Panel>()->template AddChild<JoinProbe>();
+        }
+        scene->Settle();
+        scene->view.Controls().RequestAnimation(*leaving);
+        scene->Settle();
+        Check(scene->view.Controls().DebugGetTickRequestCountForTest() != 0u, "the control leaves with a tick asked for");
+        scene->act                                 = [&scene] { scene.reset(); };
+        scene->pass                                = request;
+        scene->armed                               = true;
+        const std::unique_ptr<DxUi::Control> taken = scene->root->TakeChild(0u);
+        if (scene)
+        {
+            scene->armed = false;
+            scene->act   = nullptr;
+            break;
+        }
+        kept += leaving->kept;
+        Check(taken.get() == leaving && StandsWholeOn(*leaving, nullptr),
+              "a control that kept its detach from the library is on no host once the host is gone");
+    }
+    std::cout << "attach, the host destroyed with a detach kept from the library: " << request << " requests, " << kept << " kept\n";
+    Check(request > 0u && request < 16u && kept > 0u, "the control that leaves makes a request, and an end of them; it keeps a detach");
+}
+
+// A rich editor put back on its host by a request made as it leaves: the title it was showing as a tooltip is closed, as for an editor
+// that has left, and the pointer's next move over the link asks for it again. A request made before the editor's own leaving leaves
+// it to the host, which closes nothing.
+inline void TestRichTitlePutBackAsItLeavesIsClosed(GraphicsFixture& gpu)
+{
+    std::string shown;
+    std::string failures;
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        Scene scene(gpu);
+        DxUi::ControlHost& host = scene.view.Controls();
+        auto* const moved       = scene.Branch<MovedPanel>();
+        auto* const editor      = moved->AddChild<DxUi::RichTextEditor>(L"[link](https://example.test \"Link title\")");
+        editor->SetMarkdownAnalysisProfile(DxUi::RichText::MarkdownProfile::RichMarkdown);
+        editor->SetMarkdownRenderingEnabled(true);
+        editor->SetReadOnly(true);
+        editor->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        const auto prepare = [&scene]
+        {
+            scene.preparing = true;
+            Hr(PrepareRichEmbeddedContent(scene.view, Scene::kWidth, Scene::kHeight), "prepare the rich title's view");
+            scene.preparing = false;
+        };
+        prepare();
+        const auto document = editor->GetAcknowledgedSemanticDocument(host);
+        const auto link = std::ranges::find_if(document->Elements(), [](const auto& element) { return element.role == DxUi::RichText::SemanticRole::Link; });
+        Check(link != document->Elements().end(), "the rich title has a link");
+        const auto bounds = editor->GetSemanticElementBounds(host, static_cast<size_t>(link - document->Elements().begin()));
+        Check(bounds.has_value(), "the link has prepared bounds");
+        const D2D1_POINT_2F over = D2D1::Point2F((bounds->left + bounds->right) * 0.5f, (bounds->top + bounds->bottom) * 0.5f);
+        scene.view.DispatchPointer({DxUi::PointerAction::Move, over.x, over.y});
+        Check(host.DebugAdvanceTooltipDelayForTest(), "the rich title is shown");
+        prepare();
+        Check(host.GetTooltipText() == L"Link title", "the rich title shows before the panel leaves");
+        scene.act   = [&] { moved->PropagateHost(&host); };
+        scene.pass  = request;
+        scene.armed = true;
+        moved->PropagateHost(nullptr);
+        const bool ran = ! scene.armed;
+        scene.armed    = false;
+        scene.act      = nullptr;
+        if (! ran)
+            break;
+        const bool closed = ! host.HasTooltip() && host.DebugGetPendingTooltipText().empty();
+        shown += closed ? '-' : 'T';
+        prepare();
+        if (closed && (host.HasTooltip() || ! host.DebugGetPendingTooltipText().empty()))
+            failures += " " + std::to_string(request + 1u) + " (shown again by itself)";
+        scene.view.DispatchPointer({DxUi::PointerAction::Move, over.x + 1.0f, over.y});
+        if (! StandsWholeOn(*moved, &host) || (host.DebugGetPendingTooltipText() != L"Link title" && host.GetTooltipText() != L"Link title"))
+            failures += " " + std::to_string(request + 1u);
+    }
+    std::cout << "attach, a rich title's editor put back as it leaves: " << request << " requests, title shown after each " << shown << '\n';
+    Check(request > 0u && request < 16u, "the editor's panel that leaves makes a request, and an end of them");
+    Check(shown.ends_with('-') && shown.find("-T") == std::string::npos, "a rich title is closed from the request of the editor's own leaving on");
+    Check(failures.empty(), ("a closed rich title stays closed until the pointer moves over its link; the requests:" + failures).c_str());
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -1368,6 +1492,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestClearedChildGoesWithTheHost", &TestClearedChildGoesWithTheHost},
     {L"TestJoinIsWholeWhenOnlyTheHostLeftGoes", &TestJoinIsWholeWhenOnlyTheHostLeftGoes},
     {L"TestJoinIsWholeWhenThePanelIsOutAndBack", &TestJoinIsWholeWhenThePanelIsOutAndBack},
+    {L"TestHostGoesWithAControlsKeptDetach", &TestHostGoesWithADetachKeptFromTheLibrary<DxUi::Control>},
+    {L"TestHostGoesWithAPanelsKeptDetach", &TestHostGoesWithADetachKeptFromTheLibrary<DxUi::Panel>},
+    {L"TestRichTitlePutBackAsItLeavesIsClosed", &TestRichTitlePutBackAsItLeavesIsClosed},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

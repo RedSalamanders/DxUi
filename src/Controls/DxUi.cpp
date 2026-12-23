@@ -4503,16 +4503,35 @@ struct RunningAttach final
     RunningAttach* outer  = nullptr;
 };
 thread_local RunningAttach* t_runningAttach = nullptr;
+
+// `host` is being destroyed: `control`, or the children of `container`, leave it if they are on it. A PropagateHost override that keeps
+// this call from the library would leave them naming a freed host: the library then takes them off itself.
+void TakeOffHost(Control& control, ControlHost& host) noexcept;
+void TakeChildrenOffHost(Control& container, ControlHost& host) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(container);
+    for (size_t index = 0u; ! lifetime.expired() && index < container.GetLogicalChildCount(); ++index)
+        if (Control* const child = container.GetLogicalChild(index))
+            TakeOffHost(*child, host);
+}
+void TakeOffHost(Control& control, ControlHost& host) noexcept
+{
+    if (AssignAccess::Host(control) != &host)
+        return;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
+    ControlModelQueryAccess::ChildPropagateHost(control, nullptr);
+    if (lifetime.expired() || AssignAccess::Host(control) != &host) [[likely]]
+        return;
+    ControlModelQueryAccess::LeaveHostPastOverrides(control);
+    if (! lifetime.expired())
+        TakeChildrenOffHost(control, host);
+}
 } // namespace
 
 void Detail::ReleaseHostChanges(ControlHost& host) noexcept
 {
     // Releasing one runs application code too (a PropagateHost override): each record says itself whether its control still exists.
-    const auto release = [&host](Control& control) noexcept
-    {
-        if (AssignAccess::Host(control) == &host)
-            ControlModelQueryAccess::ChildPropagateHost(control, nullptr);
-    };
+    const auto release = [&host](Control& control) noexcept { TakeOffHost(control, host); };
     for (RunningAttach* attach = t_runningAttach; attach; attach = attach->outer) [[unlikely]]
         if (attach->child)
             release(*attach->child);
@@ -4558,6 +4577,8 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
             break; // the innermost: every other one is over
         }
         ControlModelQueryAccess::ChildPropagateHost(*walk->control, endsOn == &host ? nullptr : endsOn);
+        if (! walk->lifetime.expired())
+            TakeChildrenOffHost(*walk->control, host); // none is left, unless an override kept that call from the library
     }
 }
 

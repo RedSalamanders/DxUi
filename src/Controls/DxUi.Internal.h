@@ -201,6 +201,11 @@ struct ControlModelQueryAccess
     {
         child.PropagateHost(host);
     }
+    // The library's own part of leaving the host, for a control whose override keeps the call from it (ReleaseHostChanges).
+    static void LeaveHostPastOverrides(Control& control) noexcept
+    {
+        control.Control::PropagateHost(nullptr);
+    }
     static void ChildOnFlowDirectionChanged(Control& child) noexcept
     {
         child.OnFlowDirectionChanged();
