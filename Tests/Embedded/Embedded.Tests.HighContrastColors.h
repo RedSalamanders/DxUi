@@ -390,8 +390,99 @@ inline bool TestTooltipAndPageFade(GraphicsFixture& gpu)
     return held;
 }
 
+// A field's border as painted: the text color whole under the pointer, the focus color with the focus, its own at rest. One
+// pixel of the straight part of its top edge and one of its left edge, at 100 and 150%, where the field lies on whole device
+// pixels. The palette's three colors have full or empty channels, so the frame holds them exactly.
+inline bool TestFieldBordersArePainted(GraphicsFixture& gpu)
+{
+    enum class Look : uint8_t
+    {
+        Rest,
+        Hovered,
+        Focused,
+    };
+    struct Field
+    {
+        const char* name;
+        DxUi::Control* (*make)(DxUi::Panel&);
+    };
+    const Field fields[]{
+        {"TextField", [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::TextField>(); }},
+        {"Window ComboBox",
+         [](DxUi::Panel& parent) -> DxUi::Control*
+    {
+        auto* const box = parent.AddChild<DxUi::ComboBox>();
+        box->SetVariant(DxUi::ComboBoxVariant::Window);
+        return box;
+    }},
+    };
+    DxUi::ThemePalette theme = MakeCatalogTheme(CatalogTheme::HighContrast, false);
+    theme.windowBackground   = D2D1::ColorF(1.0f, 1.0f, 1.0f);
+    theme.inputFill          = D2D1::ColorF(0.0f, 0.0f, 0.0f);
+    theme.text               = D2D1::ColorF(0.0f, 1.0f, 1.0f);
+    theme.inputBorder        = D2D1::ColorF(1.0f, 0.0f, 1.0f);
+    theme.focusStroke        = D2D1::ColorF(1.0f, 1.0f, 0.0f);
+    const auto channel       = [](float value) { return static_cast<uint32_t>(std::lround(value * 255.0f)); };
+    const auto packed        = [&channel](const D2D1_COLOR_F& color) { return channel(color.r) << 16u | channel(color.g) << 8u | channel(color.b); };
+    size_t failed            = 0u;
+    for (const float dpi : {96.0f, 144.0f})
+        for (const Field& field : fields)
+            for (const Look look : {Look::Rest, Look::Hovered, Look::Focused})
+            {
+                const float scale = dpi / 96.0f;
+                const UINT width  = static_cast<UINT>(std::lround(240.0f * scale));
+                const UINT height = static_cast<UINT>(std::lround(80.0f * scale));
+                DxUi::EmbeddedHost view;
+                std::shared_ptr<DxUi::GraphicsDevice> graphics;
+                Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "field border graphics");
+                Hr(view.Attach(std::move(graphics), StoppedTestClock()), "field border attach");
+                view.Controls().SetTheme(theme);
+                auto root = std::make_unique<DxUi::Panel>();
+                root->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 80.0f));
+                DxUi::Control* const control = field.make(*root);
+                control->SetBounds(D2D1::RectF(20.0f, 20.0f, 220.0f, 52.0f));
+                view.Controls().SetRoot(std::move(root));
+                uint64_t clockMs  = 1'000'000u;
+                const auto settle = [&]
+                {
+                    for (int frame = 0; frame < 30; ++frame)
+                    {
+                        static_cast<void>(view.AdvanceAnimation(clockMs += 16u));
+                        Hr(view.Prepare(width, height, dpi), "field border frame");
+                    }
+                };
+                settle();
+                if (look == Look::Hovered)
+                    static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 100.0f * scale, 36.0f * scale}));
+                if (look == Look::Focused)
+                    view.Controls().SetFocusControl(control, false);
+                settle();
+                Check(control->IsHovered() == (look == Look::Hovered) && control->HasFocus() == (look == Look::Focused), "field border: the field's state");
+                DxUi::WindowHostBitmapCapture surface;
+                Hr(view.DebugReadSurfaceForTest(surface), "field border surface read");
+                Check(surface.widthPx == width && surface.heightPx == height, "field border: the surface has the view's size");
+                const auto pixel = [&](float xDip, float yDip)
+                {
+                    const size_t at = (static_cast<size_t>(std::lround(yDip * scale)) * width + static_cast<size_t>(std::lround(xDip * scale))) * 4u;
+                    return static_cast<uint32_t>(surface.bgraPixels[at + 2u]) << 16u | static_cast<uint32_t>(surface.bgraPixels[at + 1u]) << 8u |
+                           static_cast<uint32_t>(surface.bgraPixels[at]);
+                };
+                const uint32_t expected = packed(look == Look::Hovered ? theme.text : look == Look::Focused ? theme.focusStroke : theme.inputBorder);
+                const uint32_t top      = pixel(100.0f, 20.0f);
+                const uint32_t left     = pixel(20.0f, 36.0f);
+                const char* const state = look == Look::Hovered ? "hovered" : look == Look::Focused ? "focused" : "at rest";
+                std::cout << std::format(
+                    "  field border, {} {} at {} DPI: top {:06x}, left {:06x}, expected {:06x}\n", field.name, state, dpi, top, left, expected);
+                failed += top == expected && left == expected ? 0u : 1u;
+                view.Controls().SetRoot({});
+            }
+    return failed == 0u;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
+    Check(TestFieldBordersArePainted(gpu),
+          "High Contrast: a field's border is painted in the text color hovered, in the focus color focused, in its own at rest");
     const bool washes  = TestWashesLand(gpu);
     const bool turned  = TestThemeTurn(gpu, false, false);
     const bool travels = TestTravelsCarryEndColors(gpu);
