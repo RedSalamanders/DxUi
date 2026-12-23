@@ -97,6 +97,14 @@ The developer's decisions, in the developer's words where they have a name; each
   close: "archive with all this code when it will be merge" (see "Checks owed across items").
 - **"Yes, fade"** (22 December 2026): under `Reduce` the checked colours of a `Toggle`, a `Checkbox` and a
   `RadioButton` fade while the knob, the dot and the marks land at once (`W5.14`).
+- **"user visible only but ensure you are keeping the remaining in another spec for later"** (23 December 2026, in
+  answer to "Which of the plan's remaining test gaps should be closed on this branch?"): the test gaps a user of an
+  application could meet are closed on this branch; every other one, with four small pieces of work this plan never
+  planned, is logged in the plan [tests and small work deferred from part 2](MotionTestGapsFollowUp_2026-12-23.md),
+  committed on this branch so that it merges with the code. Each row moved says so in its place.
+- **"don't block on question for the following you are on your own until tomorrow 8h30AM"** (23 December 2026,
+  evening): what the conductor decided that night without the developer is marked "decided by the conductor while the
+  developer was away, to confirm".
 
 ## Order of work
 
@@ -291,8 +299,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         line elsewhere. Every other row keeps the clause in every configuration. Built so: the row flag
         `paintConstructsStandardContainers`, set on the `Grid` row alone; in Debug and under the sanitizer the
         catalog prints that the clause was not checked and the number counted (1,540 over the row's frames).
-      - [ ] Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that
-        are reused), which would let the clause hold in Debug too. No user of a Release build sees a difference.
+      - Deferred to the plan of deferred tests (`T33` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+        by the developer's decision ("user visible only"). The runs it names belong to this branch's final proof round.
+        Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that are reused),
+        which would let the clause hold in Debug too. No user of a Release build sees a difference.
     - [x] The scrollbar hot color of the `Grid` and the `Tree` (track and thumb) moves under `spring.micro`
       through the motion core. Built by a worker on 19 December 2026 and on this branch. Each scrollbar has two
       hot strengths, the track's and the thumb's, one animated field each in its control's motion block (the
@@ -660,8 +670,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - [x] Found by the first worker: the editable inner `ComboBox` allocates at each repaint, on the
           base too. Counted by the fourth worker (above): Debug only, an iterator proxy; nothing to
           correct in the library.
-        - [ ] Open: the catalog rows of the picker still use a selection-only box for that reason; to
-          mark as the `Grid`'s rows are and to run with the editable box an application has.
+        - Deferred to the plan of deferred tests (`T1` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). Open: the catalog rows of the picker still use a
+          selection-only box for that reason; to mark as the `Grid`'s rows are and to run with the editable box an
+          application has.
         - [x] To put to the developer: the row "hover, press and selection" of the picker names looks that do not
           exist. A tag has one look and its remove mark none; the design system names no state of a tag. Each would
           need a state (the tag under the pointer, the pressed tag, a selected tag), its colours and a hit test. To
@@ -676,6 +688,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
           with and without a hover pending, the picker and its box start nothing.
         - [ ] Not done: the sanitizer; the frozen pictures in the gallery; the window host; the suite
           `NativeTextInput`, which takes the focus (the picker's inner box is an editable field).
+          - The window host is deferred to the plan of deferred tests (`T35` of `MotionTestGapsFollowUp_2026-12-23.md`)
+            on 23 December 2026, by the developer's decision ("user visible only"). The frozen pictures are made on
+            this branch; the sanitizer and `NativeTextInput` are with the final proof round.
         Checked by the conductor: the first commit's diff and the second's corrections, read; the picker
         fault and its correction; the failing lines and the figures in the kept logs; the quick checks
         on the merged tip. The first commit replaced the unused `ComboBoxMotionAccess::ShownFieldStyle`
@@ -755,15 +770,18 @@ and the tab drag picture. Two items that edit the same source file do not run at
             accessibility reader could be removed with the test passing (by the review's reading that reader is not
             reached for a hidden view); and the test did not require the single landing of each change (asked of the
             worker above). The single landing is required since `888d14717`: one for the show and one for the hide,
-            none for new text, which moves nothing.
+            none for new text, which moves nothing. The accessibility guard is deferred to the plan of deferred tests
+            (`T36` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the developer's decision ("user
+            visible only").
         - [x] The conductor's own build and runs (`3d54cb0fe`, 20 December 2026): the suites `Tooltip`,
           `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release. In Release the
           third frame of a fade at 60 Hz repaints the tooltip's 2,688 pixels of 12,000 in one rectangle
           on the embedded host, and on the window host presents those 2,688 pixels alone; the fade takes
           9 frames at 60 Hz there.
-        - [ ] Not done: the allocations of a fade frame on the window host (its test program counts
-          none); the hardware adapter; the suite `WindowHost` whole with the change; a picture at a
-          frozen progress in the gallery.
+        - Deferred to the plan of deferred tests (`T2` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). Not done: the allocations of a fade frame on the window
+          host (its test program counts none); the hardware adapter; the suite `WindowHost` whole with the change; a
+          picture at a frozen progress in the gallery.
         - A layer an application places in a control tree does not fade (a limit, written in the
           specification).
       - The first worker's finding, kept for the record: the fade cannot be made in the tooltip's own code.
@@ -1093,9 +1111,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
               now serves its own drag alone: such a drop is drawn at once.
             - The worker's runs, in its logs: the thirteen tests in Debug, in Release and under the sanitizer;
               the suites `Tree` and `Accessibility` in Debug. The conductor's quick checks pass.
-            - [ ] Not done: the conductor's own build and runs (the next round). Not tested: another change
-              that takes the mark inside the call before the drop's own (by reading, the drop now joins it
-              and glides); the paint that starts a glide dropping a remaining mark (by reading).
+            - Deferred to the plan of deferred tests (`T8` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+              2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's final
+              proof round. Not done: the conductor's own build and runs (the next round). Not tested: another change
+              that takes the mark inside the call before the drop's own (by reading, the drop now joins it and glides);
+              the paint that starts a glide dropping a remaining mark (by reading).
         - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
           (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
           glide (not tested); a look on screen at rows that cross.
@@ -1188,16 +1208,18 @@ and the tab drag picture. Two items that edit the same source file do not run at
           rows' looks move at once, with 0 allocations in the frames in Release (984 in Debug, the
           iterator proxies); at a change in Release: select all 3 allocations, Shift+Down to 100,000
           rows 1 (of 800,047 bytes), Ctrl+click 0, none of them the fade's.
-        - [ ] Not done: the suites whole with the
-          sanitizer; the final UI Automation test was never seen failing on the base (an earlier
-          version of it was); the allocations at a change before this work (the "before" run stopped
-          at its first new test); the frozen pictures in the gallery.
+        - Deferred to the plan of deferred tests (`T3` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). The runs it names belong to this branch's final proof
+          round. Not done: the suites whole with the sanitizer; the final UI Automation test was never seen failing on
+          the base (an earlier version of it was); the allocations at a change before this work (the "before" run
+          stopped at its first new test); the frozen pictures in the gallery.
         - [ ] Open: the record asks the model again for the id of every Ready row around the view (36
           ids more at each change in the figures above), where the last paint asked for the same ids.
           The specification and the changelog state it. To reuse the ids of the last paint, or to keep.
-        - [ ] Open: the test that hears the UI Automation events proves "none over the fade" only by
-          its exact counts: the fade runs on the real clock inside the window in which the client
-          listens, so no frame is left for the test clock. To drive on the test clock.
+        - Deferred to the plan of deferred tests (`T4` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). Open: the test that hears the UI Automation events proves
+          "none over the fade" only by its exact counts: the fade runs on the real clock inside the window in which the
+          client listens, so no frame is left for the test clock. To drive on the test clock.
         - A single selection is compared like a multiple one, over the rows in view, where the `Tree`
           compares its two rows: the same counts result and the specification states the difference.
       - [x] FAULT of this branch, found on 21 December 2026 by the sanitizer, not shipped, corrected the
@@ -1233,9 +1255,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           `Tree`, `Grid` and `Embedded` pass in Debug and Release, the two new tests among them (a
           `Tree`, then a `Grid`, asks its model nothing at a detach, a destroyed host, a root replaced
           or `ResetInteractionState`).
-        - [ ] Not done: the same states on the
-          window host; states the tests do not reach: a row drag in progress (the `Tree`'s reorder, a
-          `Grid` column drag or resize), a touch pan in progress.
+        - Deferred to the plan of deferred tests (`T5` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). Not done: the same states on the window host; states the
+          tests do not reach: a row drag in progress (the `Tree`'s reorder, a `Grid` column drag or resize), a touch
+          pan in progress.
     - `TextField` focus border and ring (`spring.micro`); the caret's `curve.blink` is closed above (the caret
       stays on its own clock).
     - `TabControl` page change (`curve.page` cross-fade); its tab reorder is the tab drag picture.
@@ -1320,8 +1343,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
               picture cases print the worker's figures in both (748,800, 864,000, 78,496 and 447,552
               bytes held before, 0 after the release, 0 after 600 ms unseen). `Accessibility` stopped
               in Debug at a timing test (under "Checks owed across items").
-            - [ ] Not done: a hardware adapter and the composition swap chain for the new tests; the
-              whole suites under the sanitizer.
+            - Deferred to the plan of deferred tests (`T6` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+              2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's final
+              proof round. Not done: a hardware adapter and the composition swap chain for the new tests; the whole
+              suites under the sanitizer.
             - [x] Open: a window hidden only through an ancestor gets no message and keeps its pictures until it is
               shown. Reconciled on 23 December 2026: stated as a limit in the controls specification; whether every
               state change under a hidden or minimised parent window should land at once is the open question under
@@ -1343,12 +1368,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
           100% and 10,787,840 at 175%; over the fade the `Grid` is asked 1,536 cells in Release (3,648
           in Debug, the verifier's reference paints) against 96 under reduced motion: the figure of
           the decision to put to the developer above.
-        - [ ] Not done: the sanitizer beyond the
-          catalog; ClearType on a window host (the embedded host draws grayscale; the arriving
-          page's text is grayscale inside the layer and returns at the landing, as the `PageHost`'s);
-          the time of the frame that makes the picture; a destroy under a fade beyond the detach; an
-          ancestor scrolled between the last paint and the change (the picture is made at the place
-          of the last paint; not checked by the conductor); the frozen pictures in the gallery.
+        - Deferred to the plan of deferred tests (`T7` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). The runs it names belong to this branch's final proof
+          round. Not done: the sanitizer beyond the catalog; ClearType on a window host (the embedded host draws
+          grayscale; the arriving page's text is grayscale inside the layer and returns at the landing, as the
+          `PageHost`'s); the time of the frame that makes the picture; a destroy under a fade beyond the detach; an
+          ancestor scrolled between the last paint and the change (the picture is made at the place of the last paint;
+          not checked by the conductor); the frozen pictures in the gallery.
     - `TagPicker` hover, press and selection (`spring.micro`).
     - [x] Popup elevation: DROPPED by the developer on 23 December 2026 ("Yes, drop it"). The first plan's text named a
       cross-fade of two cached nine-slice shadows (`W4.4`), which was closed unbuilt on 23 November 2026; and since
@@ -1470,12 +1496,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
           hover frame at rest); 3,900 cells and 975 ids over the 39 frames, 0 frames with the setter
           off; the block holds 6,400 bytes; `sizeof(Grid)` is 1,416 bytes in Release, 1,608 in Debug.
           The catalog: 84 rows, 240 runs, 0 failed.
-        - [ ] Not done: the conductor's runs of the declared repaints and of its own check (`d4fa132b3`,
-          `13b0fc46a`: the next round); "nothing changes with the
-          setter off" against a build of the base (shown inside one build and by reading); a `Grid` with
-          groups; a scroll by the user (the same path as a scroll by the application, by reading); the
-          window host; a gallery tile half way through a glide; a look on screen at rows that cross
-          each other during a sort.
+        - Deferred to the plan of deferred tests (`T9` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). The runs it names belong to this branch's final proof
+          round. Not done: the conductor's runs of the declared repaints and of its own check (`d4fa132b3`,
+          `13b0fc46a`: the next round); "nothing changes with the setter off" against a build of the base (shown inside
+          one build and by reading); a `Grid` with groups; a scroll by the user (the same path as a scroll by the
+          application, by reading); the window host; a gallery tile half way through a glide; a look on screen at rows
+          that cross each other during a sort.
         - [x] Independent review of both rows glides (21 December 2026, read only, on `1d4da35f3`; its main
           findings checked by the conductor in the code; the report is kept with the conductor's
           working files). Its verdict: neither glide is safe to ship as it is. For the `Grid`:
@@ -1520,7 +1547,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
               worker did not trace every scroll and column setter).
             - The worker's runs, in its logs: the thirteen tests in Debug, in Release and under the sanitizer;
               the suites `Grid` and `Accessibility` in Debug. The conductor's quick checks pass.
-            - [ ] Not done: the conductor's own build and runs (the next round). Not tested: the early returns
+            - Deferred to the plan of deferred tests (`T10` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+              2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's final
+              proof round. Not done: the conductor's own build and runs (the next round). Not tested: the early returns
               of a group toggle after the landing (read as repainted by whatever changed the `Grid`).
           - [x] The same shape in part 1's code, on `main` too: the panels' `LandLayoutGlide` asks for its frame and
             then writes the glide and may release it (`src/Controls/DxUi.PanelLayoutGlide.cpp` near line 514), and its
@@ -1791,8 +1820,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
       - [x] The conductor's own build and runs (`d4d109dfc`, 21 December 2026, the RTX 5080): the suites
         `Embedded`, `Rendering`, `Animation`, `Control`, `NewControls`, `Grid`, `Tree`, `ComboBox`,
         `Accessibility`, `Tooltip` and `WindowHost` pass whole in Debug and in Release.
-      - [ ] Not done: the cost of a scroll frame with the change (the prototype's receipt alone: no cost
-        seen); the hardware adapter (the tests of the change run on WARP); the sanitizer.
+      - Deferred to the plan of deferred tests (`T11` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+        by the developer's decision ("user visible only"). The runs it names belong to this branch's final proof round.
+        Not done: the cost of a scroll frame with the change (the prototype's receipt alone: no cost seen); the
+        hardware adapter (the tests of the change run on WARP); the sanitizer.
       - [x] The gallery's pictures before and after the change (a worker, 21 December 2026; receipts archive,
         `W5.13/scrollpanel-gallery-tiles/`): the 94 tiles
         in five themes at 100, 125, 150 and 175% on WARP in Release, each commit captured twice with the
@@ -1807,10 +1838,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
         "gallery menu popup bitmap capture succeeds" while rendering Dark at 150%, and the same command
         passed at the next run with nothing changed. Other builds were running on the machine. The log is
         kept in the worker's folder. Not assigned; to watch at the gallery's republish.
-      - [ ] Open, found by the worker: a logical scroll change that leaves the drawn offset where it was (a
-        spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels) still repaints the whole panel.
-        The pixels are proven unchanged; repainting the scroll bar alone needs a finer invalidation. Not
-        assigned.
+      - Deferred to the plan of deferred tests (`T34` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+        by the developer's decision ("user visible only"). Open, found by the worker: a logical scroll change that
+        leaves the drawn offset where it was (a spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels)
+        still repaints the whole panel. The pixels are proven unchanged; repainting the scroll bar alone needs a finer
+        invalidation. Not assigned.
       - [ ] Open: the named rest above (the `Toggle`'s stroke and two pixels of the `TabControl` do not move
         rigidly at 125, 150 and 175%). Not explained; not assigned.
   - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
@@ -2231,12 +2263,14 @@ and the tab drag picture. Two items that edit the same source file do not run at
     (`8d52a292d`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
     and 172 s in Release. So the tests registered after them, which the stopped run had not reached, ran in
     Debug on the code of the host correction and of the tab reorder glide too. The margin is what it was.
-- [ ] Tests seen failing once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`,
-  `TestPresentationModeComparisonOnHardware`, `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout,
-  and `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for
-  3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
-  (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
-  at once and pass alone: a pixel difference that depends on load is not explained.
+- Deferred to the plan of deferred tests (`T31` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the
+  developer's decision ("user visible only"). Tests seen failing once under load:
+  `TestButtonPreparedIconTextLayoutMatchesDrawTextW`, `TestPresentationModeComparisonOnHardware`,
+  `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout, and
+  `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for 3440
+  moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F` (2
+  pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran at
+  once and pass alone: a pixel difference that depends on load is not explained.
 - [x] `TestRoundTrips` (suite `Embedded`, `Tests/Embedded/Embedded.Tests.BorrowedScheduler.h`) fails since `main` was
   merged into this branch on 19 December 2026: the largest paste an editor takes (243,423 characters) makes one
   scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the rest of the
@@ -2766,10 +2800,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
     first (`Controls.Tests.RetainedTextLayouts`, `Embedded.Tests.EmbeddedAccessibility`,
     `Embedded.Tests.GridGlyphRuns`, `Embedded.Tests.LocalizedLayout`): reordered on 13 December 2026, with one more in
     `Embedded.Tests.EmbeddedTextInput` and the two the sanitizer met (`Embedded.Tests.PaintRegions`).
-  - [ ] The same order remains in about 290 places under `Tests/Controls` (a local model declared after its
-    `WindowHost` or attached window, mostly in the `Grid`, `Tree`, accessibility, rendering and animation tests), and
-    for one tree delegate in `Embedded.Tests.EmbeddedAccessibility`. Not reordered: a pass of its own, by script. The
-    sanitizer runs of those suites pass, and the product correction above is what protects an application.
+  - Deferred to the plan of deferred tests (`T32` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by
+    the developer's decision ("user visible only"). The runs it names belong to this branch's final proof round. The
+    same order remains in about 290 places under `Tests/Controls` (a local model declared after its `WindowHost` or
+    attached window, mostly in the `Grid`, `Tree`, accessibility, rendering and animation tests), and for one tree
+    delegate in `Embedded.Tests.EmbeddedAccessibility`. Not reordered: a pass of its own, by script. The sanitizer runs
+    of those suites pass, and the product correction above is what protects an application.
   - [x] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
     suite passes whole. It passed whole on 13 December 2026, with the two tests corrected.
 - [x] Three tests of the tooling list failed on the branch and were corrected in part 1 (13 December 2026): the
@@ -3022,7 +3058,7 @@ the corrections.
     Corrected (`1ff0a03a3`): both cut the count to the rows asked, and the paint of an expansion glide asks for the
     rows of all its bands. A model answering `SIZE_MAX` made 12 calls in one paint before, 1 after; a glide frame made
     up to 10 calls for 3 runs before, at most 3 after.
-  - [ ] Holds in part, decided by the developer on 23 December 2026 ("Yes, document it"): prepared accessibility rows
+  - [x] Holds in part, decided by the developer on 23 December 2026 ("Yes, document it"): prepared accessibility rows
     together with row availability was a combination the contract did not define (a pending row's name comes from the
     prepared source). The audit's fix is wrong: the snapshot must not touch the live model. The contract now says it,
     with no change of behaviour: such a model is published from its prepared source alone, the `Tree` adds neither
@@ -3051,6 +3087,9 @@ the corrections.
       23 December 2026: `Accessibility` and `Tree` pass whole and the two embedded groups of the prepared rows
       (`--test-prepared-tree-accessibility`, `--test-prepared-tree-events`) end with no failure, with the same two
       event counts. Not done: the same on a native window.
+    - The same test on a native window is deferred to the plan of deferred tests (`T30` of
+      `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the developer's decision ("user visible only").
+      Nothing else is left of this finding.
 - Kept when hidden or at a device change:
   - [x] Holds, new, the first to correct: a panel's pictures of removed children across a device change. It is
     worse than the audit says: remove a child, replace the device, remove another child before the first
@@ -3411,14 +3450,19 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           with no picture.
           - The worker's runs: both groups and the suites `Animation` and `NewControls` in Debug; every new or changed
             test and the control motion group under the sanitizer. The conductor's quick checks pass on `85f62156b`.
-          - [ ] Not shown able to fail: a `PageHost` given its second page before its first paint; "no tick is asked"
-            for a hidden `PageHost` (it held before the correction too); the focus ring's landing while a page fade
-            holds the block; the `TabControl`'s held picture in High Contrast (an older catalog check failed first).
-            The follow-up worker showed the first two since. Shown since by the correction worker: the `PageHost`
-            destroyed at the page's detach (a use after free under the sanitizer when the answer of `FinishTransition`
-            is ignored) and the `PageHost` removed at the detach (it fails when the host and role checks are dropped).
-          - [ ] Not done: any run in Release (the next round); a turn to `Reduce` under a compositor layer hold (the
-            native composition tests cover the hold itself); no window host test was added.
+          - Deferred to the plan of deferred tests (`T12` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's final
+            proof round. Not shown able to fail: a `PageHost` given its second page before its first paint; "no tick is
+            asked" for a hidden `PageHost` (it held before the correction too); the focus ring's landing while a page
+            fade holds the block; the `TabControl`'s held picture in High Contrast (an older catalog check failed
+            first). The follow-up worker showed the first two since. Shown since by the correction worker: the
+            `PageHost` destroyed at the page's detach (a use after free under the sanitizer when the answer of
+            `FinishTransition` is ignored) and the `PageHost` removed at the detach (it fails when the host and role
+            checks are dropped).
+          - Deferred to the plan of deferred tests (`T13` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's final
+            proof round. Not done: any run in Release (the next round); a turn to `Reduce` under a compositor layer
+            hold (the native composition tests cover the hold itself); no window host test was added.
         - [x] FAULT found by these tests, on `main` too, corrected on 22 December 2026 (`d99cad47e`): a use after free
           when a page's DESTRUCTOR destroys its `PageHost`. `PageHost::FinishTransition` answered "still exists" before
           its two local pages were destroyed, so a destructor that destroys the `PageHost` left the callers reading it
@@ -3819,6 +3863,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 transition or destroys the `PageHost`; the caret's second lifetime check. Of these, the ones older than
                 this work (`SetRoot`, the overrides, `ScrollPanel::ApplyScrollMotion`, what was not read, a test on a
                 native window host) are logged in the plan of older faults (`F2`); the others stay here.
+              - The branches no test reaches and the second pass of `AttachPagesWhole` are deferred to the plan of
+                deferred tests (`T14` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the
+                developer's decision ("user visible only"); the override that swallows the detach and the join's order
+                are with a worker on this branch.
             - [ ] A third independent review by reading (23 December 2026, nothing built or run) said "integrate with
               follow-up": the walk, the held children and the transition's order hold in the ordinary cases (no child
               attached twice, none leaked or destroyed twice); no regression in an add, a removal, a clear, a page
@@ -3854,15 +3902,17 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 it leaves nor the one it joins). Corrected by the sixth worker: the first is now true by the code; the
                 specification has a paragraph on a destroyed host that names the three cases (neither host, the host
                 left, the host joined).
-              - [ ] Tests: the caret test proves nothing where the caret does not blink (it must set the caret settings
-                seam) and has never run in Release; neither transition test destroys A during the join; not reached:
-                the focus moved during the put-back, a `PageHost` that goes direct as a later sibling, a leaving page
-                that moves the `PageHost` to a third host. Since: the caret test runs with the focus moved and not
-                moved and passes in Release (the sixth worker's run); the transition test destroys the host left during
-                the join. A `PageHost` that goes direct as a later sibling: the fifth worker's test of it failed and
-                the sixth found the TEST at fault, not the library (it left the panel a child of a control taken to no
-                host, so the panel followed it there, as the specification says; with the panel moved out first the
-                scene passes at every request under the sanitizer); no test kept, the scene needing a call no
+              - Deferred to the plan of deferred tests (`T15` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+                2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's
+                final proof round. Tests: the caret test proves nothing where the caret does not blink (it must set the
+                caret settings seam) and has never run in Release; neither transition test destroys A during the join;
+                not reached: the focus moved during the put-back, a `PageHost` that goes direct as a later sibling, a
+                leaving page that moves the `PageHost` to a third host. Since: the caret test runs with the focus moved
+                and not moved and passes in Release (the sixth worker's run); the transition test destroys the host
+                left during the join. A `PageHost` that goes direct as a later sibling: the fifth worker's test of it
+                failed and the sixth found the TEST at fault, not the library (it left the panel a child of a control
+                taken to no host, so the panel followed it there, as the specification says; with the panel moved out
+                first the scene passes at every request under the sanitizer); no test kept, the scene needing a call no
                 application makes. Still not reached: a leaving page that moves the `PageHost` to a third host.
               - The conductor's choice, to tell the developer: these corrections are one condition or a few lines each,
                 as the review names them; the conductor reads the fifth worker's diff itself and asks no fourth review
@@ -3888,10 +3938,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               - Seen failing first, by the workers' logs read by the conductor: the cleared child (a read of freed
                 memory under the sanitizer) and the join (fails at the third request). The first two corrections' tests
                 were seen failing by the fifth worker.
-              - [ ] Not covered, by reading only (the sixth worker): a child deleted while the release of a destroyed
-                host takes it off, with a second host destroyed in the same callback. A held child deleted by the
-                callback of ANOTHER child, which `ClearChildren` then reads, was so before this work: logged in the
-                plan of older faults (`F2` of `OlderFaultsFollowUp_2026-12-23.md`).
+              - Deferred to the plan of deferred tests (`T16` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+                2026, by the developer's decision ("user visible only"). Not covered, by reading only (the sixth
+                worker): a child deleted while the release of a destroyed host takes it off, with a second host
+                destroyed in the same callback. A held child deleted by the callback of ANOTHER child, which
+                `ClearChildren` then reads, was so before this work: logged in the plan of older faults (`F2` of
+                `OlderFaultsFollowUp_2026-12-23.md`).
             - Left by that worker, stated: the general case in `Panel::PropagateHost` outside `PageHost` (a control
               that destroys the host while its siblings are being attached or detached; the new repair walks an attach
               and has the same exposure); a `PageHost` moved once more during the repair's second pass can still leave
@@ -4085,10 +4137,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               themes, 246 runs, 0 failed). The conductor read both commits: the paint reads the theme at three places
               (a child's drawn visual, a removed child's picture, the extent's refresh at a turn), and under `Remove`
               the panel reads no glide at all, as before. No separate review was asked for it.
-            - [ ] Left by the follow-up, low: the recorder's new check of a second change under `Reduce` at a velocity
-              is not shown able to fail (the worker's mutant stopped at an older check of the same test), and test 44
-              passed before the correction, so that recorder check is the one that counts; the landing test has no
-              mutant for "own size changed", "setter off", "flow direction changed" and "DPI changed", and for "the
+            - Deferred to the plan of deferred tests (`T17` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+              2026, by the developer's decision ("user visible only"). The runs it names belong to this branch's final
+              proof round. Left by the follow-up, low: the recorder's new check of a second change under `Reduce` at a
+              velocity is not shown able to fail (the worker's mutant stopped at an older check of the same test), and
+              test 44 passed before the correction, so that recorder check is the one that counts; the landing test has
+              no mutant for "own size changed", "setter off", "flow direction changed" and "DPI changed", and for "the
               root replaced" only the panel's destruction can be checked; a window host's paint with no tick before it
               is not tested (it runs the same paint code as the embedded view, which is). The recorder's new tests ran
               in Debug only: Release and the sanitizer are owed to the conductor's round on the merged tip.
@@ -4111,12 +4165,13 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             that leaves its end is a step back; the rule becomes "wherever the policy refuses movements, a size carried
             by a wash is at its end", under `Reduce` and under `Remove`. To build (the follow-up below). Reconciled on
             23 December 2026: built (`c70f830b6`), ticked below.
-          - [ ] Low, tests, done in part (`0a78d3f08`, `9d52b8c3c`): the painted sizes are read
-            (`TestWashSizesLandWhileColorsFadeUnderReduce`: the knob, the dot, the text offset, the thumb), the
-            `Remove` half of the removed test is back (`TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove`), and
-            the `Slider` clause of the theme turn test is rewritten to the rule and was seen failing. Still guards,
-            shown able to fail only by a mutation: the transform, clip and wheel tests, the `Tree` block and two cases
-            of the `Grid` rows glide.
+          - Deferred to the plan of deferred tests (`T18` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). Low, tests, done in part (`0a78d3f08`,
+            `9d52b8c3c`): the painted sizes are read (`TestWashSizesLandWhileColorsFadeUnderReduce`: the knob, the dot,
+            the text offset, the thumb), the `Remove` half of the removed test is back
+            (`TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove`), and the `Slider` clause of the theme turn test
+            is rewritten to the rule and was seen failing. Still guards, shown able to fail only by a mutation: the
+            transform, clip and wheel tests, the `Tree` block and two cases of the `Grid` rows glide.
           - Low, a suspicion the review did not confirm, the same under full motion: the `Grid`'s previous sort column
             keeps its glyph's room until the fade lands, so its title may take its room at the end of the fade. Not
             looked at further.
@@ -4216,11 +4271,13 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             round on the merged tip. The control motion (86 rows, 246 runs, 0 failed), unseen motion and animation
             request groups of `Embedded` pass; its quick checks pass. Release and the sanitizer are owed to the round
             on the merged tip.
-          - [ ] Left by the follow-up, low: clauses not shown able to fail (the two new blocks of a checked change at a
-            turn to `Remove` hold on the base: guards; "ink that leaves is gone at once" had no mutant; the touch
-            halo's size in High Contrast, where the level itself lands; the High Contrast ring is read as a rectangle,
-            not from pixels; the `Slider`'s press colours are read as levels, only the hover's inner thumb from
-            pixels). The first two commits had their own and neighbouring tests run, the whole suites ran on the last.
+          - Deferred to the plan of deferred tests (`T19` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). Left by the follow-up, low: clauses not shown able
+            to fail (the two new blocks of a checked change at a turn to `Remove` hold on the base: guards; "ink that
+            leaves is gone at once" had no mutant; the touch halo's size in High Contrast, where the level itself
+            lands; the High Contrast ring is read as a rectangle, not from pixels; the `Slider`'s press colours are
+            read as levels, only the hover's inner thumb from pixels). The first two commits had their own and
+            neighbouring tests run, the whole suites ran on the last.
           - Not built, as asked: the known limit at a turn from `Reduce` back to full motion during a wash (the sizes
             go back part way for the rest of that wash). The worker's sketch, with no new state per control: start a
             wash made under `Reduce` on a second fade token with the parameters of `spring.micro`, which the paint
@@ -4427,15 +4484,18 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             (eight sites, and the copied mark under `Reduce`) each fail a check by name. By the worker's logs its final
             runs pass on its third commit: `Animation`, `Control`, `NewControls`, `EditorControls`, `Grid` and
             `Rendering` whole in Debug, six embedded groups in Debug, the gate in Release and under the sanitizer.
-          - [ ] Not shown able to fail: the outgoing page's transparency term (the test passes without it); the
-            `PageIndicator`'s focus ring; the `ProgressBar`'s still-phase term; the graph's early returns and its
-            marker; "paints in its own step" apart from "asks for a frame"; the receipt label.
-          - [ ] Counted with no test that shows it: the `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` scroll
-            glides, the other `TabControl` glide site, the `Grid` row offset, the menu slider, the panel layout glide,
-            the render effects, the `PageIndicator` ring. Seen only through the fixture: the `Tree` rows, the `Toggle`
-            and the `Checkbox`, the `Slider`, the `ProgressBar` loop. Known gap: a chevron's first frame at angle 0 is
-            not counted (the function does not know where it rests). The worker did not search the controls for motions
-            with no call site.
+          - Deferred to the plan of deferred tests (`T20` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). Not shown able to fail: the outgoing page's
+            transparency term (the test passes without it); the `PageIndicator`'s focus ring; the `ProgressBar`'s
+            still-phase term; the graph's early returns and its marker; "paints in its own step" apart from "asks for a
+            frame"; the receipt label.
+          - Deferred to the plan of deferred tests (`T21` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). Counted with no test that shows it: the
+            `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` scroll glides, the other `TabControl` glide site, the
+            `Grid` row offset, the menu slider, the panel layout glide, the render effects, the `PageIndicator` ring.
+            Seen only through the fixture: the `Tree` rows, the `Toggle` and the `Checkbox`, the `Slider`, the
+            `ProgressBar` loop. Known gap: a chevron's first frame at angle 0 is not counted (the function does not
+            know where it rests). The worker did not search the controls for motions with no call site.
           - Seen by the worker while reading, not touched and not tested: in right-to-left the `Grid`'s marquee fill is
             pinned to the right edge of its track, so its band may change width instead of travelling. Older than this
             work: logged in the plan of older faults (`F5` of `OlderFaultsFollowUp_2026-12-23.md`).
@@ -4837,10 +4897,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               does not fade, one landing too many at the inner hover, a painted colour that stays at rest after High
               Contrast: each fails the group by name. For the first, the failing line is the new release check; the
               travel test alone is not shown.
-            - [ ] Not shown able to fail: the new test that a wash that lands still paints at the next frame (a fault
-              that skips the declaration is not caught: the pointer handling repaints the control anyway; it is a
-              guard). Skipped: the comparison of UI Automation events at a landing between Light and High Contrast (the
-              embedded program has no client that listens, and events are raised only for one).
+            - Deferred to the plan of deferred tests (`T22` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+              2026, by the developer's decision ("user visible only"). Not shown able to fail: the new test that a wash
+              that lands still paints at the next frame (a fault that skips the declaration is not caught: the pointer
+              handling repaints the control anyway; it is a guard). Skipped: the comparison of UI Automation events at
+              a landing between Light and High Contrast (the embedded program has no client that listens, and events
+              are raised only for one).
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
@@ -5020,7 +5082,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       state is stored, and application code may toggle the section during that move); five rows added to
       the gate. 13 of 13 pass (the conductor's run on the merged tip); the worker ran the gate on the
       embedded host (162 setters) and on the window host, in Debug and Release.
-    - [ ] Not done for the corrected control:
+    - Deferred to the plan of deferred tests (`T23` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by
+      the developer's decision ("user visible only"). The runs it names belong to this branch's final proof round. Not
+      done for the corrected control:
       - `Embedded` whole in Release: passes on `3d54cb0fe` (20 December 2026), with the control as first
         corrected; the second corrections run in the round after it.
       - The allocations of one toggle on the window host: only the embedded gate above counts them.
@@ -5109,10 +5173,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         frames at most 12,800 pixels each and no content paint; a focus change's at most 13,760; no
         pixel of the collapsed content where the next sibling moved to; no tick asked by hidden
         children); the setter check passes (13 of 13).
-      - [ ] Not done: the sanitizer on the merged tip; the
-        allocations of one hover on the header (no test counts them); the input's own frame, which the
-        host still repaints wider than the header (52,160 pixels for a hover, the whole view for a focus
-        change: the host's whole-control hover change and focus change, listed with W5.4).
+      - Deferred to the plan of deferred tests (`T24` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+        by the developer's decision ("user visible only"). The runs it names belong to this branch's final proof round.
+        Not done: the sanitizer on the merged tip; the allocations of one hover on the header (no test counts them);
+        the input's own frame, which the host still repaints wider than the header (52,160 pixels for a hover, the
+        whole view for a focus change: the host's whole-control hover change and focus change, listed with W5.4).
       - [x] Decided by the developer on 20 December 2026 ("Yes, land at once"): a collapse lands at once
         in a panel that does not glide its children, as built; it keeps its motion only where the direct
         parent glides. A collapse that keeps its fade everywhere is not taken.
@@ -5272,13 +5337,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           released, the paint counter not noted, a press that does not land it, another tab selected, a hidden window;
           the lifetime test removed in each of the four functions gives a sanitizer report of a read after free, and
           the same build without a fault gives none.
-        - [ ] Not shown able to fail: `TestTabTravelReducedMotionLandsAtOnce` passes with the travel absent (a guard);
-          "view hidden" in the test of the ends (with two releases removed the picture still went, by a path not
-          sought); no fault was tried against the High Contrast test or the "strip is final" clauses; a release one
-          frame early is seen by the catalog only; the lifetime faults were tried with the control destroyed, not moved
-          to another host. No test, from the review's list: a drop while the control is not seen or scrolled out in
-          flight, and a hide or a minimise of a real native window (the test calls the landing of unseen pictures
-          directly).
+        - Deferred to the plan of deferred tests (`T26` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). Not shown able to fail:
+          `TestTabTravelReducedMotionLandsAtOnce` passes with the travel absent (a guard); "view hidden" in the test of
+          the ends (with two releases removed the picture still went, by a path not sought); no fault was tried against
+          the High Contrast test or the "strip is final" clauses; a release one frame early is seen by the catalog
+          only; the lifetime faults were tried with the control destroyed, not moved to another host. No test, from the
+          review's list: a drop while the control is not seen or scrolled out in flight, and a hide or a minimise of a
+          real native window (the test calls the landing of unseen pictures directly).
         - The conductor's own run on `66f4e283a` in Debug on 23 December 2026, with three workers building: the seven
           quick checks pass; the suites `NewControls`, `Control`, `Accessibility`, `Animation` and `Rendering` pass
           whole; six groups of the embedded program end with exit 0 and no failed line (the tab reorder glide whole,
@@ -5352,14 +5418,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           comment of the unseen pictures' landing does not name this picture. All corrected. "Tried again" now names a
           lost device, a host with no size, a held redraw and a hidden window (read in the callers, not run); the
           statistics field's comment says that a value above 0 does not say that a page transition runs.
-        - [ ] Low, tests: no log shows failing the tests of the pointer following, of the gap, of every end's release,
-          of a control never dragged and destroyed, of the clamp at the strip's edge; "released at once" is checked
-          only after things settle; no test on a native window (a DPI change, a hide, a device loss): the last is not
-          asked of the third worker. Done for the five tests: every one of the fourteen ends is now asserted "gone when
-          the ending call returns", and ten temporary faults fail by name (a drop, Escape and reordering off, a lost
-          capture; the grab point, whole pixels, the clamp; a tab drawn in its slot; a lower drag threshold, a block
-          never released). STILL OPEN: the "destroyed in mid-drag" half of one test and the ends other than those four
-          were not seen failing; no test on a native window.
+        - Deferred to the plan of deferred tests (`T25` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+          by the developer's decision ("user visible only"). Low, tests: no log shows failing the tests of the pointer
+          following, of the gap, of every end's release, of a control never dragged and destroyed, of the clamp at the
+          strip's edge; "released at once" is checked only after things settle; no test on a native window (a DPI
+          change, a hide, a device loss): the last is not asked of the third worker. Done for the five tests: every one
+          of the fourteen ends is now asserted "gone when the ending call returns", and ten temporary faults fail by
+          name (a drop, Escape and reordering off, a lost capture; the grab point, whole pixels, the clamp; a tab drawn
+          in its slot; a lower drag threshold, a block never released). STILL OPEN: the "destroyed in mid-drag" half of
+          one test and the ends other than those four were not seen failing; no test on a native window.
         - Found right by the review: the motion block is freed in the tick only; every listed end releases the picture;
           no stale picture is drawn (device, DPI, High Contrast, six colours and the selected tab are compared before
           drawing); no endless tick; whole device pixels inside the strip's viewport in both directions; a move
@@ -5483,11 +5550,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           landing's own rule: a guard; the texts say what the callback may do and the rest; the missing tests are added
           and pass on the code before, as guards (right-to-left, a hidden tab between, 144 DPI; a key move during a
           drop's glide; no selected tab, and a held press on a close button).
-      - [ ] Not done by the worker: the UI Automation events of a key move observed with a real client; a pixel check
-        of the gliding chrome (in the follow-up); an allocation count for a key move (by reading: a move during a glide
-        reuses the fields, a move after landing allocates the motion block again); `Accessibility` after its last
-        one-line check (the conductor's run above covers it). Not kept from the worker rules: chained git calls, no
-        notes file.
+      - Deferred to the plan of deferred tests (`T27` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
+        by the developer's decision ("user visible only"). Not done by the worker: the UI Automation events of a key
+        move observed with a real client; a pixel check of the gliding chrome (in the follow-up); an allocation count
+        for a key move (by reading: a move during a glide reuses the fields, a move after landing allocates the motion
+        block again); `Accessibility` after its last one-line check (the conductor's run above covers it). Not kept
+        from the worker rules: chained git calls, no notes file.
       - [x] The follow-up worker's runs on its last commit: `NewControls`, `Control`, `Accessibility` and `Animation`
         whole and the reorder glide, control motion, unseen motion and animation request groups in Debug; `NewControls`
         and `Control` in Release; the glide group, its three new tests of `Control` and two older keyboard tests under
@@ -5598,6 +5666,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           scroll" and the layout scrolls (the move lands); no test reads the pixels of a pointer drag's chrome over the
           tabs gliding past. `TestTabControlReorderEndsLetTheApplicationRetireTheTabs` fails on the code before only
           under the sanitizer. None of these was addressed by the third worker.
+          - Of these, the frame for the card's place and the "no scroll" fallback are deferred to the plan of deferred
+            tests (`T29` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the developer's decision
+            ("user visible only"); the chrome's pixels and the ring test's comment are with a worker on this branch.
         - Left as they are, stated: a mouse resting in a gap or past the last tab is not hovered when a key move puts a
           tab under it (the next mouse move corrects it); an unselected tab pressed and dragged at once shows titles
           overlapping while the selection still travels (the specification says so); under a rotation or a skew the
@@ -5654,13 +5725,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             release now leaves the gesture, and the window host releases the capture without telling the control; a
             pointer move could then go on with a drag. No ordinary route to that state was found. Asked of the fourth
             worker only if a test can produce it. Not made by the fourth worker.
-          - [ ] Low, tests and texts: the test of the host a key move left proves nothing; one glide test accepts zero
-            callbacks; no test changes the tabs (rather than destroys the control) inside the release's own capture
-            message, nor reaches the host tests of the release and of the drop; the fragment names a right click only
-            during a drag (during a held press it used to cancel the press; now the left release acts) and overstates
-            what stayed on screen on a native window. Partly made by the fourth worker: a test changes the tabs inside
-            the release's own capture message, every reorder callback is counted, and the fragment names the held
-            press. Still open: the host tests of the release and of the drop.
+          - Deferred to the plan of deferred tests (`T28` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
+            2026, by the developer's decision ("user visible only"). Low, tests and texts: the test of the host a key
+            move left proves nothing; one glide test accepts zero callbacks; no test changes the tabs (rather than
+            destroys the control) inside the release's own capture message, nor reaches the host tests of the release
+            and of the drop; the fragment names a right click only during a drag (during a held press it used to cancel
+            the press; now the left release acts) and overstates what stayed on screen on a native window. Partly made
+            by the fourth worker: a test changes the tabs inside the release's own capture message, every reorder
+            callback is counted, and the fragment names the held press. Still open: the host tests of the release and
+            of the drop.
           - Differences an application can see that the review listed and the texts do not say, small: a right release
             no longer releases a capture held through an overflow button; hiding a tab changes the selection before the
             capture is released; the reorder callback is not called when the moved tab is removed in the drop's last

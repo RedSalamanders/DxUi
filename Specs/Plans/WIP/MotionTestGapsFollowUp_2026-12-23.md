@@ -1,0 +1,273 @@
+# Tests and small work deferred from performance and motion part 2, 23 December 2026
+
+Status: ACTIVE — **low priority: to run after performance and motion part 2 is merged, after the audit simplifications
+and the older faults.** Created on 23 December 2026 on the developer's decision, in answer to "Which of the plan's
+remaining test gaps should be closed on this branch?": "user visible only but ensure you are keeping the remaining in
+another spec for later". The part 2 plan still listed as open many rows that no user of an application meets: tests
+never shown able to fail, cases no test reaches, the same test on a native window or on a hardware adapter, allocation
+counts. Closing each on the branch kept moving its close. They are logged here instead, 37 items, so that none is lost.
+None is started. A ticked item is done; an unticked item is not.
+
+- **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
+  the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
+  `ColorSwatch` at small bounds, a page change at a turn to reduced motion, a page change in a covered window, the
+  `Tree`'s reorder glide in High Contrast, the pixels of a dragged tab over gliding tabs) with the frozen pictures of
+  the gallery. The runs in Release and under the sanitizer that a quoted row names are not items here: that branch's
+  final proof round runs every suite it touched in the three configurations. The frozen gallery pictures a quoted row
+  names are not items here either: they are made on that branch.
+- **Priority and start**: low, below the [audit simplifications](AuditSimplifications_2026-12-22.md), which the
+  developer named the next plan to run, and below the [older faults](OlderFaultsFollowUp_2026-12-23.md); the order is
+  the conductor's proposal and the developer's to change. This plan is committed on the part 2 branch so that it merges
+  with that code. No item starts on a `main` that lacks that branch: every item is written against its code.
+- **Rule for every item**: a test added here is shown able to fail (a temporary fault in the line it protects, the run
+  kept as a log) or is named a guard in its comment; a test that fails on the unchanged code has found a fault, which
+  is corrected with its own review when an application can see the change; no test takes the focus, moves the pointer
+  or shows a window on screen without the developer's agreement.
+- **Owning contracts**: [validation](../../Testing/Testing_Validation.md),
+  [controls and layout](../../UI/UI_ControlsAndLayout.md),
+  [input and accessibility](../../UI/UI_InputAndAccessibility.md) and
+  [performance and resources](../../Core/Core_PerformanceAndResources.md). No contract text is expected to change,
+  unless a test finds a fault.
+- **Coordinated plans**: [performance and motion, part 2](PerformanceAndMotionPart2_2026-12-13.md), which records each
+  row where it was found, with what was built and read; [audit simplifications](AuditSimplifications_2026-12-22.md),
+  whose `SIM2` merges the two rows glides that `T8`, `T9` and `T10` test;
+  [older faults](OlderFaultsFollowUp_2026-12-23.md);
+  [the compositor plan](PerformanceAndMotionCompositor_2026-12-22.md); [remaining work](RemainingWork_2026-11-04.md),
+  the general ledger.
+- **How to read an item**: its title says what is missing; "From" names the part 2 item and the feature; "As recorded"
+  quotes the part 2 row as it stood on 23 December 2026, with its own words ("the worker", "the conductor", "above" and
+  "below" are those of that plan, where the row keeps its place and says it was deferred). Line numbers have moved
+  since: this plan names files, types, functions and tests only.
+
+## Order of work
+
+First the items where a behaviour is known by reading only and a test could find a fault: `T5`, `T7`, `T8`, `T14`,
+`T15`, `T16`, `T23`. Then the tests on a native window, on a hardware adapter or with a real UI Automation client
+(`T2`, `T6`, `T11`, `T13`, `T25`, `T26`, `T27`, `T28`, `T30`, `T35`), which need a quiet machine. Then the guards to
+show able to fail (`T3`, `T12`, `T17` to `T22`, `T36`), and the rest in any order. The small work (`T31` to `T34`) has
+no order: `T31` is a watch list, `T32` is a pass by script. `T37` waits for the developer. `SIM2` of the audit
+simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those three run after it.
+
+## Items
+
+### Motion in every control (`W5.4`)
+
+- [ ] **T1 The `TagPicker` rows of the control motion catalog run with an editable box.** From `W5.4`, the `TagPicker`
+  frame. As recorded: Open: the catalog rows of the picker still use a selection-only box for that reason; to mark as
+  the `Grid`'s rows are and to run with the editable box an application has.
+- [ ] **T2 A tooltip fade frame on a window host and on a hardware adapter.** From `W5.4`, the tooltip's fade. As
+  recorded: Not done: the allocations of a fade frame on the window host (its test program counts none); the hardware
+  adapter; the suite `WindowHost` whole with the change; a picture at a frozen progress in the gallery.
+- [ ] **T3 The `Grid` selection fade: a UI Automation test never seen failing, the allocations before.** From `W5.4`,
+  the `Grid`'s selection highlight. As recorded: Not done: the suites whole with the sanitizer; the final UI Automation
+  test was never seen failing on the base (an earlier version of it was); the allocations at a change before this work
+  (the "before" run stopped at its first new test); the frozen pictures in the gallery.
+- [ ] **T4 The `Grid` selection fade: the UI Automation events test on the test clock.** From `W5.4`, the `Grid`'s
+  selection highlight. As recorded: Open: the test that hears the UI Automation events proves "none over the fade" only
+  by its exact counts: the fade runs on the real clock inside the window in which the client listens, so no frame is
+  left for the test clock. To drive on the test clock.
+- [ ] **T5 A `Tree` or `Grid` row fade landed while its host goes away: a window host, a drag in progress.** From
+  `W5.4`, the fault the sanitizer found on 21 December 2026 (a `Tree` called its model while its host went away),
+  corrected the same day. As recorded: Not done: the same states on the window host; states the tests do not reach: a
+  row drag in progress (the `Tree`'s reorder, a `Grid` column drag or resize), a touch pan in progress.
+- [ ] **T6 Pictures released while a window is hidden: a hardware adapter and the composition swap chain.** From
+  `W5.4`, the pictures of a fade kept while a window was hidden. As recorded: Not done: a hardware adapter and the
+  composition swap chain for the new tests; the whole suites under the sanitizer.
+- [ ] **T7 The `TabControl` page change cross-fade: cases with no test.** From `W5.4`, the `TabControl`'s page change.
+  As recorded: Not done: the sanitizer beyond the catalog; ClearType on a window host (the embedded host draws
+  grayscale; the arriving page's text is grayscale inside the layer and returns at the landing, as the `PageHost`'s);
+  the time of the frame that makes the picture; a destroy under a fade beyond the detach; an ancestor scrolled between
+  the last paint and the change (the picture is made at the place of the last paint; not checked by the conductor); the
+  frozen pictures in the gallery.
+- [ ] **T35 The `TagPicker` frame on the window host.** From `W5.4`, the `TagPicker` frame. Its tests run on the
+  embedded host; none runs the frame's looks on a window host.
+- [ ] **T36 A tooltip on a view not shown: the accessibility reader's guard.** From `W5.4`, the tooltip's fade on an
+  embedded view that is hidden or has no size. As recorded: the test attaches no accessibility, so the guard on the
+  accessibility reader could be removed with the test passing (by the review's reading that reader is not reached for a
+  hidden view); and the test did not require the single landing of each change (asked of the worker above). The single
+  landing is required since `888d14717`: one for the show and one for the hide, none for new text, which moves nothing.
+
+### Rows glides (`W5.5`)
+
+- [ ] **T8 The `Tree` reorder glide: a mark taken by another change, a paint that drops a mark.** From `W5.5`, the
+  corrections of the `Tree`'s reorder drop glide. As recorded: Not done: the conductor's own build and runs (the next
+  round). Not tested: another change that takes the mark inside the call before the drop's own (by reading, the drop
+  now joins it and glides); the paint that starts a glide dropping a remaining mark (by reading).
+- [ ] **T9 The `Grid` rows glide: groups, a scroll by the user, a window host, the setter off against the base.** From
+  `W5.5`, the `Grid`'s visible rows glide. As recorded: Not done: the conductor's runs of the declared repaints and of
+  its own check (`d4fa132b3`, `13b0fc46a`: the next round); "nothing changes with the setter off" against a build of
+  the base (shown inside one build and by reading); a `Grid` with groups; a scroll by the user (the same path as a
+  scroll by the application, by reading); the window host; a gallery tile half way through a glide; a look on screen at
+  rows that cross each other during a sort.
+- [ ] **T10 The `Grid` rows glide: the early returns of a group toggle after the landing.** From `W5.5`, the
+  corrections of the `Grid`'s rows glide. As recorded: Not done: the conductor's own build and runs (the next round).
+  Not tested: the early returns of a group toggle after the landing (read as repainted by whatever changed the `Grid`).
+
+### Whole device pixels (`W5.13`)
+
+- [ ] **T11 The `ScrollPanel` on whole device pixels: the cost of a scroll frame, a hardware adapter.** From `W5.13`,
+  the `ScrollPanel` drawn on whole device pixels. As recorded: Not done: the cost of a scroll frame with the change
+  (the prototype's receipt alone: no cost seen); the hardware adapter (the tests of the change run on WARP); the
+  sanitizer.
+
+### Reduced motion and High Contrast (`W5.14`)
+
+- [ ] **T12 Page changes under `Reduce`: two tests not shown able to fail.** From `W5.14`, the tests of page changes
+  that cross-fade under `Reduce`. As recorded: Not shown able to fail: a `PageHost` given its second page before its
+  first paint; "no tick is asked" for a hidden `PageHost` (it held before the correction too); the focus ring's landing
+  while a page fade holds the block; the `TabControl`'s held picture in High Contrast (an older catalog check failed
+  first). The follow-up worker showed the first two since. Shown since by the correction worker: the `PageHost`
+  destroyed at the page's detach (a use after free under the sanitizer when the answer of `FinishTransition` is
+  ignored) and the `PageHost` removed at the detach (it fails when the host and role checks are dropped).
+- [ ] **T13 Page changes under `Reduce`: a turn under a compositor layer hold, a window host.** From `W5.14`, the tests
+  of page changes that cross-fade under `Reduce`. As recorded: Not done: any run in Release (the next round); a turn to
+  `Reduce` under a compositor layer hold (the native composition tests cover the hold itself); no window host test was
+  added.
+- [ ] **T14 A host change: branches no test reaches.** From `W5.14`, a control's move from one host to another, as
+  built by its fourth worker (six commits, `2eb3bef5e` to `2882b6738`). Not reached by a test: a held child destroyed
+  by its own detach; a move whose control is gone; a leaving page that starts another transition or destroys the
+  `PageHost`; the caret's second lifetime check. Not made: the second pass of `AttachPagesWhole`. Read in the code and
+  said in the texts, with no test: a page attached during a running transition is refused.
+- [ ] **T15 A host change: a leaving page that moves the `PageHost` to a third host.** From `W5.14`, the third review
+  of a control's move from one host to another. As recorded: Tests: the caret test proves nothing where the caret does
+  not blink (it must set the caret settings seam) and has never run in Release; neither transition test destroys A
+  during the join; not reached: the focus moved during the put-back, a `PageHost` that goes direct as a later sibling,
+  a leaving page that moves the `PageHost` to a third host. Since: the caret test runs with the focus moved and not
+  moved and passes in Release (the sixth worker's run); the transition test destroys the host left during the join. A
+  `PageHost` that goes direct as a later sibling: the fifth worker's test of it failed and the sixth found the TEST at
+  fault, not the library (it left the panel a child of a control taken to no host, so the panel followed it there, as
+  the specification says; with the panel moved out first the scene passes at every request under the sanitizer); no
+  test kept, the scene needing a call no application makes. Still not reached: a leaving page that moves the `PageHost`
+  to a third host.
+- [ ] **T16 A host change: a child deleted while a destroyed host's release takes it off.** From `W5.14`, the
+  corrections of a control's move from one host to another. As recorded: Not covered, by reading only (the sixth
+  worker): a child deleted while the release of a destroyed host takes it off, with a second host destroyed in the same
+  callback. A held child deleted by the callback of ANOTHER child, which `ClearChildren` then reads, was so before this
+  work: logged in the plan of older faults (`F2` of `OlderFaultsFollowUp_2026-12-23.md`).
+- [ ] **T17 Reduced fades: the recorder's check at a velocity, landing causes with no temporary fault.** From `W5.14`,
+  the fades that go on under `Reduce`. As recorded: Left by the follow-up, low: the recorder's new check of a second
+  change under `Reduce` at a velocity is not shown able to fail (the worker's mutant stopped at an older check of the
+  same test), and test 44 passed before the correction, so that recorder check is the one that counts; the landing test
+  has no mutant for "own size changed", "setter off", "flow direction changed" and "DPI changed", and for "the root
+  replaced" only the panel's destruction can be checked; a window host's paint with no tick before it is not tested (it
+  runs the same paint code as the embedded view, which is). The recorder's new tests ran in Debug only: Release and the
+  sanitizer are owed to the conductor's round on the merged tip.
+- [ ] **T18 Reduced fades: tests shown able to fail only by a mutation.** From `W5.14`, the fades that go on under
+  `Reduce`. As recorded: Low, tests, done in part (`0a78d3f08`, `9d52b8c3c`): the painted sizes are read
+  (`TestWashSizesLandWhileColorsFadeUnderReduce`: the knob, the dot, the text offset, the thumb), the `Remove` half of
+  the removed test is back (`TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove`), and the `Slider` clause of the
+  theme turn test is rewritten to the rule and was seen failing. Still guards, shown able to fail only by a mutation:
+  the transform, clip and wheel tests, the `Tree` block and two cases of the `Grid` rows glide.
+- [ ] **T19 The `Slider` and the checked colours under reduced motion: clauses not shown able to fail.** From `W5.14`,
+  the `Slider` and the checked colours under reduced motion. As recorded: Left by the follow-up, low: clauses not shown
+  able to fail (the two new blocks of a checked change at a turn to `Remove` hold on the base: guards; "ink that leaves
+  is gone at once" had no mutant; the touch halo's size in High Contrast, where the level itself lands; the High
+  Contrast ring is read as a rectangle, not from pixels; the `Slider`'s press colours are read as levels, only the
+  hover's inner thumb from pixels). The first two commits had their own and neighbouring tests run, the whole suites
+  ran on the last.
+- [ ] **T20 The reduced-motion gate: terms of the motion counter not shown able to fail.** From `W5.14`, the gate that
+  counts the paints that move. As recorded: Not shown able to fail: the outgoing page's transparency term (the test
+  passes without it); the `PageIndicator`'s focus ring; the `ProgressBar`'s still-phase term; the graph's early returns
+  and its marker; "paints in its own step" apart from "asks for a frame"; the receipt label.
+- [ ] **T21 The reduced-motion gate: counted sites with no test.** From `W5.14`, the gate that counts the paints that
+  move. As recorded: Counted with no test that shows it: the `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` scroll
+  glides, the other `TabControl` glide site, the `Grid` row offset, the menu slider, the panel layout glide, the render
+  effects, the `PageIndicator` ring. Seen only through the fixture: the `Tree` rows, the `Toggle` and the `Checkbox`,
+  the `Slider`, the `ProgressBar` loop. Known gap: a chevron's first frame at angle 0 is not counted (the function does
+  not know where it rests). The worker did not search the controls for motions with no call site.
+- [ ] **T22 High Contrast: a landed wash still paints (a guard), the UI Automation events at a landing.** From `W5.14`,
+  the colour fades that land in High Contrast. As recorded: Not shown able to fail: the new test that a wash that lands
+  still paints at the next frame (a fault that skips the declaration is not caught: the pointer handling repaints the
+  control anyway; it is a guard). Skipped: the comparison of UI Automation events at a landing between Light and High
+  Contrast (the embedded program has no client that listens, and events are raised only for one).
+
+### `Expander` (`W5.15`)
+
+- [ ] **T23 The `Expander`: one toggle's allocations on a window host, a content's overlay pass while it collapses.**
+  From `W5.15`, the `Expander` control. As recorded: Not done for the corrected control:
+  - `Embedded` whole in Release: passes on `3d54cb0fe` (20 December 2026), with the control as first corrected; the
+    second corrections run in the round after it.
+  - The allocations of one toggle on the window host: only the embedded gate above counts them.
+  - What a content draws in its overlay pass is not painted while it collapses (read in the code by the worker and by
+    the conductor; no test): it ends at the toggle, not with the fade.
+  - The sanitizer on the suites (only the control's own tests ran with it), and ARM64.
+- [ ] **T24 The `Expander`: the allocations of one hover on the header.** From `W5.15`, the `Expander`'s corrections.
+  As recorded: Not done: the sanitizer on the merged tip; the allocations of one hover on the header (no test counts
+  them); the input's own frame, which the host still repaints wider than the header (52,160 pixels for a hover, the
+  whole view for a focus change: the host's whole-control hover change and focus change, listed with W5.4).
+
+### Tab drag picture (`TabControl`)
+
+- [ ] **T25 The lifted tab's picture: ends not seen failing, a native window.** From the tab drag picture, the lifted
+  tab's picture. As recorded: Low, tests: no log shows failing the tests of the pointer following, of the gap, of every
+  end's release, of a control never dragged and destroyed, of the clamp at the strip's edge; "released at once" is
+  checked only after things settle; no test on a native window (a DPI change, a hide, a device loss): the last is not
+  asked of the third worker. Done for the five tests: every one of the fourteen ends is now asserted "gone when the
+  ending call returns", and ten temporary faults fail by name (a drop, Escape and reordering off, a lost capture; the
+  grab point, whole pixels, the clamp; a tab drawn in its slot; a lower drag threshold, a block never released). STILL
+  OPEN: the "destroyed in mid-drag" half of one test and the ends other than those four were not seen failing; no test
+  on a native window.
+- [ ] **T26 The dropped tab picture's travel: tests not shown able to fail, a native window.** From the tab drag
+  picture, the travel of a dropped tab's picture to its slot. As recorded: Not shown able to fail:
+  `TestTabTravelReducedMotionLandsAtOnce` passes with the travel absent (a guard); "view hidden" in the test of the
+  ends (with two releases removed the picture still went, by a path not sought); no fault was tried against the High
+  Contrast test or the "strip is final" clauses; a release one frame early is seen by the catalog only; the lifetime
+  faults were tried with the control destroyed, not moved to another host. No test, from the review's list: a drop
+  while the control is not seen or scrolled out in flight, and a hide or a minimise of a real native window (the test
+  calls the landing of unseen pictures directly).
+- [ ] **T27 The reorder keys: UI Automation events heard by a real client, the allocations of a key move.** From the
+  tab drag picture, the keys that reorder a tab. As recorded: Not done by the worker: the UI Automation events of a key
+  move observed with a real client; a pixel check of the gliding chrome (in the follow-up); an allocation count for a
+  key move (by reading: a move during a glide reuses the fields, a move after landing allocates the motion block
+  again); `Accessibility` after its last one-line check (the conductor's run above covers it). Not kept from the worker
+  rules: chained git calls, no notes file.
+- [ ] **T28 Tab gestures: the host tests of the release and of the drop.** From the tab drag picture, the third review
+  of the tab gestures. As recorded: Low, tests and texts: the test of the host a key move left proves nothing; one
+  glide test accepts zero callbacks; no test changes the tabs (rather than destroys the control) inside the release's
+  own capture message, nor reaches the host tests of the release and of the drop; the fragment names a right click only
+  during a drag (during a held press it used to cancel the press; now the left release acts) and overstates what stayed
+  on screen on a native window. Partly made by the fourth worker: a test changes the tabs inside the release's own
+  capture message, every reorder callback is counted, and the fragment names the held press. Still open: the host tests
+  of the release and of the drop.
+- [ ] **T29 The tab reorder tests: a frame for the card's place, the "no scroll" fallback.** From the tab drag picture,
+  the second review of the keys. The plain-arrow scene of the region-frames test samples no frame for the card's place;
+  no test reaches the fallback where the prediction says "no scroll" and the layout scrolls (the move lands).
+  `TestTabControlReorderEndsLetTheApplicationRetireTheTabs` fails on the code before only under the sanitizer.
+
+### Audit of the part 2 branch
+
+- [ ] **T30 Prepared accessibility rows with row availability, on a native window.** From the audit of the part 2
+  branch (21 December 2026), settled by the developer's decision "Yes, document it". The test that pins what UI
+  Automation reads from a `Tree` with prepared rows whose rows load later (`d2f9addbf`) runs on the embedded host; the
+  same on a native window is not done.
+
+### Small work that part 2 never planned
+
+- [ ] **T31 Tests seen failing once under load.** From the checks owed across items. As recorded: Tests seen failing
+  once under load: `TestButtonPreparedIconTextLayoutMatchesDrawTextW`, `TestPresentationModeComparisonOnHardware`,
+  `TestVideoMemoryIdleWhileUnseen`, the UI Automation client start timeout, and
+  `TestPointerPacingInputToPresentOnHardware` (14 December 2026, Debug, while a second build ran: 4 presents for 3440
+  moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F` (2
+  pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran at
+  once and pass alone: a pixel difference that depends on load is not explained.
+- [ ] **T32 About 290 tests declare their model after its host.** From what the sanitizer found while proving part 1
+  (13 December 2026). As recorded: The same order remains in about 290 places under `Tests/Controls` (a local model
+  declared after its `WindowHost` or attached window, mostly in the `Grid`, `Tree`, accessibility, rendering and
+  animation tests), and for one tree delegate in `Embedded.Tests.EmbeddedAccessibility`. Not reordered: a pass of its
+  own, by script. The sanitizer runs of those suites pass, and the product correction above is what protects an
+  application.
+- [ ] **T33 A `Grid` paint that constructs no string.** From the `Grid` row of the control motion catalog, whose
+  allocation clause is required only in builds whose standard library adds no checked-iterator proxy. As recorded:
+  Open, not planned: a `Grid` paint that constructs no string per paint (a cell and a row style that are reused), which
+  would let the clause hold in Debug too. No user of a Release build sees a difference.
+- [ ] **T34 A `ScrollPanel` scroll step that draws the same pixels repaints the whole panel.** From the `ScrollPanel`
+  drawn on whole device pixels. As recorded: Open, found by the worker: a logical scroll change that leaves the drawn
+  offset where it was (a spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels) still repaints the whole
+  panel. The pixels are proven unchanged; repainting the scroll bar alone needs a finer invalidation. Not assigned.
+
+### Needs a person at the screen
+
+- [ ] **T37 A look on screen at rows that cross during a glide.** From `W5.5`. Nobody looked on screen at the `Tree`'s
+  reorder glide or at the `Grid`'s rows glide while rows cross each other (a sort, a drop over several rows). The
+  pictures of the tests are compared at the end states and at frozen steps only. It needs a person at the screen; no
+  agent does it.
