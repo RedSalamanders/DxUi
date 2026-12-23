@@ -605,10 +605,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
           correct in the library.
         - [ ] Open: the catalog rows of the picker still use a selection-only box for that reason; to
           mark as the `Grid`'s rows are and to run with the editable box an application has.
-        - [ ] To put to the developer: the row "hover, press and selection" of the picker names looks
-          that do not exist. A tag has one look and its remove mark none; the design system names no
-          state of a tag. Each would need a state (the tag under the pointer, the pressed tag, a
-          selected tag), its colours and a hit test. To design, or to close the row as it stands.
+        - [x] To put to the developer: the row "hover, press and selection" of the picker names looks that do not
+          exist. A tag has one look and its remove mark none; the design system names no state of a tag. Each would
+          need a state (the tag under the pointer, the pressed tag, a selected tag), its colours and a hit test. To
+          design, or to close the row as it stands. Decided by the developer on 23 December 2026 ("No, close the row"):
+          no such looks are designed; the row closes as it stands, with the picker's frame and its inner box, which
+          move and are proven.
         - [x] The conductor's own build and runs (`205e47584`, 21 December 2026): `NewControls`,
           `ComboBox`, `Control`, `Animation`, `Accessibility` and `Embedded` pass whole in Debug and in
           Release. The catalog: 84 rows in three themes (240 runs), 0 failed, in both. A hover frame
