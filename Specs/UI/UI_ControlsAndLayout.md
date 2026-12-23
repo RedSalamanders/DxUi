@@ -1041,7 +1041,13 @@ the flight ends where the target is drawn at rest.
   When the host it leaves is destroyed, a control that has reached the next host stays there and its join is completed; one
   that has not goes to no host first, and only the move of its container, or the attach that is running, then brings it to
   the next host. When the host it joins is destroyed, a control that has reached it goes to no host, and one that has not
-  stays where it was. A child then follows its container, as above. All this limits the harm; it permits nothing: an
+  stays where it was. A child then follows its container, as above.
+
+  A control whose container a request of its join takes out, and a request of its leaving puts back, has not left and has
+  joined whole: the host counts it for hit testing, and its layout, its preparation and the tick it had pending are asked
+  for. A join therefore asks for the tick last.
+
+  All this limits the harm; it permits nothing: an
   embedded view's preparation callback must not destroy the view
   ([hosting](../../docs/hosting.md)), and `ControlHost::SetRoot` still reads a host destroyed while its new root joins it.
 

@@ -14,7 +14,8 @@
   - A control told of another window or view while it is still joining or leaving one ends where it was told last,
     also when a third one, which it left before, is destroyed meanwhile. One that has reached its next window or view
     when the one it left is destroyed joins it completely: its pending layout and preparation are requested there, and
-    a control type of your own is counted, so that no stale hit result is reused.
+    a control type of your own is counted, so that no stale hit result is reused. The same holds for a control whose
+    panel your code takes out and puts back while it is joining.
   - A focused text field that a request puts back on its window or view as it leaves keeps its blinking caret. If the
     focus has gone to another field meanwhile, the caret stays with that field.
   - Validation: the `Embedded` suite destroys the view at every request of these calls, and moves the panel from its

@@ -1232,6 +1232,100 @@ inline void TestJoinIsWholeWhenOnlyTheHostLeftGoes(GraphicsFixture& gpu)
     Check(failures.empty(), ("a control that has reached its next host joins it whole; the requests:" + failures).c_str());
 }
 
+// A control of the application that counts what a join asks for it: a layout, a preparation of its content and a tick.
+struct JoinProbe final : public DxUi::Control
+{
+    JoinProbe()
+    {
+        EnableIntrinsicLayout();
+        EnableContentPreparation();
+    }
+    JoinProbe(const JoinProbe&)            = delete;
+    JoinProbe& operator=(const JoinProbe&) = delete;
+    JoinProbe(JoinProbe&&)                 = delete;
+    JoinProbe& operator=(JoinProbe&&)      = delete;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    bool Tick(DxUi::ControlHost&, uint64_t) override
+    {
+        ++ticks;
+        return false;
+    }
+    [[nodiscard]] HRESULT PrepareIntrinsicLayout(const DxUi::MeasureContext&) noexcept override
+    {
+        ++layouts;
+        return S_OK;
+    }
+    [[nodiscard]] HRESULT PrepareContent(DxUi::ControlHost&) noexcept override
+    {
+        ++contents;
+        return S_OK;
+    }
+    size_t layouts  = 0u;
+    size_t contents = 0u;
+    size_t ticks    = 0u;
+};
+// A request made while a control joins a host takes its panel out, and a request made as that control leaves puts the panel back: the
+// control has then not left, and the join that was running is over. It is counted among the controls whose hit testing the host cannot
+// see, and has its layout, its content's preparation and its tick, whichever two requests act.
+inline void TestJoinIsWholeWhenThePanelIsOutAndBack(GraphicsFixture& gpu)
+{
+    std::string failures;
+    size_t request = 0u;
+    size_t pairs   = 0u;
+    for (bool ran = true; ran && request < 16u; request += ran ? 1u : 0u)
+    {
+        bool ranBack = true;
+        for (size_t back = 0u; ran && ranBack && back < 16u; ++back)
+        {
+            Scene scene(gpu);
+            DxUi::ControlHost& host = scene.view.Controls();
+            auto* const moved       = scene.Branch<MovedPanel>();
+            auto* const probe       = moved->AddChild<JoinProbe>();
+            probe->SetBounds(D2D1::RectF(0.0f, 0.0f, 100.0f, 30.0f)); // a control of no size is not ticked
+            scene.Settle();
+            host.RequestAnimation(*probe);
+            moved->PropagateHost(nullptr);
+            Quiet(scene);
+            const size_t layouts  = probe->layouts;
+            const size_t contents = probe->contents;
+            const size_t ticks    = probe->ticks;
+            scene.act             = [&]
+            {
+                scene.Settle(); // the requests of the panel's leaving reach the application too
+                scene.act   = [&] { moved->PropagateHost(&host); };
+                scene.pass  = back;
+                scene.armed = true;
+                moved->PropagateHost(nullptr);
+                ranBack     = ! scene.armed;
+                scene.armed = false;
+                scene.act   = nullptr;
+                if (! ranBack)
+                    moved->PropagateHost(&host);
+            };
+            scene.pass  = request;
+            scene.armed = true;
+            moved->PropagateHost(&host);
+            ran                  = ! scene.armed && ! scene.act;
+            scene.armed          = false;
+            scene.act            = nullptr;
+            const std::string at = " " + std::to_string(request + 1u) + "/" + std::to_string(back + 1u);
+            // The panel and its child are both of a type of the application.
+            if (! StandsWholeOn(*moved, &host) || host.DebugGetUnreportedHitControlCount() != 2u)
+                failures += at + " (count " + std::to_string(host.DebugGetUnreportedHitControlCount()) + ")";
+            Quiet(scene);
+            if (probe->layouts == layouts || probe->contents == contents || probe->ticks == ticks)
+                failures += at + " (layouts " + std::to_string(probe->layouts - layouts) + ", contents " + std::to_string(probe->contents - contents) +
+                            ", ticks " + std::to_string(probe->ticks - ticks) + ")";
+            pairs += ran && ranBack ? 1u : 0u;
+        }
+    }
+    std::cout << "attach, a panel out and back in requests of its child's join: " << request << " requests, " << pairs << " pairs\n";
+    Check(request > 0u && request < 16u && pairs > request, "the join and the leaving in it make requests, and an end of them");
+    Check(failures.empty(), ("a control whose panel is out and back while it joins has joined whole; the two requests:" + failures).c_str());
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -1273,6 +1367,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
      [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsOutgoingPage); }},
     {L"TestClearedChildGoesWithTheHost", &TestClearedChildGoesWithTheHost},
     {L"TestJoinIsWholeWhenOnlyTheHostLeftGoes", &TestJoinIsWholeWhenOnlyTheHostLeftGoes},
+    {L"TestJoinIsWholeWhenThePanelIsOutAndBack", &TestJoinIsWholeWhenThePanelIsOutAndBack},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

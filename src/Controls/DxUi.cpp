@@ -5142,12 +5142,8 @@ void Control::PropagateHost(ControlHost* host) noexcept
         LayoutScopeAccess::ClearPending(*this);
         LayoutScopeAccess::MarkPending(*this);
     }
-    if (host && std::exchange(_tickRequestPending, false))
-    {
-        host->RequestAnimationOnce(*this);
-        if (ended())
-            return;
-    }
+    // The count and the marks come before anything that runs application code, and the tick request last: a control that is taken out
+    // there and put back before it has left stays on the host with this join as it is, nothing of which is made again.
     if (host && ! IsHitTestReported())
     {
         if (host->_unreportedHitControls++ == 0u && Detail::Trace::Listening()) [[unlikely]]
@@ -5160,8 +5156,12 @@ void Control::PropagateHost(ControlHost* host) noexcept
     RequestContentPreparation(false);
     RequestVisualContentPreparation(false);
     InvalidateMeasure();
-    if (! ended())
-        RequestIntrinsicLayout();
+    if (ended())
+        return;
+    RequestIntrinsicLayout();
+    // Stopped before this, a control that stays on the host has its tick asked for by the detach that did not take it off.
+    if (! ended() && host && std::exchange(_tickRequestPending, false))
+        host->RequestAnimationOnce(*this);
 }
 
 void Control::SetParent(Panel* parent) noexcept
