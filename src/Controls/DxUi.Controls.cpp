@@ -11753,7 +11753,7 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
             {
                 _hoveredTabIndex.reset();
             }
-            if (_headerGesture.index == index)
+            if (IsPressedTab(index))
             {
                 CancelPointerGesture(GetHost());
             }
@@ -12127,8 +12127,7 @@ D2D1_RECT_F TabControl::GetForwardButtonRect() const noexcept
 
 D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
 {
-    return IsTabReorderPreviewShown() ? GetTabRectForSlot(index, _headerGesture.index.value(), _headerGesture.targetIndex)
-                                      : GetTabRectForSlot(index, std::nullopt, 0u);
+    return IsTabReorderPreviewShown() ? GetTabRectForSlot(index, _headerGesture.index, _headerGesture.targetIndex) : GetTabRectForSlot(index, std::nullopt, 0u);
 }
 
 D2D1_RECT_F TabControl::GetTabRectForSlot(size_t index, std::optional<size_t> dragged, size_t target) const noexcept
@@ -12573,7 +12572,7 @@ void TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
         LandReorderGlide();
     if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
         return;
-    const bool previewed = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index.value();
+    const bool previewed = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index;
     if (! glideBack)
     {
         CancelPointerGesture(host);
@@ -12587,7 +12586,7 @@ void TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool wasGliding             = IsReorderGlideInFlight();
     if (IsTabReorderPreviewShown())
-        GlideReorderedTabs(_headerGesture.index.value(), _headerGesture.targetIndex, std::nullopt, 0u);
+        GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
         return;
     const bool landed = wasGliding && (! _motion || _motion->glide.empty());
@@ -12611,7 +12610,7 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
         return;
     }
 
-    const size_t dragIndex = _headerGesture.index.value();
+    const size_t dragIndex = _headerGesture.index;
     if (dragIndex >= _tabs.size() || _headerGesture.targetIndex >= _tabs.size())
     {
         return;
@@ -12999,7 +12998,8 @@ void TabControl::MoveSelectedTabByKey(ControlHost& host, bool later) noexcept
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         if (_headerGesture.IsActive())
             CancelPointerGesture(&host);
-        if (lifetime.expired())
+        // A control the application moved to another host asks this one nothing more.
+        if (lifetime.expired() || GetHost() != &host)
             return;
         if (_hoveredTabIndex)
             static_cast<void>(host.BeginTooltipHideDelay());
@@ -13073,15 +13073,18 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
     {
         return;
     }
-    if (byKey)
+    // A control the application moved to another host in one of these requests asks this one nothing more.
+    if (byKey && GetHost() == &host)
         ResolveHoverAfterMove(host);
-    const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
-    if (! currentIndex)
+    if (GetHost() == &host)
+        Invalidate(host);
+    if (ownerLifetime.expired())
     {
         return;
     }
-    Invalidate(host);
-    if (ownerLifetime.expired())
+    // Read after the last request before the callback: the application may have moved or removed the tab in any of them.
+    const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
+    if (! currentIndex)
     {
         return;
     }
@@ -13437,6 +13440,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
         case HeaderPart::CloseButton:
             host.CaptureMouse(this);
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
+            _headerGesture.tabId         = static_cast<uint32_t>(_tabs[hit.index].id);
             _headerGesture.index         = static_cast<uint32_t>(hit.index);
             _headerGesture.reorderActive = false;
             if (IsFocusable() && ! FocusControlAndSurvive(host, *this))
@@ -13446,19 +13450,31 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             Invalidate(host);
             return true;
         case HeaderPart::Tab:
+        {
+            const uint64_t pressedId = _tabs[hit.index].id;
             if (! SelectTab(host, hit.index, IsFocusable()))
             {
                 return true;
             }
+            // The selection's callbacks may have changed the tabs or the host: the gesture is the pressed tab's, wherever it is
+            // now, and none starts for a tab that is gone.
+            const auto pressed = std::find_if(_tabs.begin(), _tabs.end(), [pressedId](const TabItem& tab) noexcept { return tab.id == pressedId; });
+            if (pressed == _tabs.end() || GetHost() != &host)
+            {
+                return true;
+            }
+            const auto pressedIndex = static_cast<uint32_t>(pressed - _tabs.begin());
             host.CaptureMouse(this);
             _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
-            _headerGesture.index         = static_cast<uint32_t>(hit.index);
+            _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
+            _headerGesture.index         = pressedIndex;
             _headerGesture.pressX        = point.x;
             _headerGesture.reorderActive = false;
             // W5.9: where the tab was grabbed (after the press's selection scrolled the strip), and its slot until it moves.
-            _headerGesture.grabOffsetDip = point.x - GetTabRect(hit.index).left;
-            _headerGesture.targetIndex   = static_cast<uint32_t>(hit.index);
+            _headerGesture.grabOffsetDip = point.x - GetTabRect(pressedIndex).left;
+            _headerGesture.targetIndex   = pressedIndex;
             return true;
+        }
     }
 
     return false;
@@ -13468,7 +13484,7 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
 {
     // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
     // nothing; only a slot change repaints, the header band alone.
-    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
+    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
     {
         if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
         {
@@ -13547,7 +13563,7 @@ void TabControl::OnCaptureLost(ControlHost& host)
     // motion block, can run the application's code (a capture the application cancels outside input).
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (previewed)
-        GlideReorderedTabs(_headerGesture.index.value(), _headerGesture.targetIndex, std::nullopt, 0u);
+        GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
         return;
     _headerGesture.Reset();
@@ -13579,23 +13595,37 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
         return false;
     }
 
-    const HeaderHitInfo hit     = HitTestHeader(point);
-    const HeaderGesture gesture = _headerGesture;
-    _headerGesture.Reset();
-
-    if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive && gesture.index.has_value())
+    if (IsTabReorderPreviewShown())
     {
         // W5.5: the drop moves no other tab (the strip shows them where the new order puts them); a tab still gliding goes on
         // (ReorderTab keeps each tab's field), and the state goes once every tab has landed. Asking that tick can run the
-        // application's code (an embedded host's wake callback).
+        // application's code (an embedded host's wake callback), so the gesture is still held: a change of the tabs or of the
+        // host there, or reordering turned off, ends the drag as it does at any other time.
         EndReorderGlideDrag();
         if (lifetime.expired())
             return false;
+    }
+    // The application moved the control to another host, which this release is not for: the press ends there.
+    if (GetHost() != &host)
+    {
+        _headerGesture.Reset();
+        return false;
+    }
+
+    const HeaderHitInfo hit = HitTestHeader(point);
+    // The pressed tab, by its identity: the application may have changed the tabs since the press, and another tab may be under
+    // the pointer at the pressed one's index.
+    const bool overPressedTab   = (hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton) && IsPressedTab(hit.index);
+    const HeaderGesture gesture = _headerGesture;
+    _headerGesture.Reset();
+
+    if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive)
+    {
         // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
         // where it started changes nothing.
-        if (gesture.targetIndex != gesture.index.value())
+        if (gesture.targetIndex != gesture.index)
         {
-            DropDraggedTab(host, gesture.index.value(), gesture.targetIndex, false);
+            DropDraggedTab(host, gesture.index, gesture.targetIndex, false);
         }
         else
         {
@@ -13605,14 +13635,14 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
         return false;
     }
 
-    if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && gesture.index == hit.index)
+    if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && overPressedTab)
     {
         CloseTab(host, hit.index);
         return true;
     }
 
     if ((gesture.kind == HeaderGesture::Kind::TabPress || (gesture.kind == HeaderGesture::Kind::TabReorderDrag && ! gesture.reorderActive)) &&
-        hit.part == HeaderPart::Tab && gesture.index == hit.index)
+        hit.part == HeaderPart::Tab && overPressedTab)
     {
         static_cast<void>(SelectTab(host, hit.index, IsFocusable()));
         return true;

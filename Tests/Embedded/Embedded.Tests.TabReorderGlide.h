@@ -709,6 +709,184 @@ inline void TestTabReorderGlideCausesLetTheApplicationRetireTheTabs(GraphicsFixt
     Check(failures.empty(), "tab reorder glide: the application retires the TabControl inside the request of any cause and the view goes on");
 }
 
+// ---- 9b. The application changes the tabs in a request of a drop or of a move by key --------------------------------------------
+// An embedded host calls the application's requestPreparation at once, inside the release that drops a dragged tab: a change of
+// the tabs there ends the drag as it does at any other time, and nothing is dropped.
+struct TabChanger
+{
+    TabView* view               = nullptr;
+    void (*change)(TabChanger&) = nullptr; // run once, in the request after `skip` others
+    size_t skip                 = 0u;
+    size_t requests             = 0u; // every request while armed, those of the change included
+    bool armed                  = false;
+    bool changed                = false;
+    std::unique_ptr<DxUi::Control> taken;
+    std::vector<std::pair<size_t, size_t>> moves;
+    std::wstring namedByCallback; // the title at the final index the callback got
+
+    TabChanger()                             = default;
+    TabChanger(const TabChanger&)            = delete;
+    TabChanger& operator=(const TabChanger&) = delete;
+    TabChanger(TabChanger&&)                 = delete;
+    TabChanger& operator=(TabChanger&&)      = delete;
+    ~TabChanger()                            = default;
+
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<TabChanger*>(context);
+        if (! self.armed)
+            return;
+        ++self.requests;
+        if (self.changed || self.requests <= self.skip)
+            return;
+        self.changed = true;
+        self.change(self);
+    }
+    [[nodiscard]] DxUi::EmbeddedCallbacks Callbacks() noexcept
+    {
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.requestPreparation = &TabChanger::Request;
+        callbacks.context            = this;
+        return callbacks;
+    }
+    void Watch(TabView& scene)
+    {
+        view = &scene;
+        scene.tabs->SetOnTabReordered([this](size_t from, size_t to)
+        {
+            moves.emplace_back(from, to);
+            namedByCallback = view->tabs->GetTabTitle(to);
+        });
+    }
+};
+
+inline void TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing(GraphicsFixture& gpu)
+{
+    struct Case
+    {
+        const char* what = "";
+        void (*change)(TabChanger&);
+        std::wstring_view model;
+    };
+    static constexpr Case kCases[]{
+        {"the dragged tab removed", [](TabChanger& c) { c.view->tabs->RemoveTab(0u); }, L"Bravo,Charlie,Delta"},
+        {"another tab removed", [](TabChanger& c) { c.view->tabs->RemoveTab(3u); }, L"Alpha,Bravo,Charlie"},
+        {"reordering turned off", [](TabChanger& c) { c.view->tabs->SetTabReorderingEnabled(false); }, L"Alpha,Bravo,Charlie,Delta"},
+        {"the control taken out of its host",
+         [](TabChanger& c) { c.taken = static_cast<DxUi::Panel*>(c.view->Host().GetRoot())->TakeChild(0u); },
+         L"Alpha,Bravo,Charlie,Delta"},
+    };
+    std::string failed;
+    for (const Case& at : kCases)
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        changer.change   = at.change;
+        const bool there = BringStripTo(view, StripState::Previewed);
+        changer.armed    = true;
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(2u)), false, 0u));
+        changer.armed = false;
+        std::wcout << L"tab reorder drop (" << at.what << L"): changed " << changer.changed << L", tabs " << view.Model() << L", callbacks "
+                   << changer.moves.size() << L'\n';
+        if (! there || ! changer.changed || ! changer.moves.empty() || view.Model() != at.model)
+            failed.append(failed.empty() ? "" : "; ").append(at.what);
+        view.Frame();
+        if (view.Settle() >= 300u || (! changer.taken && view.tabs->DebugHoldsReorderGlide()))
+            failed.append(failed.empty() ? "" : "; ").append(at.what).append(" (not at rest)");
+        // The strip shows the model's order again.
+        for (size_t index = 1u; index < view.tabs->GetTabCount(); ++index)
+            if (view.Rest(index) <= view.Rest(index - 1u))
+                failed.append(failed.empty() ? "" : "; ").append(at.what).append(" (the preview stays)");
+    }
+    if (! failed.empty())
+        std::cerr << "  tab reorder drop: " << failed << '\n';
+    Check(failed.empty(), "tab reorder glide: a drop acts on the dragged tab or on nothing");
+}
+
+// The close button's press on an embedded host: the tab held goes, and the release over the tab that took its place closes nothing.
+inline void TestTabReorderGlideReleaseClosesOnlyThePressedTab(GraphicsFixture& gpu)
+{
+    for (const bool closeButton : {true, false})
+    {
+        TabView view(gpu);
+        std::wstring closed;
+        for (size_t index = 0u; index < 4u; ++index)
+        {
+            view.tabs->SetTabTitle(index, std::format(L"Tab {}", index + 1u)); // one width
+            view.tabs->SetTabClosable(index, true);
+        }
+        view.tabs->SetTabReorderingEnabled(false);
+        view.tabs->SetSelectedIndex(2u);
+        view.tabs->SetOnTabCloseRequested([&](size_t index)
+        {
+            closed = view.tabs->GetTabTitle(index);
+            return false;
+        });
+        view.Frame();
+        view.Settle();
+        const D2D1_RECT_F at     = closeButton ? view.tabs->DebugGetCloseButtonRect(2u) : view.tabs->DebugGetTabRect(2u);
+        const D2D1_POINT_2F over = D2D1::Point2F((at.left + at.right) * 0.5f, (at.top + at.bottom) * 0.5f);
+        Check(view.tabs->OnMouseDown(view.Host(), over, false, 0u), "tab release: a press");
+        view.tabs->RemoveTab(2u);
+        if (! closeButton)
+            view.tabs->SetSelectedIndex(0u);
+        view.Advance(16u);
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), over, false, 0u));
+        Check(closed.empty() && view.Model() == L"Tab 1,Tab 2,Tab 4" && view.tabs->GetSelectedIndex() == (closeButton ? 2u : 0u),
+              "tab reorder glide: a release closes or selects only the tab that was pressed");
+    }
+}
+
+// The index SetOnTabReordered gets is the moved tab's when it is called: the application removes a tab before it in each of the
+// requests of a drop and of a move by key, one after the other.
+inline void TestTabReorderGlideCallbackNamesTheMovedTab(GraphicsFixture& gpu)
+{
+    std::string failed;
+    for (const bool byKey : {false, true})
+    {
+        size_t reached = 0u;
+        for (size_t skip = 0u; skip < 12u; ++skip)
+        {
+            TabChanger changer;
+            TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+            changer.Watch(view);
+            changer.skip   = skip;
+            changer.change = [](TabChanger& c) { c.view->tabs->RemoveTab(0u); };
+            // Bravo moves to the end, or one place on.
+            view.tabs->SetSelectedIndex(1u);
+            view.Frame();
+            view.Settle();
+            if (! byKey)
+            {
+                view.Start(1u);
+                view.Move(view.Past(3u));
+                view.Settle();
+            }
+            changer.armed = true;
+            if (byKey)
+                static_cast<void>(view.tabs->OnKeyDown(view.Host(), VK_RIGHT, MK_CONTROL | MK_SHIFT));
+            else
+                static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(3u)), false, 0u));
+            changer.armed = false;
+            if (! changer.changed)
+                break;
+            ++reached;
+            std::wcout << L"tab reorder callback (" << (byKey ? L"key" : L"drop") << L", request " << skip + 1u << L"): tabs " << view.Model()
+                       << L", callbacks " << changer.moves.size() << L", names '" << changer.namedByCallback << L"'\n";
+            if (changer.moves.size() > 1u || (! changer.moves.empty() && changer.namedByCallback != L"Bravo"))
+                failed.append(failed.empty() ? "" : "; ").append(std::format("{} request {}", byKey ? "key" : "drop", skip + 1u));
+            view.Frame();
+            view.Settle();
+        }
+        if (reached == 0u)
+            failed.append(failed.empty() ? "" : "; ").append(byKey ? "no request of a key move" : "no request of a drop");
+    }
+    if (! failed.empty())
+        std::cerr << "  tab reorder callback: " << failed << '\n';
+    Check(failed.empty(), "tab reorder glide: the callback's final index is the moved tab's");
+}
+
 // The same causes with an application that keeps the TabControl: a landing asks no repaint itself, so the cause's own must cover
 // the whole control. The last case has no cause that repaints: reordering turned off under reduced motion with the slot back
 // home, where nothing but the landing changes the picture.
@@ -1338,6 +1516,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideEveryEndLeavesNothing", &TestTabReorderGlideEveryEndLeavesNothing},
     {L"TestTabReorderGlideHitTestingReadsRest", &TestTabReorderGlideHitTestingReadsRest},
     {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing", &TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing},
+    {L"TestTabReorderGlideReleaseClosesOnlyThePressedTab", &TestTabReorderGlideReleaseClosesOnlyThePressedTab},
+    {L"TestTabReorderGlideCallbackNamesTheMovedTab", &TestTabReorderGlideCallbackNamesTheMovedTab},
     {L"TestTabReorderGlideCausesRepaintTheWholeControl", &TestTabReorderGlideCausesRepaintTheWholeControl},
     {L"TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs", &TestTabReorderAutoScrollLetsTheApplicationRetireTheTabs},
     {L"TestTabReorderGlideKeyMoveGlidesAndLands", &TestTabReorderGlideKeyMoveGlidesAndLands},

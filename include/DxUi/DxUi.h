@@ -4122,9 +4122,12 @@ private:
             TabReorderDrag,
         };
 
-        // The pressed tab; for a reorder drag, its index in the model, which keeps its order until the drop (W5.9). 32-bit
-        // indices and the press's x alone keep the gesture, and the control, at their size before W5.9.
-        std::optional<uint32_t> index;
+        // The pressed tab's identity (TabItem::id, its low 32 bits; 0 without a gesture): a release acts on that tab, wherever
+        // the application moved it meanwhile, or on nothing.
+        uint32_t tabId = 0u;
+        // Its index at the press; for a reorder drag its index in the model, which keeps its order until the drop (W5.9): every
+        // change of the tabs ends the drag. 32-bit values keep the gesture, and the control, at their size before W5.9.
+        uint32_t index = 0u;
         // The pointer's x at the press, from which the 6 DIP threshold is measured; once a reorder drag is active, the pointer's
         // last x, from which the auto-scroll and its slot are computed between moves.
         float pressX = 0.0f;
@@ -4144,7 +4147,8 @@ private:
 
         void Reset() noexcept
         {
-            index.reset();
+            tabId         = 0u;
+            index         = 0u;
             pressX        = 0.0f;
             grabOffsetDip = 0.0f;
             targetIndex   = 0u;
@@ -4153,10 +4157,15 @@ private:
             reorderActive = false;
         }
     };
+    // Whether tab `index` is the one the held gesture pressed.
+    [[nodiscard]] bool IsPressedTab(size_t index) const noexcept
+    {
+        return _headerGesture.IsActive() && index < _tabs.size() && static_cast<uint32_t>(_tabs[index].id) == _headerGesture.tabId;
+    }
     // W5.9: a reorder drag past its threshold, whose preview order the strip shows.
     [[nodiscard]] bool IsTabReorderPreviewShown() const noexcept
     {
-        return _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.reorderActive && _headerGesture.index.has_value();
+        return _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.reorderActive;
     }
 
     std::vector<TabItem> _tabs;
