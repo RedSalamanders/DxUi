@@ -789,6 +789,52 @@ inline void TestLaterMoveOutlivesTheHostLeftFirst(GraphicsFixture& gpu, bool tak
     Check(failures.empty(), ("a later change of host ends where it was asked; the acting child's place and the request:" + failures).c_str());
 }
 
+// ClearChildren holds the children out of the tree while they leave: the host destroyed by one of them, or by a request the call makes
+// before the first of them leaves, is read by none of the others, and each of them is told once that it left.
+inline void TestClearChildrenDestroysTheHost(GraphicsFixture& gpu)
+{
+    for (size_t place = 0u; place < 3u; ++place)
+    {
+        auto scene          = std::make_unique<Scene>(gpu);
+        auto* const cleared = scene->Branch<DxUi::Panel>();
+        size_t gone         = 0u;
+        for (size_t index = 0u; index < 3u; ++index)
+            cleared->AddChild<WalkHook>()->onLeave = [&scene, &gone, acts = index == place]
+            {
+                ++gone;
+                if (acts)
+                    scene.reset();
+            };
+        cleared->ClearChildren();
+        Check(! scene && gone == 3u, "every child of a cleared panel leaves a host that one of them destroys");
+    }
+}
+inline void TestRequestOfClearChildrenDestroysTheHost(GraphicsFixture& gpu)
+{
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        auto scene          = std::make_unique<Scene>(gpu);
+        auto* const cleared = scene->Branch<DxUi::Panel>();
+        size_t gone         = 0u;
+        for (size_t index = 0u; index < 3u; ++index)
+            cleared->AddChild<WalkHook>()->onLeave = [&gone] { ++gone; };
+        scene->Settle();
+        scene->act   = [&scene] { scene.reset(); };
+        scene->pass  = request;
+        scene->armed = true;
+        cleared->ClearChildren();
+        Check(gone == 3u, "every child of a cleared panel leaves a host that a request destroys");
+        if (! scene)
+            continue;
+        scene->armed = false;
+        scene->act   = nullptr;
+        break;
+    }
+    std::cout << "attach, the host destroyed by a request of ClearChildren: " << request << " requests\n";
+    Check(request > 0u && request < 16u, "ClearChildren makes a request, and an end of them");
+}
+
 // The Expander reaches the children its panel's walk does not visit: it stops there for the same reason.
 inline void TestExpanderMovesInItsOwnWalk(GraphicsFixture& gpu)
 {
@@ -967,6 +1013,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestRequestOfAHiddenParentDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestOfAnEndingTransitionDestroysTheHost(gpu, true); }},
     {L"TestLaterMoveOutlivesTheHostLeftFirst", [](GraphicsFixture& gpu) { TestLaterMoveOutlivesTheHostLeftFirst(gpu, false); }},
     {L"TestLaterRemovalOutlivesTheHostLeftFirst", [](GraphicsFixture& gpu) { TestLaterMoveOutlivesTheHostLeftFirst(gpu, true); }},
+    {L"TestClearChildrenDestroysTheHost", &TestClearChildrenDestroysTheHost},
+    {L"TestRequestOfClearChildrenDestroysTheHost", &TestRequestOfClearChildrenDestroysTheHost},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

@@ -4529,6 +4529,19 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
             release(*held->page);
     for (HostChange* walk = g_hostWalks; walk; walk = walk->outer) [[unlikely]]
     {
+        if (walk->held)
+        {
+            for (std::unique_ptr<Control>& child : *walk->held)
+            {
+                if (! child)
+                    continue;
+                const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
+                release(*child);
+                if (childLifetime.expired())
+                    static_cast<void>(child.release());
+            }
+            continue;
+        }
         if ((walk->left != &host && walk->joined != &host) || walk->lifetime.expired())
             continue;
         // Its children follow it to where the last change asked of it ends: the host a running one joins, or else where it stands.

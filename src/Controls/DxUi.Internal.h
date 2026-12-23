@@ -2700,6 +2700,8 @@ struct HostChange final
     // one of the two hosts being destroyed.
     bool arrived    = false;
     bool superseded = false;
+    // Of a walk: the children it holds itself while they leave (Panel::ClearChildren), in no tree and no longer the container's.
+    std::vector<std::unique_ptr<Control>>* held = nullptr;
     HostChange* outer;
     HostChange*& chain;
 };

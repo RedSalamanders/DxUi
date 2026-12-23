@@ -1811,6 +1811,10 @@ void Panel::ClearChildren() noexcept
         if (child)
             child->_parent = nullptr;
     }
+    // The request below, or the detach of one child, may destroy the host: it takes the others off itself.
+    const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    Detail::HostChange walk(Detail::g_hostWalks, *this, ownerLifetime, GetHost(), nullptr);
+    walk.held = &children;
     InvalidateMeasure();
     for (auto& child : children)
     {
