@@ -13484,6 +13484,30 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
         return false;
     }
 
+    // Where the pressed tab is now, found by its identity: nowhere once it is gone or hidden, or once the control is disabled,
+    // hidden or at another host.
+    const auto pressedPlace = [this, &host](uint64_t id) noexcept -> std::optional<uint32_t>
+    {
+        if (GetHost() != &host || ! IsControlEffectivelyInteractive(host.GetRoot(), this))
+            return std::nullopt;
+        const auto pressed = std::find_if(_tabs.begin(), _tabs.end(), [id](const TabItem& tab) noexcept { return tab.id == id; });
+        return pressed == _tabs.end() || ! pressed->visible ? std::nullopt : std::optional<uint32_t>{static_cast<uint32_t>(pressed - _tabs.begin())};
+    };
+    // Takes the capture for a press on that tab, and says where the tab is then. Another window of the thread that held the
+    // capture is told at once (WM_CAPTURECHANGED), where the application may do anything: without a place no gesture starts, and
+    // the caller leaves the control alone, which may be gone.
+    const auto capturePress = [this, &host, &pressedPlace](uint64_t id) noexcept -> std::optional<uint32_t>
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        host.CaptureMouse(this);
+        if (lifetime.expired() || GetHost() != &host || host.GetCapturedControl() != this)
+            return std::nullopt;
+        const std::optional<uint32_t> place = pressedPlace(id);
+        if (! place)
+            host.ReleaseMouseCapture(); // tells this window, last
+        return place;
+    };
+
     const HeaderHitInfo hit = HitTestHeader(point);
     switch (hit.part)
     {
@@ -13497,10 +13521,16 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             Invalidate(host);
             return true;
         case HeaderPart::CloseButton:
-            host.CaptureMouse(this);
+        {
+            const uint64_t pressedId                   = _tabs[hit.index].id;
+            const std::optional<uint32_t> pressedIndex = capturePress(pressedId);
+            if (! pressedIndex)
+            {
+                return true;
+            }
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
-            _headerGesture.tabId         = static_cast<uint32_t>(_tabs[hit.index].id);
-            _headerGesture.index         = static_cast<uint32_t>(hit.index);
+            _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
+            _headerGesture.index         = pressedIndex.value();
             _headerGesture.reorderActive = false;
             if (IsFocusable() && ! FocusControlAndSurvive(host, *this))
             {
@@ -13508,6 +13538,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             }
             Invalidate(host);
             return true;
+        }
         case HeaderPart::Tab:
         {
             const uint64_t pressedId = _tabs[hit.index].id;
@@ -13515,23 +13546,25 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
-            // The selection's callbacks may have changed the tabs or the host: the gesture is the pressed tab's, wherever it is
-            // now, and none starts for a tab that is gone.
-            const auto pressed = std::find_if(_tabs.begin(), _tabs.end(), [pressedId](const TabItem& tab) noexcept { return tab.id == pressedId; });
-            if (pressed == _tabs.end() || GetHost() != &host)
+            // The selection's callbacks may have changed the tabs, the control or the host: the gesture is the pressed tab's,
+            // wherever it is now, and none starts for a tab that is gone or hidden.
+            if (! pressedPlace(pressedId))
             {
                 return true;
             }
-            const auto pressedIndex = static_cast<uint32_t>(pressed - _tabs.begin());
-            host.CaptureMouse(this);
+            const std::optional<uint32_t> pressedIndex = capturePress(pressedId);
+            if (! pressedIndex)
+            {
+                return true;
+            }
             _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
             _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
-            _headerGesture.index         = pressedIndex;
+            _headerGesture.index         = pressedIndex.value();
             _headerGesture.pressX        = point.x;
             _headerGesture.reorderActive = false;
             // W5.9: where the tab was grabbed (after the press's selection scrolled the strip), and its slot until it moves.
-            _headerGesture.grabOffsetDip = point.x - GetTabRect(pressedIndex).left;
-            _headerGesture.targetIndex   = pressedIndex;
+            _headerGesture.grabOffsetDip = point.x - GetTabRect(pressedIndex.value()).left;
+            _headerGesture.targetIndex   = pressedIndex.value();
             return true;
         }
     }

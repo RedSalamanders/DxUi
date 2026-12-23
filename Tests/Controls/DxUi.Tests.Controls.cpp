@@ -2276,6 +2276,176 @@ void TestTabControlRightClickLeavesATabGestureAlone()
     Require(idle.tabs->GetSelectedIndex() == 0u && GetCapture() != idle.window.Hwnd(), "second button: a right click alone selects and holds nothing");
 }
 
+// A press whose selection callback hides the pressed tab, or disables the TabControl, holds nothing: no move starts a drag, and the
+// release moves, selects and calls nothing.
+void TestTabControlPressStartsNoGestureOnATabItsCallbackHid()
+{
+    using namespace DxUi;
+    std::string failed;
+    for (const bool reordering : {true, false})
+    {
+        for (const bool disable : {false, true})
+        {
+            TabDragFixture fixture;
+            fixture.tabs->SetTabReorderingEnabled(reordering);
+            size_t selections = 0u;
+            fixture.tabs->SetOnSelectionChanged([&](size_t index)
+            {
+                if (++selections > 1u)
+                    return;
+                if (disable)
+                    fixture.tabs->SetEnabled(false);
+                else
+                    fixture.tabs->SetTabVisible(index, false);
+            });
+            const bool handled   = fixture.tabs->OnMouseDown(fixture.host, fixture.At(fixture.Mid(1u)), false, 0u);
+            const bool captured  = fixture.host.GetCapturedControl() != nullptr;
+            const size_t atPress = selections;
+            const auto selected  = fixture.tabs->GetSelectedIndex();
+            static_cast<void>(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(1u) + 7.0f), MK_LBUTTON));
+            static_cast<void>(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(3u) + 4.0f), MK_LBUTTON));
+            static_cast<void>(fixture.tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(3u) + 4.0f), false, 0u));
+            if (! handled || captured || selections != atPress || fixture.tabs->GetSelectedIndex() != selected || ! fixture.moves.empty() ||
+                fixture.Model() != L"Alpha,Bravo,Charlie,Delta")
+                failed.append(std::format("{}{}, reordering {}: captured {}, {} moves",
+                                          failed.empty() ? "" : "; ",
+                                          disable ? "disabled" : "hidden",
+                                          reordering,
+                                          captured,
+                                          fixture.moves.size()));
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab press, its callback: " << failed << '\n';
+    Require(failed.empty(), "tab press: no gesture starts on a tab the press's callback hid or disabled");
+}
+
+// Another window of the thread holds the capture when a press takes it: that window is told at once (WM_CAPTURECHANGED), where the
+// application may do anything.
+struct TabPressCaptureScene final
+{
+    TabCaptureScene scene;
+    AttachedHostWindow other{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    std::function<void(TabPressCaptureScene&)> onLost; // run once, inside the message
+    std::wstring closed;
+    bool told = false;
+
+    explicit TabPressCaptureScene(bool reordering = true)
+    {
+        scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+        EqualClosableTabs(*scene.tabs, reordering, closed);
+        other.SetMessageObserver(
+            [](void* context, UINT message, WPARAM, LPARAM)
+        {
+            auto& self = *static_cast<TabPressCaptureScene*>(context);
+            if (message == WM_CAPTURECHANGED)
+            {
+                if (const auto run = std::exchange(self.onLost, nullptr))
+                {
+                    self.told = true;
+                    run(self);
+                }
+            }
+            return false;
+        },
+            this);
+    }
+    TabPressCaptureScene(const TabPressCaptureScene&)            = delete;
+    TabPressCaptureScene& operator=(const TabPressCaptureScene&) = delete;
+    TabPressCaptureScene(TabPressCaptureScene&&)                 = delete;
+    TabPressCaptureScene& operator=(TabPressCaptureScene&&)      = delete;
+    ~TabPressCaptureScene()
+    {
+        other.SetMessageObserver(nullptr, nullptr);
+        if (GetCapture() == other.Hwnd())
+            ReleaseCapture();
+    }
+    // Sends a press on the third tab to the window while the other one holds the capture.
+    void Press(bool closeButton, std::function<void(TabPressCaptureScene&)> change)
+    {
+        SetCapture(other.Hwnd());
+        Require(GetCapture() == other.Hwnd(), "tab press capture: the other window holds the capture");
+        onLost = std::move(change);
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, HeldPressPoint(*scene.tabs, 2u, closeButton));
+        Require(told, "tab press capture: the other window is told as the press takes the capture");
+    }
+};
+
+void TestTabControlPressReadsTheTabsAfterItsCapture()
+{
+    using namespace DxUi;
+    using Change = void (*)(TabPressCaptureScene&);
+    static constexpr std::pair<const char*, Change> kEnds[]{
+        {"the pressed tab hidden", [](TabPressCaptureScene& s) { s.scene.tabs->SetTabVisible(2u, false); }},
+        {"the pressed tab removed", [](TabPressCaptureScene& s) { s.scene.tabs->RemoveTab(2u); }},
+        {"every tab removed", [](TabPressCaptureScene& s) { s.scene.tabs->ClearChildren(); }},
+        {"the control disabled", [](TabPressCaptureScene& s) { s.scene.tabs->SetEnabled(false); }},
+        {"its parent hidden", [](TabPressCaptureScene& s) { s.scene.window.Host().GetRoot()->SetVisible(false); }},
+        {"the capture taken back", [](TabPressCaptureScene& s) { SetCapture(s.other.Hwnd()); }},
+    };
+    std::string failed;
+    const auto fail = [&](const char* what, bool closeButton)
+    { failed.append(failed.empty() ? "" : "; ").append(what).append(closeButton ? " (close button)" : " (tab)"); };
+    for (const bool closeButton : {true, false})
+    {
+        for (const auto& [what, change] : kEnds)
+        {
+            TabPressCaptureScene press;
+            press.Press(closeButton, change);
+            TabCaptureScene& scene   = press.scene;
+            const std::wstring model = scene.Model();
+            // Straight to the control, as a host that does not prune a hidden or disabled one would. A window may hold the capture until
+            // the release, as for any press a control handled; what must not exist is the gesture.
+            const float y = 14.0f;
+            for (const float x : {200.0f, 260.0f, 20.0f})
+                static_cast<void>(scene.tabs->OnMouseMove(scene.window.Host(), D2D1::Point2F(x, y), MK_LBUTTON));
+            static_cast<void>(scene.tabs->OnMouseUp(scene.window.Host(), D2D1::Point2F(20.0f, y), false, 0u));
+            const bool held = scene.window.Host().GetCapturedControl() || GetCapture() == scene.window.Hwnd();
+            if (held || ! press.closed.empty() || ! scene.moves.empty() || scene.Model() != model)
+            {
+                std::cout << "  tab press, " << what << ": held " << held << ", still captured " << (scene.window.Host().GetCapturedControl() != nullptr)
+                          << ", closed " << ! press.closed.empty() << ", moves " << scene.moves.size() << '\n';
+                fail(what, closeButton);
+            }
+        }
+        // A tab before the pressed one goes: the gesture is the pressed tab's, at its new index.
+        TabPressCaptureScene press;
+        press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.tabs->RemoveTab(0u); });
+        TabCaptureScene& scene = press.scene;
+        const bool held        = scene.window.Host().GetCapturedControl() == scene.tabs && GetCapture() == scene.window.Hwnd();
+        if (closeButton)
+        {
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, HeldPressPoint(*scene.tabs, 1u, true));
+            if (! held || press.closed != L"Tab 3" || scene.Model() != L"Tab 2,Tab 4")
+                fail("a tab before it removed", true);
+        }
+        else
+        {
+            const D2D1_POINT_2F first = scene.At(0u, -4.0f);
+            SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, first);
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, first);
+            if (! held || scene.Model() != L"Tab 3,Tab 2,Tab 4" || scene.moves != std::vector<std::pair<size_t, size_t>>{{1u, 0u}})
+                fail("a tab before it removed", false);
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab press, its capture: " << failed << '\n';
+    Require(failed.empty(), "tab press: the tabs are read again once the press has taken the capture");
+}
+
+// The same with an application that destroys the TabControl there. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures()
+{
+    for (const bool closeButton : {true, false})
+    {
+        TabPressCaptureScene press;
+        std::cout << "tab press capture (" << (closeButton ? "close button" : "tab") << "): " << std::flush;
+        press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.Retire(); });
+        std::cout << "retired " << ! press.scene.tabs << '\n';
+        Require(! press.scene.tabs && press.closed.empty(), "tab press capture: the application retires the TabControl as the press captures");
+    }
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -5091,6 +5261,9 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);
+    DXUI_RUN_TEST(TestTabControlPressStartsNoGestureOnATabItsCallbackHid);
+    DXUI_RUN_TEST(TestTabControlPressReadsTheTabsAfterItsCapture);
+    DXUI_RUN_TEST(TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures);
     DXUI_RUN_TEST(TestTabControlPressNamesItsTabAfterTheSelectionCallback);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesAHostItLeft);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
