@@ -719,10 +719,32 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - Checked by the conductor: the library change, read whole; the worker's kept logs (the two
           failing-first runs, the figures above, the suite results); format, documentation, plan anchors,
           motion core, changelog and retained cache registry on the merged tip.
-        - [ ] A limit, read and not run: an embedded view that is hidden when its tooltip changes starts a
-          fade, asks for nothing while hidden (a hidden view asks for no frame) and goes on with it when
-          the view is shown again, where a window host lands it at the change (the test "presents no
-          frame" leaves the embedded host out). To correct: the fade lands at the change on a hidden view.
+        - [x] A limit, read and not run: an embedded view that is hidden when its tooltip changes starts a fade, asks
+          for nothing while hidden (a hidden view asks for no frame) and goes on with it when the view is shown again,
+          where a window host lands it at the change (the test "presents no frame" leaves the embedded host out). To
+          correct: the fade lands at the change on a hidden view. Corrected on 23 December 2026 (`ddc2900ce`, its texts
+          `4eaa40e8c`): `HostPresentsNoFrame` answers for an embedded view with the flag the page change already reads
+          (hidden, or of no size), so a tooltip that shows, takes new text or hides there lands at that change. The
+          worker's test `TestTooltipFadeLandsOnAViewNotShown`, in the control motion group, fails by name on the code
+          before and passes after: a hidden view under full motion, `Reduce`, `Remove` and High Contrast, and a view of
+          no size under full motion. The limit as written above was short on one point: under `Reduce` and in High
+          Contrast the fade did not land either; only `Remove` did. The one accessibility reader of the predicate keeps
+          its answer for an embedded view. An independent review by reading (nothing built or run) found no fault in
+          the code: by its reading the predicate's other readers (the dispatcher subscription, the scheduled wake) are
+          not reached for an embedded host and no UI Automation publication changes. It found two texts inaccurate,
+          which the conductor verified in the code and corrected: the new source comment, and the specification's
+          sentence, which now says that a hide only waiting for its delay runs once the view is shown and fades then.
+          In the conductor's run on `4eaa40e8c`, in Debug: `Tooltip`, `Accessibility`, `EditorControls` and `Tree`
+          pass, the control motion (86 rows in three themes, 246 runs, 0 failed), unseen motion and animation request
+          groups exit 0, and the quick checks pass.
+          - [ ] Found by the worker and by the review, new with the tooltip's fade: a fade already MOVING when an
+            embedded view loses its size is not landed (`EmbeddedHost::Prepare` with no size does not make the call
+            that `SetVisible(false)` makes) and goes on at the next `Prepare` with a size; a tooltip still waiting to
+            show survives there too, as on `main`. In hand since 23 December 2026 (a worker).
+          - Not shown able to fail, from the review: the test attaches no accessibility, so the guard on the
+            accessibility reader could be removed with the test passing (by the review's reading that reader is not
+            reached for a hidden view); and the test did not require the single landing of each change (asked of the
+            worker above).
         - [x] The conductor's own build and runs (`3d54cb0fe`, 20 December 2026): the suites `Tooltip`,
           `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release. In Release the
           third frame of a fade at 60 Hz repaints the tooltip's 2,688 pixels of 12,000 in one rectangle
@@ -1862,9 +1884,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
         pulse per step and not per frame; state changes outside the limit of item changes, with 30 rows changed at
         once), and the three cases without a test have one (the empty want when hidden, a model switch, no pulse
         under reduced motion: `TestTreePendingRowsHiddenSwitchedAndReducedMotion`, which passed at once).
-      - [ ] Still unable to fail: the check that a press reads a pending row's identity alone. Nothing observable
-        was found that a press reading the row's content would change (the counter of content reads covers paint,
-        tooltip and type-ahead only).
+      - [x] Still unable to fail: the check that a press reads a pending row's identity alone. Nothing observable was
+        found that a press reading the row's content would change (the counter of content reads covers paint, tooltip
+        and type-ahead only). Stated on 23 December 2026 (`eee6d66a4`): the test's message and its comment say it is a
+        guard and not a proof, and what would make it one (a counter that covers the press path, or a model call that
+        gives a row's content apart from its identity). Nothing observable was found that proves it today. `Tree`
+        passes in the conductor's run on `4eaa40e8c`, in Debug.
       - [x] The cost of an arrival for assistive technology. First correction (18 December 2026): an arrival marked
         the `Tree`'s name only when it met the rows in view. The `Grid`'s review then showed that this left rows
         out of view published with their old state: the `Tree`'s record holds every visible row of the model, not
@@ -2121,16 +2146,23 @@ and the tab drag picture. Two items that edit the same source file do not run at
   to look at. The suite stops at its first failure, so the rest of `Rendering` did not run in Release.
   In the proof round of 22 December 2026 (tip `b8b32e3aa`, no worker building) `Rendering` passed whole in Debug and in
   Release: the failure did not come back.
-- [ ] `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (suite `EditorControls`, Debug) ran into the 300 s
-  watchdog once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
-  `TestRichTextNativeFileDropInsertion` failed once there too (its child process outlived its wait) and passed
-  alone. Neither is in code that worker changed. To run again on a quiet machine in the proof round. The first
-  ran into the watchdog three more times in two other workers' runs that night, once started ALONE while other
-  workers were building, and took 246 s in a run that passed: it sits too close to its limit on a loaded
-  machine. If it takes more than about 100 s on a quiet one, the test is to make lighter, not the limit longer.
-  In the proof round of 22 December 2026 (tip `b8b32e3aa`, no worker building, the round's thirteen suites started
-  together) `EditorControls` passed whole in Debug and in Release: the first test took 179.5 s in Debug and 81.8 s in
-  Release, and the file drop test passed in both. By the rule above the first is to make lighter: not done.
+- [x] `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (suite `EditorControls`, Debug) ran into the 300 s watchdog
+  once in a worker's run on 21 December 2026 under the same load, and took 350 s with a longer limit;
+  `TestRichTextNativeFileDropInsertion` failed once there too (its child process outlived its wait) and passed alone.
+  Neither is in code that worker changed. To run again on a quiet machine in the proof round. The first ran into the
+  watchdog three more times in two other workers' runs that night, once started ALONE while other workers were
+  building, and took 246 s in a run that passed: it sits too close to its limit on a loaded machine. If it takes more
+  than about 100 s on a quiet one, the test is to make lighter, not the limit longer. In the proof round of 22 December
+  2026 (tip `b8b32e3aa`, no worker building, the round's thirteen suites started together) `EditorControls` passed
+  whole in Debug and in Release: the first test took 179.5 s in Debug and 81.8 s in Release, and the file drop test
+  passed in both. By the rule above the first is to make lighter: not done. Made lighter on 23 December 2026
+  (`f29e1e446`). The time went to the line-by-line reference, which read every line's caret box again for every window:
+  about 850 million hit tests, 147.9 s of a 155.8 s run by the worker's timing. It now reads each box once per layout
+  and keeps it; the documents, the windows and the checks are the same, with one check more (the kept boxes are the
+  layout's own). By the worker's logs the test takes 8.9 s in Debug (211.1 s before, the same hour), 23.9 s under the
+  sanitizer and 8.3 s in Release; in the conductor's run on `4eaa40e8c`, in Debug, `EditorControls` passes whole and
+  the test takes 9.2 s. A fault put into `PreparedLayout::TryVisibleRange` (`>=` for `>` in the first-line test) makes
+  it fail by name.
 - [x] Three more tests failed once each in workers' runs of 21 December 2026 under the same load, then passed
   alone and in a second whole run: `TestFramePacingIdleArmsNothing` (suite `WindowHost`, Debug: 1 pacer wake with
   nothing armed, the gate is 0), `TestVideoMemoryRestorePresentsAWholeFrame` (suite `WindowHost`, Release: "the
@@ -3206,10 +3238,16 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           ran the whole tooling list once. Still wrong in the naming, by the worker: an operator function goes to the
           function before it, a return type with parentheses inside its angle brackets gives the wrong word, a member
           defined inside its class goes to the class.
-        - [ ] Owed before any pull request, with the normative texts of this item: the documentation of the public
+        - [x] Owed before any pull request, with the normative texts of this item: the documentation of the public
           addition (`docs/upgrade.md` for the additive surface and the structure that grew, the consumer fixture of the
           API revision, `docs/controls.md` for the `PropertyMotion` sentence, the theme and the controls
-          specifications, the motion note of the tokens).
+          specifications, the motion note of the tokens). Done on 23 December 2026 (`1df24aba1`): `docs/upgrade.md`
+          lists `reducedMotionForm` and `MotionPolicy::reducedForm` among the structures that grew and the additive
+          surface, and the consumer fixture of the API revision asserts them. Read by the worker and already right: the
+          `PropertyMotion` sentence of `docs/controls.md`, the theme and the controls specifications, the motion note
+          of the tokens. The fixture was compiled alone (the compiler's syntax check, exit 0), not linked or run:
+          `test-consumer.ps1` installs packages from the network, which a worker may not do, so it is owed by the
+          conductor before a push.
         - [x] Weakness, corrected (`af0363876`): the new field sat before `rainbowMode`, where `docs/upgrade.md` says
           that grown public structures gain fields at their end. It is now the last field of `ThemePalette`. No
           positional or designated initialisation of the structure was found in the library, the tests, the tools, the
