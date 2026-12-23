@@ -161,6 +161,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.Expander.h"
 #include "Embedded.Tests.PanelGlide.h"
 #include "Embedded.Tests.TabReorderGlide.h"
+#include "Embedded.Tests.TabTravel.h"
 #include "Embedded.Tests.TagPickerFrame.h"
 
 #if defined(DXUI_HAS_INTRINSIC_LAYOUT)

@@ -11011,15 +11011,19 @@ TabControl::TabControl()
 // (made by the PageHost's snapshot mechanism on `pageContext`, a device context of its own). The picture and the context are
 // released when the fade lands, at once or at its end; `pageDpi` and `pageTheme` are what the picture was made under (a frame
 // under another DPI, theme or device lands the fade).
-// `lifted` is the dragged tab's picture, from a reorder drag's start to its end; the block is not released before.
+// `lifted` is the dragged tab's picture, from a reorder drag's start to its end, or to the end of its travel to the tab's slot
+// after a drop or a cancel; the block is not released before.
 struct TabControl::LiftedTab final
 {
     uint32_t tabId = 0u;       // the tab, by the low 32 bits of its identity, as the gesture names it
     bool wanted    = true;     // a picture may be made; false once one could not be
     bool moved     = false;    // made since the last MoveLiftedTab
     float leftDip  = 0.0f;     // where the tab's left edge is held, before Paint puts it on whole device pixels
+    bool travels   = false;    // the drag is over: `travel` holds the place, no longer leftDip
     D2D1_RECT_F tabRect{};     // the tab's rectangle when the picture was made
     Detail::PageSnapshot shot; // the tab and its shadow
+    // The travel: the distance along the row from the tab's slot, to 0. A scroll of the strip takes the picture with the slot.
+    Detail::AnimatedFloat travel{0.0f, Detail::MotionToken::SpringSpatial};
     // What the picture was made under: a paint under another releases it.
     wil::com_ptr_nothrow<ID2D1Device> device;
     float dpi = 0.0f;
@@ -11031,12 +11035,6 @@ struct TabControl::LiftedTab final
         shot = Detail::PageSnapshot{};
         device.reset();
         wanted = true;
-    }
-    // How far from where it was made the picture is drawn, on whole device pixels (as a gliding tab is).
-    [[nodiscard]] float DrawnOffsetDip(float pixelScale) const noexcept
-    {
-        const float offset = leftDip - tabRect.left;
-        return pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(offset * pixelScale) / pixelScale : offset;
     }
 };
 
@@ -11186,6 +11184,10 @@ D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position, float pixelSca
 
 void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
 {
+    // Another tab selected while a dropped tab's picture travels: the picture has the selected look, so it goes at once. The
+    // selection's own change repaints the strip.
+    if (IsLiftedTabTravelling() && ! GetShownLiftedTab())
+        ReleaseLiftedTab();
     if (! _selectedIndex || ! from)
     {
         // From or to no selection: nothing to move between; a changed selection lands at once.
@@ -11442,7 +11444,7 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
         more                                   = TickReorderGlide(host, nowTickMs) || more;
         if (glideLifetime.expired())
             return false;
-        TickLiftedTab(host);
+        more = TickLiftedTab(host, nowTickMs) || more;
         if (glideLifetime.expired())
             return false;
     }
@@ -11479,7 +11481,7 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
 void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
     // Its animated field (W5.4): it never loops; the motion settles when the position lands. Its pages request and state their
-    // own motion. W5.5: the reorder glide settles when its last tab lands.
+    // own motion. W5.5: the reorder glide settles when its last tab lands, a dropped tab's picture when it is at its slot.
     loop         = false;
     settleTickMs = 0u;
     if (_motion)
@@ -11487,6 +11489,8 @@ void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& 
         _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
         for (const Detail::AnimatedFloat& field : _motion->glide)
             Detail::StateAnimatedMotion(loop, settleTickMs, field);
+        if (_motion->lifted)
+            Detail::StateAnimatedMotion(loop, settleTickMs, _motion->lifted->travel);
     }
 }
 
@@ -11527,8 +11531,11 @@ uint64_t PageTransitionAccess::TabPagePictureBytes(const TabControl& tabs) noexc
 
 void PageTransitionAccess::LandTabPageFade(TabControl& tabs) noexcept
 {
-    // A drag goes on without its picture, which the next move of a shown window makes again.
-    if (tabs._motion && tabs._motion->lifted)
+    // A drag goes on without its picture, which the next move of a shown window makes again. A travel ends: the tick it asked
+    // for already releases the block.
+    if (tabs.IsLiftedTabTravelling())
+        tabs.ReleaseLiftedTab();
+    else if (tabs._motion && tabs._motion->lifted)
         tabs._motion->lifted->ReleasePicture();
     // W10.1: what OnHidden lands of a page change, for a window hidden or minimized around a shown tab control.
     if (tabs.LandPageFade())
@@ -11551,7 +11558,7 @@ D2D1_RECT_F PageTransitionAccess::TabLiftedPictureRect(const TabControl& tabs) n
     const ControlHost* const host = tabs.GetHost();
     if (! lifted || ! host)
         return D2D1::RectF();
-    const float offset = lifted->DrawnOffsetDip(PaintExtentAccess::PixelScale(*host));
+    const float offset = tabs.GetLiftedOffsetDip(*lifted, PaintExtentAccess::PixelScale(*host));
     return D2D1::RectF(lifted->tabRect.left + offset, lifted->tabRect.top, lifted->tabRect.right + offset, lifted->tabRect.bottom);
 }
 
@@ -12748,13 +12755,16 @@ bool TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
         GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
         return false;
-    const bool lifted = ReleaseLiftedTab();
     const bool landed = wasGliding && (! _motion || _motion->glide.empty());
     // The window is told here too.
     CancelPointerGesture(host);
     if (lifetime.expired())
         return false;
     EndReorderGlideDrag();
+    if (lifetime.expired())
+        return false;
+    // The dragged tab's picture goes back too, to the slot the tab came from.
+    const bool lifted = TravelLiftedTab();
     if (lifetime.expired())
         return false;
     // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints, last. Tabs that
@@ -13065,8 +13075,8 @@ bool TabControl::TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcep
 // --- The dragged tab's picture ---
 //
 // One bitmap (Motion::lifted) holds the tab as the strip draws it, opaque, over the popup shadow: the shadow's effect passes are
-// drawn once into it, so a drag frame makes no effect and no brush, only draws the bitmap at its place. The place (leftDip) and
-// the bitmap are the whole state. The model, the slots, hit testing and UI Automation never read it.
+// drawn once into it, so a drag frame makes no effect and no brush, only draws the bitmap at its place. The place (leftDip, and
+// after the drag `travel`) and the bitmap are the whole state. The model, the slots, hit testing and UI Automation never read it.
 
 void TabControl::LiftDraggedTab(ControlHost& host) noexcept
 {
@@ -13157,11 +13167,11 @@ bool TabControl::MoveLiftedTab(ControlHost& host) noexcept
     if (! lifted || ! lifted->shot.bitmap)
         return false;
     const float scale    = PaintExtentAccess::PixelScale(host);
-    const float was      = lifted->DrawnOffsetDip(scale);
+    const float was      = GetLiftedOffsetDip(*lifted, scale);
     const float leftmost = GetHeaderViewportLeft();
     const float width    = lifted->tabRect.right - lifted->tabRect.left;
     lifted->leftDip      = std::clamp(_headerGesture.pressX - _headerGesture.grabOffsetDip, leftmost, (std::max)(leftmost, GetHeaderViewportRight() - width));
-    return std::exchange(lifted->moved, false) || lifted->DrawnOffsetDip(scale) != was;
+    return std::exchange(lifted->moved, false) || GetLiftedOffsetDip(*lifted, scale) != was;
 }
 
 bool TabControl::ReleaseLiftedTab() noexcept
@@ -13177,7 +13187,7 @@ bool TabControl::ReleaseLiftedTab() noexcept
 const TabControl::LiftedTab* TabControl::GetShownLiftedTab() const noexcept
 {
     const LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
-    if (! lifted || ! lifted->shot.bitmap || ! IsTabReorderPreviewShown() || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
+    if (! lifted || ! lifted->shot.bitmap || ! (lifted->travels || IsTabReorderPreviewShown()) || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
         return nullptr;
     const TabItem& tab = _tabs[_selectedIndex.value()];
     return tab.visible && static_cast<uint32_t>(tab.id) == lifted->tabId ? lifted : nullptr;
@@ -13198,12 +13208,87 @@ const TabControl::LiftedTab* TabControl::GetDrawableLiftedTab(const ControlHost&
                : nullptr;
 }
 
-void TabControl::TickLiftedTab(ControlHost& host) noexcept
+bool TabControl::IsLiftedTabTravelling() const noexcept
 {
-    // A paint (another theme, scale, device or selected tab), a lost device or a hidden window released the picture: made again
-    // here, outside the frame.
-    if (CanMakeLiftedPicture(host) && MoveLiftedTab(host))
-        InvalidateHeaderBand(host);
+    return _motion && _motion->lifted && _motion->lifted->travels;
+}
+
+float TabControl::GetLiftedOffsetDip(const LiftedTab& lifted, float pixelScale) const noexcept
+{
+    float left = lifted.leftDip;
+    if (lifted.travels && _selectedIndex) // the selected tab is the picture's (GetShownLiftedTab)
+        left = GetTabRect(_selectedIndex.value()).left + Detail::ShownValue(GetHost(), lifted.travel);
+    const float offset = left - lifted.tabRect.left;
+    return pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(offset * pixelScale) / pixelScale : offset;
+}
+
+bool TabControl::TravelLiftedTab() noexcept
+{
+    // The application may have started another drag, or ended this picture, in a request made since the drag's end.
+    if (! _motion || ! _motion->lifted || IsTabReorderPreviewShown() || _motion->lifted->travels)
+        return false;
+    ControlHost* const host = GetHost();
+    LiftedTab& lifted       = *_motion->lifted;
+    lifted.travels          = true;
+    // At once where a state change lands at once (reduced motion, a disabled or hidden control), where the strip cannot be seen,
+    // and without a picture of the tab as it is: none is made for a travel.
+    if (Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial) || ! GetShownLiftedTab() || PageTransitionAccess::IsNotShown(*host, *this) ||
+        ! MotionScheduleAccess::IsSeen(*host, *this) || ! IsControlEffectivelyInteractive(host->GetRoot(), this))
+        return ReleaseLiftedTab();
+    // Less than half a device pixel from the slot nothing would move.
+    const float from = lifted.leftDip - GetTabRect(_selectedIndex.value()).left;
+    if (std::fabs(from) * PaintExtentAccess::PixelScale(*host) < 0.5f)
+        return ReleaseLiftedTab();
+    const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
+    lifted.travel.Snap(from);
+    lifted.travel.Retarget(0.0f, Detail::MotionToken::SpringSpatial, nowUs, Detail::HostMotionPolicy(*host));
+    Detail::NoteMotion(
+        *this, &lifted.travel, &lifted.travel, Detail::MotionToken::SpringSpatial, nowUs, lifted.travel.IsAtRest(), Detail::MotionFieldKind::Scalar);
+    if (lifted.travel.IsAtRest())
+        return ReleaseLiftedTab();
+    // Its frames, as the reorder glide asks its own: held while the control cannot be seen, and woken once at the settle instant
+    // of the last of them all.
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(*host, loop, settleTickMs);
+    MotionScheduleAccess::RequestMotion(*host, *this, false, (std::max)(settleTickMs, host->GetAnimationTickMs()));
+    return true;
+}
+
+bool TabControl::TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! IsLiftedTabTravelling())
+    {
+        // A paint (another theme, scale, device or selected tab), a lost device or a hidden window released the picture: made
+        // again here, outside the frame.
+        if (CanMakeLiftedPicture(host) && MoveLiftedTab(host))
+            InvalidateHeaderBand(host);
+        return false;
+    }
+    Detail::AnimatedFloat& field  = _motion->lifted->travel;
+    const uint64_t nowUs          = Detail::AnimationClockUs(nowTickMs);
+    const float scale             = PaintExtentAccess::PixelScale(host);
+    constexpr float kFrameSeconds = 1.0f / 60.0f;
+    bool again                    = GetShownLiftedTab() && ! PageTransitionAccess::IsNotShown(host, *this) && ! field.StartsAfter(nowUs) &&
+                                    field.Advance(nowUs, Detail::HostMotionPolicy(host));
+    if (again)
+    {
+        // It lands as a gliding tab does (TickReorderGlide): drawn at the slot already, and slower than half a pixel in a frame.
+        const Detail::MotionSample sample = field.Sample(nowUs);
+        again                             = std::fabs(sample.value) * scale >= 0.5f || std::fabs(sample.velocity) * scale * kFrameSeconds >= 0.5f;
+    }
+    // The last frame draws the tab in its slot; this tick then releases the block.
+    if (! again)
+        ReleaseLiftedTab();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    InvalidateHeaderBand(host);
+    if (! again || lifetime.expired() || GetHost() != &host || ! IsLiftedTabTravelling())
+        return false;
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(host, loop, settleTickMs);
+    MotionScheduleAccess::RequestMotion(host, *this, false, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    return true;
 }
 
 float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
@@ -13366,6 +13451,8 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
     bool glide             = false;
     if (byKey)
     {
+        // A dropped tab's picture that still travels goes at once: the tab glides from its slot.
+        ReleaseLiftedTab();
         const D2D1_RECT_F place = GetTabRectForSlot(fromIndex, fromIndex, toIndex);
         glide                   = (GetHeaderViewportLeft() - place.left) * scale < 0.5f && (place.right - GetHeaderViewportRight()) * scale < 0.5f;
         if (glide)
@@ -13384,6 +13471,8 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
         GlideReorderedTabs(std::nullopt, 0u, std::nullopt, 0u, true);
     else if (byKey)
         LandReorderGlide();
+    else
+        TravelLiftedTab(); // from where the drag left the picture to the slot the new layout gives the tab; asks its frames too
     if (ownerLifetime.expired())
     {
         return;
@@ -13552,10 +13641,12 @@ void TabControl::Paint(ControlHost& host) const
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
     // The dragged tab's picture, made for this device, scale and theme and with the tab's selected look. One that no longer
-    // matches is released, and this frame draws the tab in its slot. Only whether there is one is kept: the page's controls are
-    // painted before the picture is drawn, and their Paint can end the drag or release the picture.
+    // matches is released, and this frame draws the tab in its slot; a travel ends with it. Only whether there is one is kept: the
+    // page's controls are painted before the picture is drawn, and their Paint can end the drag or release the picture.
     const bool lifted = GetDrawableLiftedTab(host) != nullptr;
-    if (! lifted && _motion && _motion->lifted && _motion->lifted->shot.bitmap)
+    if (! lifted && IsLiftedTabTravelling())
+        _motion->lifted.reset();
+    else if (! lifted && _motion && _motion->lifted && _motion->lifted->shot.bitmap)
         _motion->lifted->ReleasePicture();
     // A picture released here, by a lost device or by a hidden window comes back with a still pointer: the next tick makes it.
     if (! lifted && CanMakeLiftedPicture(host))
@@ -13791,8 +13882,10 @@ void TabControl::Paint(ControlHost& host) const
     if (const LiftedTab* const shown = GetDrawableLiftedTab(host); shown && host.GetDeviceContext() == dc)
     {
         const PaintExtentAccess::HostScaleScope hostScale(host); // the picture is at the surface's DPI (W5.13)
-        const float offset    = shown->DrawnOffsetDip(glideScale);
+        const float offset    = GetLiftedOffsetDip(*shown, glideScale);
         const D2D1_RECT_F& at = shown->shot.rectDip;
+        // A picture under the pointer is where it belongs; one that travels is away from its slot.
+        Detail::NoteMotionOffsetPaint(shown->travels && Detail::ShownValue(&host, shown->travel) != 0.0f);
         PageTransitionAccess::DrawSnapshot(*dc, *shown->shot.bitmap, D2D1::RectF(at.left + offset, at.top, at.right + offset, at.bottom), 1.0f, clipRect);
     }
     else if (GetHost() == &host)
@@ -13809,12 +13902,18 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
     {
         return false;
     }
-    if (IsTabReorderPreviewShown())
+    // A press lands a dropped tab's picture at once, and a held drag that it ends sends none on its way.
+    const bool landed = IsLiftedTabTravelling();
+    ReleaseLiftedTab();
+    if (landed || IsTabReorderPreviewShown())
     {
         // The left button pressed again during a drag: its release never came. The drag ends first, as a lost capture ends it,
-        // where the application may destroy the control or move it to another host.
+        // where the application may destroy the control or move it to another host. The repaint after a travel can run its code too.
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
-        OnCaptureLost(host);
+        if (landed)
+            InvalidateHeaderBand(host);
+        else
+            OnCaptureLost(host);
         if (lifetime.expired() || GetHost() != &host)
             return true;
         // Disabled or hidden there, itself or with a control that contains it: the press ends with the drag.
@@ -14022,9 +14121,13 @@ void TabControl::OnCaptureLost(ControlHost& host)
         GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
         return;
-    ReleaseLiftedTab();
     _headerGesture.Reset();
     EndReorderGlideDrag();
+    if (lifetime.expired())
+        return;
+    // The dragged tab's picture goes back too, to the slot the tab came from.
+    if (previewed)
+        TravelLiftedTab();
     if (lifetime.expired())
         return;
     if (previewed)
@@ -14088,18 +14191,23 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     const bool overPressedTab   = (hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton) && IsPressedTab(hit.index);
     const HeaderGesture gesture = _headerGesture;
     _headerGesture.Reset();
-    ReleaseLiftedTab();
 
     if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive)
     {
         // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
-        // where it started changes nothing.
+        // where it started changes nothing. The dragged tab's picture then goes to the slot.
         if (gesture.targetIndex != gesture.index)
         {
             DropDraggedTab(host, gesture.index, gesture.targetIndex, false);
+            // A drop that ended before the travel leaves no picture behind. A drag the application started meanwhile keeps its own.
+            if (! lifetime.expired() && ! IsLiftedTabTravelling() && ! IsTabReorderPreviewShown())
+                ReleaseLiftedTab();
         }
         else
         {
+            TravelLiftedTab();
+            if (lifetime.expired() || GetHost() != &host)
+                return false;
             RequestVisualContentPreparation(false);
             Invalidate(host);
         }
@@ -14299,8 +14407,11 @@ void TabControl::CancelVisualContentPreparation() noexcept
     if (_motion)
     {
         _motion->from = {};
-        if (_motion->lifted)
-            _motion->lifted->ReleasePicture(); // its device may be going; a drag in flight makes it again
+        // Its device may be going. A drag in flight makes it again; a travel ends.
+        if (IsLiftedTabTravelling())
+            ReleaseLiftedTab();
+        else if (_motion->lifted)
+            _motion->lifted->ReleasePicture();
     }
 }
 void TabControl::PropagateHost(ControlHost* host) noexcept

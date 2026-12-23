@@ -1931,12 +1931,13 @@ inline void TestTabPicturesAreCountedInTheStatistics(GraphicsFixture& gpu)
     counted(0u, "dropped");
 }
 
-// Each end of a drag releases the picture, in the call that ends it: no frame and no tick is needed. A theme change in mid-drag
-// makes it again.
+// Each end of a drag releases the picture, in the call that ends it: no frame and no tick is needed. After four of them, the
+// drop, Escape, a lost capture and reordering turned off, it is still held: it travels to the tab's slot (Embedded.Tests.TabTravel.h)
+// and goes there. A theme change in mid-drag makes it again.
 inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
 {
     std::string kept; // the ends whose call returned with the picture still held
-    const auto ends = [&](const char* what, auto&& end)
+    const auto ends = [&](const char* what, auto&& end, bool travels = false)
     {
         TabView view(gpu);
         view.Start(0u);
@@ -1947,16 +1948,18 @@ inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
         Check(held.pageSnapshotBytes == LiftedBytes(view) && held.retainedBitmaps == 1u && held.retainedBitmapBytes == held.pageSnapshotBytes,
               std::format("tab lifted picture ends ({}): the view's statistics count it", what).c_str());
         end(view);
-        if (LiftedBytes(view) != 0u)
+        if (travels)
+            Check(LiftedBytes(view) != 0u, std::format("tab lifted picture ends ({}): the picture travels to the slot", what).c_str());
+        else if (LiftedBytes(view) != 0u)
             kept.append(kept.empty() ? "" : "; ").append(what);
         view.Settle();
         Check(LiftedBytes(view) == 0u && ! view.TickRequested() && view.view.GetStatistics().pageSnapshotBytes == 0u,
               std::format("tab lifted picture ends ({}): nothing is left", what).c_str());
     };
-    ends("drop", [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); });
-    ends("Escape", [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u)); });
-    ends("capture lost", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); });
-    ends("reordering off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); });
+    ends("drop", [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); }, true);
+    ends("Escape", [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u)); }, true);
+    ends("capture lost", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); }, true);
+    ends("reordering off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, true);
     ends("tab removed", [](TabView& v) { v.tabs->RemoveTab(3u); });
     ends("dragged tab removed", [](TabView& v) { v.tabs->RemoveTab(0u); });
     ends("title", [](TabView& v) { v.tabs->SetTabTitle(1u, L"Other"); });
@@ -2317,6 +2320,7 @@ private:
 enum class PagePaintLeaves : uint8_t
 {
     NoDrag,     // the drag ended with its picture
+    ItsTravel,  // the drag ended, and its picture goes to the slot
     ItsPicture, // the drag goes on and its picture is made again
 };
 
@@ -2349,7 +2353,7 @@ inline void TestTabLiftedPicturePagePaint(GraphicsFixture& gpu, const char* what
     std::cout << "tab lifted picture page paint (" << what << "): the frame returned " << std::hex << static_cast<uint32_t>(frame) << std::dec << ", "
               << LiftedBytes(view) << " bytes held, asks another " << asksAnother << std::endl;
     check(frame == S_OK || frame == E_ABORT, "the frame ends");
-    check(LiftedBytes(view) == 0u, "the picture is released in the frame");
+    check((LiftedBytes(view) != 0u) == (leaves == PagePaintLeaves::ItsTravel), "the picture is released in the frame, or travels after it");
     check(asksAnother, "a frame without the tab is not the last one");
     view.Frame();
     view.Settle();
@@ -2389,7 +2393,7 @@ inline void TestTabLiftedPicturePagePaintRetitles(GraphicsFixture& gpu)
 }
 inline void TestTabLiftedPicturePagePaintTurnsReorderingOff(GraphicsFixture& gpu)
 {
-    TestTabLiftedPicturePagePaint(gpu, "reordering turned off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, PagePaintLeaves::NoDrag);
+    TestTabLiftedPicturePagePaint(gpu, "reordering turned off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, PagePaintLeaves::ItsTravel);
 }
 inline void TestTabLiftedPicturePagePaintHidesTheView(GraphicsFixture& gpu)
 {
@@ -2590,6 +2594,15 @@ inline void TestTabLiftedPictureStaysWhileTheStripScrolls(GraphicsFixture& gpu)
     static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(258.0f), false, 0u));
 }
 
+// The travel of a dropped or cancelled tab's picture: defined in Embedded.Tests.TabTravel.h.
+inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu);
+inline void TestTabTravelLeavesAGapThenTheTab(GraphicsFixture& gpu);
+inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu);
+inline void TestTabTravelANewPressLandsIt(GraphicsFixture& gpu);
+inline void TestTabTravelReducedMotionLandsAtOnce(GraphicsFixture& gpu);
+inline void TestTabTravelFramesCostNothing(GraphicsFixture& gpu);
+inline void TestTabTravelLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu);
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -2643,6 +2656,13 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureHighContrast", &TestTabLiftedPictureHighContrast},
     {L"TestTabLiftedPictureReducedMotionFollowsThePointer", &TestTabLiftedPictureReducedMotionFollowsThePointer},
     {L"TestTabLiftedPictureStaysWhileTheStripScrolls", &TestTabLiftedPictureStaysWhileTheStripScrolls},
+    {L"TestTabTravelGoesToTheSlot", &TestTabTravelGoesToTheSlot},
+    {L"TestTabTravelLeavesAGapThenTheTab", &TestTabTravelLeavesAGapThenTheTab},
+    {L"TestTabTravelEveryOtherEndReleasesIt", &TestTabTravelEveryOtherEndReleasesIt},
+    {L"TestTabTravelANewPressLandsIt", &TestTabTravelANewPressLandsIt},
+    {L"TestTabTravelReducedMotionLandsAtOnce", &TestTabTravelReducedMotionLandsAtOnce},
+    {L"TestTabTravelFramesCostNothing", &TestTabTravelFramesCostNothing},
+    {L"TestTabTravelLetsTheApplicationRetireTheTabs", &TestTabTravelLetsTheApplicationRetireTheTabs},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

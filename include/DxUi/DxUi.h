@@ -4065,8 +4065,9 @@ private:
     // One glide frame on the animation clock: repaints the header band, lands what has arrived; true while a tab moves.
     [[nodiscard]] bool TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
     // The dragged tab's picture (defined in DxUi.Controls.cpp): an opaque copy of the tab as the strip draws it, with the popup
-    // shadow in the same bitmap. It is held in the motion block from the drag's start to its end; the strip draws a gap at the
-    // tab's slot and the picture above everything, in the strip's row, its place following the pointer.
+    // shadow in the same bitmap. It is held in the motion block from the drag's start to its end, and after a drop or a cancel
+    // until it has travelled to the tab's slot; the strip draws a gap at that slot and the picture above everything, in the
+    // strip's row, its place following the pointer.
     struct LiftedTab;
     // A drag that starts: holds the state; the picture is made by the first MoveLiftedTab.
     void LiftDraggedTab(ControlHost& host) noexcept;
@@ -4082,8 +4083,17 @@ private:
     [[nodiscard]] const LiftedTab* GetShownLiftedTab() const noexcept;
     // The same picture, when it was made for the device, the scale and the theme the host draws with now.
     [[nodiscard]] const LiftedTab* GetDrawableLiftedTab(const ControlHost& host) const noexcept;
-    // Makes a picture again that was released during the drag; needs no further tick. Asks its repaint last.
-    void TickLiftedTab(ControlHost& host) noexcept;
+    // The drag has ended by a drop, Escape, a lost capture or reordering turned off, and the strip shows the final order: the
+    // picture goes to its tab's slot under spring.spatial, drawn only, or is released at once (reduced motion, a strip that is
+    // not shown, no picture, or one at the slot already). Asks its frames last; true while there was a picture.
+    bool TravelLiftedTab() noexcept;
+    // Whether the picture travels now: no drag holds it.
+    [[nodiscard]] bool IsLiftedTabTravelling() const noexcept;
+    // How far from where it was made the picture is drawn, on whole device pixels (as a gliding tab is).
+    [[nodiscard]] float GetLiftedOffsetDip(const LiftedTab& lifted, float pixelScale) const noexcept;
+    // Makes a picture again that was released during the drag, with no further tick; one frame of a travel, whose last releases
+    // the picture. Asks its repaint, then a travel's next frame, last; true while a travel goes on.
+    [[nodiscard]] bool TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept;
     // What the picture holds; a tab's title and close button, at its slot.
     void PaintLiftedTabPicture(ControlHost& host, size_t index) const;
     void PaintTabHeaderContent(ControlHost& host, size_t index) const;
