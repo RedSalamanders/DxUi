@@ -973,14 +973,16 @@ the flight ends where the target is drawn at rest.
 - **Reduced motion.** While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm` selects what a page change
   does (W5.14). `Remove`, the default: it lands at once, makes no snapshot and asks for no tick. `Reduce`: the two pages
   cross-fade in place on `curve.fade` (140 ms), with no offset or transform in any frame and no connected flight; the
-  snapshot, its budget and every refusal are those above, and at most `ceil(0.14 * rate) + 1` ticks pass time at `rate` Hz
-  (the last one sees the transition landed, as after a slide).
+  snapshot, its budget and every refusal are those above, and at most `ceil(0.14 * rate)` ticks pass time at `rate` Hz
+  (the last one lands it).
   A `SetPage` during that cross-fade is a retarget as above: the composite of what is shown fades out in place and the new
   cross-fade runs its whole 140 ms. High Contrast changes none of this. When the theme turns in mid-transition, the next
   tick lands a slide under `Reduce` and any transition under `Remove`. A `SetPage` between a turn to `Reduce` and that
   tick lands first a slide that has been painted, or that interrupted a painted one, and cross-fades from its page at
   rest; when the interrupting slide had not painted its own page yet, that page is shown whole for the first time by this
-  landing. A slide that painted nothing is not landed: its incoming page is replaced without being shown, and the
+  landing. The tick that lands a transition, by its motion's end or under the theme, asks for its repaint and for no tick
+  of the `PageHost`'s own; only its pages' requests, or a page change made by the page that leaves, keep ticks coming.
+  A slide that painted nothing is not landed: its incoming page is replaced without being shown, and the
   cross-fade starts from the page that was leaving. When reduced motion is turned off, a cross-fade in flight goes on in
   place, and a slide that interrupts it leaves its picture where it is.
 - **Paint regions and input.** Everything a transition draws (both pages, the composite and the connected element, overlay

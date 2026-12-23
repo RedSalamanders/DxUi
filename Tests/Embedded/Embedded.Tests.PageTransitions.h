@@ -577,7 +577,7 @@ inline void TestReduceCrossFadesAndRemoveLands(GraphicsFixture& gpu)
         reference.Retarget(1.0f, started->nowUs, DxUi::MotionPolicy{false});
 
         const uint64_t startMs = view.clockMs;
-        const size_t bound     = static_cast<size_t>((140u * rate + 999u) / 1000u) + 1u;
+        const size_t bound     = static_cast<size_t>((140u * rate + 999u) / 1000u);
         size_t frames = 0u, offsets = 0u, faded = 0u;
         uint64_t landedMs = 0u, bytes = 0u;
         float worst = 0.0f;
@@ -597,8 +597,7 @@ inline void TestReduceCrossFadesAndRemoveLands(GraphicsFixture& gpu)
         };
         look();
         // The first tick of a view that was idle sets the baseline of its timeline and passes no time
-        // (EmbeddedHost::AdvanceAnimation): the ticks below are counted from it. The last one is the tick after the landing, which
-        // sees the transition landed, as after a slide.
+        // (EmbeddedHost::AdvanceAnimation): the ticks below are counted from it. The last one lands the transition.
         static_cast<void>(view.view.AdvanceAnimation(startMs));
         while (AsksForATick(view) && frames < 200u)
         {
@@ -625,8 +624,8 @@ inline void TestReduceCrossFadesAndRemoveLands(GraphicsFixture& gpu)
         Check(worst <= 1e-5f, "W5.14: the new page's opacity follows curve.fade at every rate");
         Check(! view.pages->HasActiveTransition() && landedMs >= 140u && landedMs <= 140u + 1000u / rate + 1u,
               "W5.14: under Reduce a page change is landed at 140 ms plus one tick");
-        Check(frames <= bound, "W5.14: under Reduce a page change asks for at most ceil(0.14 * rate) + 1 ticks");
-        Check(DxUi::Detail::Work().frame.tickCalls == ticks, "W5.14: 0 ticks once a tick has seen it landed");
+        Check(frames <= bound, "W5.14: under Reduce a page change asks for at most ceil(0.14 * rate) ticks");
+        Check(DxUi::Detail::Work().frame.tickCalls == ticks, "W5.14: 0 ticks after the one that lands it");
         Check(probe.CountFor(*view.pages) == 1u, "W5.14: no other motion starts");
         Check(bytes == 300u * 180u * 4u && scope.Delta().memory.pageSnapshotBytes == bytes && view.State().snapshotBytes == 0u,
               "W5.14: one picture of the page that leaves, released at the landing");
@@ -1890,6 +1889,126 @@ inline void TestPageTickTakesThePageHostOut(GraphicsFixture& gpu, bool leavingPa
           "page tick: the transition begun in the other host goes on");
     std::cout << "PASS W5.6 a page whose tick destroys the host (" << (leavingPageTicks ? "leaving" : "current")
               << (shownByAnother ? ", shown by another)\n" : ")\n");
+}
+
+// The tick that ends a page change asks for what the pages ask, and for no tick of its own: nothing is left to do after it. By the
+// motion's end, and under a theme the transition does not fit (Reduce lands a slide, Remove lands any). A page change made by the
+// page that leaves, inside that tick, is a transition of its own and keeps its ticks.
+enum class LandedBy : uint8_t
+{
+    ItsMotion,
+    Reduce,
+    Remove,
+};
+class AskingPage final : public DxUi::Panel
+{
+public:
+    AskingPage()                             = default;
+    AskingPage(const AskingPage&)            = delete;
+    AskingPage& operator=(const AskingPage&) = delete;
+    AskingPage(AskingPage&&)                 = delete;
+    AskingPage& operator=(AskingPage&&)      = delete;
+    ~AskingPage() override                   = default;
+    bool Tick(DxUi::ControlHost& host, uint64_t nowTickMs) override
+    {
+        static_cast<void>(DxUi::Panel::Tick(host, nowTickMs));
+        ++ticks;
+        return true;
+    }
+    size_t ticks = 0u;
+};
+
+inline void TestLandingTickAsksWhatThePagesAsk(GraphicsFixture& gpu, LandedBy by, bool pageAsks)
+{
+    const std::string name = std::format("landing tick ({}, {} page): ", static_cast<int>(by), pageAsks ? "asking" : "idle");
+    for (const bool direct : {true, false})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        view.Advance(16u);
+        view.Advance(16u);
+        Check(! AsksForATick(view), (name + "the view is at rest before the change").c_str());
+        AskingPage* asking = nullptr;
+        if (pageAsks)
+        {
+            auto page = std::make_unique<AskingPage>();
+            asking    = page.get();
+            page->AddChild<DxUi::CardPanel>()->SetBounds(D2D1::RectF(4.0f, 4.0f, 296.0f, 176.0f));
+            view.pages->SetPage(std::move(page));
+            view.view.Controls().RequestAnimation(*asking);
+        }
+        else
+            view.Change(1u, false);
+        view.Advance(16u);
+        view.Advance(16u);
+        Check(view.pages->HasActiveTransition(), (name + "a painted slide is in flight").c_str());
+        if (by != LandedBy::ItsMotion)
+            SetMotionTheme(view, true, by == LandedBy::Reduce ? DxUi::MotionMode::Reduce : DxUi::MotionMode::Remove);
+        view.Frame();
+        const uint64_t stepMs = by == LandedBy::ItsMotion ? 1'000u : 16u;
+        if (direct)
+        {
+            // As a control of the application that drives the PageHost calls it: the answer is the pages' alone.
+            const bool again = view.pages->Tick(view.view.Controls(), view.view.Controls().GetAnimationTickMs() + stepMs);
+            Check(! view.pages->HasActiveTransition(), (name + "a direct tick lands it").c_str());
+            Check(again == pageAsks, (name + "a direct tick answers what the page asks").c_str());
+            Check(view.view.NeedsPreparation(), (name + "the landing asks for its frame").c_str());
+            continue;
+        }
+        const size_t pageTicks = asking ? asking->ticks : 0u;
+        view.clockMs += stepMs;
+        const DxUi::EmbeddedAnimationRequest request = view.view.AdvanceAnimation(view.clockMs);
+        Check(! view.pages->HasActiveTransition(), (name + "the host's tick lands it").c_str());
+        Check((request.kind != DxUi::EmbeddedAnimationRequest::Kind::None) == pageAsks, (name + "the view asks for a tick only for its page").c_str());
+        Check(view.view.NeedsPreparation(), (name + "the landing asks for its frame").c_str());
+        const DxUi::Detail::WorkCounterScope after;
+        const std::vector<uint8_t> landed = view.Pixels();
+        for (size_t step = 0u; step < 10u; ++step)
+            view.Advance(16u);
+        const uint64_t ticks = after.Delta().frame.tickCalls;
+        std::cout << "  " << name << ticks << " ticks in the 10 frames after the landing\n";
+        Check(ticks == (pageAsks ? 10u : 0u), (name + "no tick after the landing but the page's own").c_str());
+        Check(! asking || asking->ticks == pageTicks + 11u, (name + "the page is ticked at the landing and after it").c_str());
+        if (! pageAsks)
+            Check(Compare(landed, view.Pixels()).pixels == 0u && Compare(landed, PixelsAtRest(gpu, 1u)).pixels == 0u,
+                  (name + "the frame of the landing shows the page at rest").c_str());
+    }
+    std::cout << "PASS " << name << "no tick of its own\n";
+}
+
+inline void TestPageChangedInTheLandingTickGoesOn(GraphicsFixture& gpu)
+{
+    for (const bool direct : {true, false})
+    {
+        PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        auto first             = std::make_unique<ActingPage>();
+        first->atDestruction   = true;
+        ActingPage* const acts = first.get();
+        view.pages->SetPage(std::move(first));
+        static_cast<void>(MsToLanding(view));
+        view.Change(1u, false);
+        view.Advance(16u);
+        view.Advance(32u);
+        Check(view.pages->HasActiveTransition(), "page changed in the landing tick: a painted slide is in flight");
+        size_t runs  = 0u;
+        acts->action = [&]
+        {
+            ++runs;
+            view.Change(2u, false);
+        };
+        bool again = false;
+        if (direct)
+            again = view.pages->Tick(view.view.Controls(), view.view.Controls().GetAnimationTickMs() + 1'000u);
+        else
+        {
+            view.clockMs += 1'000u;
+            again = view.view.AdvanceAnimation(view.clockMs).kind != DxUi::EmbeddedAnimationRequest::Kind::None;
+        }
+        Check(runs == 1u && view.pages->HasActiveTransition(), "page changed in the landing tick: its transition is in flight");
+        Check(again, "page changed in the landing tick: the tick asks for the next one");
+        view.Frame();
+        Check(MsToLanding(view) != 0u && ! AsksForATick(view), "page changed in the landing tick: it lands, and nothing is asked after it");
+    }
+    std::cout << "PASS a page changed in the landing tick keeps its ticks\n";
 }
 
 // High Contrast under Reduce: the same cross-fade in place.
@@ -3186,6 +3305,11 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestEarlyLandingRemovesAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::RemovePageHost, true); });
     run("TestEarlyLandingChangesPageAtDetach", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, false); });
     run("TestEarlyLandingChangesPageAtDestruction", [&] { TestEarlyLandingRunsApplicationCode(gpu, LandingAction::ChangePageAgain, true); });
+    for (const LandedBy by : {LandedBy::ItsMotion, LandedBy::Reduce, LandedBy::Remove})
+        for (const bool pageAsks : {false, true})
+            run(std::format("TestLandingTickAsksWhatThePagesAsk{}{}", static_cast<int>(by), static_cast<int>(pageAsks)),
+                [&] { TestLandingTickAsksWhatThePagesAsk(gpu, by, pageAsks); });
+    run("TestPageChangedInTheLandingTickGoesOn", [&] { TestPageChangedInTheLandingTickGoesOn(gpu); });
     run("TestReduceCrossFadesInHighContrast", [&] { TestReduceCrossFadesInHighContrast(gpu); });
     run("TestReduceWhileNotSeen", [&] { TestReduceWhileNotSeen(gpu); });
     run("TestPaintResumesATransitionNobodyTicks", [&] { TestPaintResumesATransitionNobodyTicks(gpu); });

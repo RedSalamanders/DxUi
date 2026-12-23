@@ -3065,7 +3065,7 @@ void TestPageHostPageTransitionAnimatesAndSettles()
     Require(midState.outgoingOffsetXDip < 0.0f, "page host transition moves the outgoing page toward the trailing edge");
 
     // W5.6: the connected element flies on spring.spatial, which lands after the pages' curve.page: the transition ends with it.
-    Require(pageHost->Tick(host, startState.startTickMs + 1000u), "page host completion tick requests a final repaint");
+    Require(! pageHost->Tick(host, startState.startTickMs + 1000u), "page host completion tick asks for no other tick");
     Require(! pageHost->HasActiveTransition(), "page host transition settles once the duration elapses");
     const PageHostDebugState settledState = pageHost->DebugGetTransitionState(startState.startTickMs + 1000u);
     Require(! settledState.active, "page host debug state clears the active flag after settling");
@@ -3257,7 +3257,7 @@ void TestPageHostCrossFadesInPlaceUnderReduce()
         RequireFloatNear(state.incomingOpacity, reference.SampleAt(nowMs * 1'000u).value, 0.0001f, "the new page's opacity follows curve.fade");
     }
     std::cout << "  page change under reduce at 100 Hz: landed at " << landedMs << " ms, " << ticks << " ticks\n";
-    Require(landedMs == 140u && ticks <= 15u, "the cross-fade lands at 140 ms and asks for at most one tick more");
+    Require(landedMs == 140u && ticks == 14u, "the cross-fade lands at 140 ms and asks for no tick more");
     Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is asked after the landing");
 }
 
@@ -3288,11 +3288,13 @@ void TestPageHostFollowsAThemeThatTurnsInMidChange()
         const PageHostDebugState moving = pageHost->DebugGetTransitionState(1'000'050u);
         Require(moving.active && (moving.incomingOffsetXDip != 0.0f) == slides, "the page change is in flight when the theme turns");
         host.SetTheme(after);
-        static_cast<void>(tick(1'000'060u));
+        const bool more = tick(1'000'060u);
         Require(! pageHost->HasActiveTransition(), "the next tick lands the page change");
         RequireFloatNear(pageHost->DebugGetTransitionState(1'000'060u).incomingOpacity, 1.0f, 0.0001f, "with the new page fully visible");
+        Require(! more && host.DebugGetFrameScheduleWakeForTest().kind == 0u, "and asks for no other");
+        const Detail::WorkCounterScope afterLanding;
         static_cast<void>(tick(1'000'070u));
-        Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "and nothing is asked after it");
+        Require(afterLanding.Delta().frame.tickCalls == 0u && host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is ticked after it");
     };
     ThemePalette full  = MakeAnimatedTestThemePalette(true);
     full.reducedMotion = false;

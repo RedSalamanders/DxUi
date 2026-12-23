@@ -2491,8 +2491,9 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         {
             return false;
         }
+        const bool again = keepTicking || HasActiveTransition(); // as at the landing below
         Invalidate(host);
-        return true;
+        return again;
     }
 
     // W5.9: held at its start while a compositor layer is left under the pages; repainted the tick the last one goes.
@@ -2518,8 +2519,13 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         {
             return false;
         }
+        // Nothing is left for a tick once it landed: only the pages ask for one, or the transition of a page change that the page
+        // that left has just made here. Read before the repaint is asked, which may run application code.
+        const bool again = keepTicking || HasActiveTransition();
+        Invalidate(host);
+        return again;
     }
-    // Every transition tick moves the pages, including the tick that settles them into their final state.
+    // Every transition tick moves the pages; the tick that lands them asks for its repaint above.
     Invalidate(host);
     return true;
 }

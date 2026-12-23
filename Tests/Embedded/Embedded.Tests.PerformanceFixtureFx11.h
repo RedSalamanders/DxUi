@@ -60,7 +60,7 @@ inline constexpr size_t kWarm        = 0u;
 inline constexpr size_t kProgressSlide = 1u + kRates.size() * kTransitions;
 inline constexpr size_t kProgressSteps = 1u + static_cast<size_t>(2u * kWindowMs * 60u / 1000u);
 // The first step of progress-slide-60hz after the slide out settled (the slide starts at step 24 and lasts kPageTransition).
-inline constexpr size_t kProgressSettledStep = 41u;
+inline constexpr size_t kProgressSettledStep = 40u;
 // W3.4: unseen-60hz. Step 0 adds the scrolled panel; step kUnseenStartStep (16 ms, after the Slider's first paint: W5.4, L3)
 // starts the Slider's value motion (spring.control); step kUnseenOutStep (100 ms) scrolls the panel's content out of view; step
 // kUnseenBackStep (500 ms) scrolls it back; the rest show it running.
