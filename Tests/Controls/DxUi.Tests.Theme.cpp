@@ -2348,6 +2348,201 @@ void TestComboBoxHighContrastDisabledBordersStayVisible()
         disabledEdit.splitStroke, disabledEdit.fieldBorder, "high-contrast disabled edit combo keeps the split stroke aligned with the field border");
 }
 
+struct HoveredFieldPalette
+{
+    const char* name;
+    DxUi::ThemePalette theme;
+    D2D1_COLOR_F hoverBorder; // the palette colour the hovered outline takes whole
+};
+
+[[nodiscard]] DxUi::ThemePalette MakeHoveredFieldPalette(
+    uint32_t backgroundArgb, uint32_t textArgb, uint32_t selectionArgb, uint32_t selectionTextArgb, uint32_t accentArgb, bool darkBase, bool highContrast)
+{
+    using namespace DxUi;
+
+    ThemeColors colors{.sizeBytes = sizeof(ThemeColors)};
+    colors.backgroundArgb          = backgroundArgb;
+    colors.textArgb                = textArgb;
+    colors.selectionBackgroundArgb = selectionArgb;
+    colors.selectionTextArgb       = selectionTextArgb;
+    colors.accentArgb              = accentArgb;
+    colors.darkMode                = darkBase ? TRUE : FALSE;
+    colors.darkBase                = darkBase ? TRUE : FALSE;
+    colors.highContrast            = highContrast ? TRUE : FALSE;
+    return MakeThemePalette(colors);
+}
+
+// The selection colour is taken where it reads on the window, then the accent, then the text colour.
+[[nodiscard]] std::array<HoveredFieldPalette, 4> HighContrastHoveredFieldPalettes()
+{
+    using namespace DxUi;
+
+    const auto row = [](const char* name, const ThemePalette& theme, D2D1_COLOR_F ThemePalette::* hoverBorder)
+    { return HoveredFieldPalette{name, theme, theme.*hoverBorder}; };
+    return {row("a selection too dark for the window",
+                MakeHoveredFieldPalette(0xFF000000u, 0xFFFFFFFFu, 0xFF003B80u, 0xFFFFFFFFu, 0xFFFFFF00u, true, true),
+                &ThemePalette::accent),
+            row("a selection and an accent too dark for the window",
+                MakeHoveredFieldPalette(0xFF000000u, 0xFFFFFFFFu, 0xFF003B80u, 0xFFFFFFFFu, 0xFF003B80u, true, true),
+                &ThemePalette::text),
+            row("a light selection on a dark window",
+                MakeHoveredFieldPalette(0xFF202020u, 0xFFFFFFFFu, 0xFF8EE3F0u, 0xFF263B50u, 0xFF0078D4u, true, true),
+                &ThemePalette::selectionFill),
+            row("a dark selection on a light window",
+                MakeHoveredFieldPalette(0xFFFFFAEFu, 0xFF3D3D3Du, 0xFF903909u, 0xFFFFF5E3u, 0xFF0078D4u, false, true),
+                &ThemePalette::selectionFill)};
+}
+
+[[nodiscard]] bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept
+{
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+}
+
+void RequireSameColor(const D2D1_COLOR_F& actual, const D2D1_COLOR_F& expected, const std::string& what)
+{
+    Require(SameColor(actual, expected),
+            std::format(
+                "{}: ({}, {}, {}, {}) is not ({}, {}, {}, {})", what, actual.r, actual.g, actual.b, actual.a, expected.r, expected.g, expected.b, expected.a)
+                .c_str());
+}
+
+void TestHighContrastHoveredTextFieldTakesPaletteColorsWhole()
+{
+    using namespace DxUi;
+
+    for (const HoveredFieldPalette& palette : HighContrastHoveredFieldPalettes())
+    {
+        const ThemePalette& theme = palette.theme;
+        for (const bool focused : {false, true})
+        {
+            const std::string where          = std::format("{}, {}", palette.name, focused ? "focused" : "not focused");
+            const TextFieldVisualStyle style = ResolveTextFieldVisualStyle(theme, true, true, focused, focused);
+            RequireSameColor(style.fill, theme.inputFill, where + ": the hovered field's fill is the input fill");
+            RequireSameColor(style.border, focused ? theme.focusStroke : palette.hoverBorder, where + ": the hovered field's border is one palette colour");
+            RequireSameColor(style.text, theme.text, where + ": the hovered field's text is the text colour");
+            RequireSameColor(style.placeholderText, theme.subduedText, where + ": the hovered field's placeholder is the subdued text");
+            RequireSameColor(
+                style.selectionFill, focused ? theme.selectionFill : theme.selectionInactiveFill, where + ": the hovered field's selection is the palette's");
+            RequireSameColor(style.selectionText, theme.selectionText, where + ": the hovered field's selected text is the palette's");
+            RequireSameColor(style.caret, theme.focusStroke, where + ": the hovered field's caret is the focus stroke");
+            // `focus`, the halo, is not a hover colour and no field paints it.
+        }
+        const TextFieldVisualStyle rest    = ResolveTextFieldVisualStyle(theme, true, false, false, false);
+        const TextFieldVisualStyle hovered = ResolveTextFieldVisualStyle(theme, true, true, false, false);
+        RequireColorDifferent(hovered.border, rest.border, "a hovered high-contrast field differs from the field at rest");
+        Require(WcagContrastRatioForTest(hovered.border, theme.windowBackground) >= 4.5, "a hovered high-contrast field's border reads on the window");
+        Require(WcagContrastRatioForTest(hovered.border, hovered.fill) >= 3.0, "a hovered high-contrast field's border shows against its fill");
+    }
+}
+
+void TestHighContrastHoveredComboBoxTakesPaletteColorsWhole()
+{
+    using namespace DxUi;
+
+    for (const HoveredFieldPalette& palette : HighContrastHoveredFieldPalettes())
+    {
+        const ThemePalette& theme      = palette.theme;
+        const D2D1_COLOR_F hoverBorder = palette.hoverBorder;
+        for (const ComboBoxVariant variant : {ComboBoxVariant::Window, ComboBoxVariant::Edit, ComboBoxVariant::Modern})
+        {
+            const bool edit   = variant == ComboBoxVariant::Edit;
+            const bool modern = variant == ComboBoxVariant::Modern;
+            const char* name  = edit ? "Edit" : modern ? "Modern" : "Window";
+            for (const bool focused : {false, true})
+            {
+                for (const bool open : {false, true})
+                {
+                    const std::string where = std::format("{}, {}, {}, {}", palette.name, name, focused ? "focused" : "not focused", open ? "open" : "closed");
+                    const ComboBoxVisualStyle style  = ResolveComboBoxVisualStyle(theme, variant, true, true, open, focused, focused);
+                    const D2D1_COLOR_F fieldBorder   = focused ? theme.focusStroke : modern ? theme.inputBorder : hoverBorder;
+                    const D2D1_COLOR_F buttonFill    = edit ? theme.inputFill : open ? theme.buttonPressedFill : theme.buttonHotFill;
+                    const D2D1_COLOR_F buttonBorder  = edit ? fieldBorder : hoverBorder;
+                    const D2D1_COLOR_F selectionFill = focused ? theme.selectionFill : theme.selectionInactiveFill;
+                    const auto check                 = [&](const D2D1_COLOR_F& actual, const D2D1_COLOR_F& expected, const char* part)
+                    { RequireSameColor(actual, expected, std::format("{}: the hovered box's {} is one palette colour", where, part)); };
+                    check(style.fieldFill, theme.inputFill, "field fill");
+                    check(style.fieldBorder, fieldBorder, "field border");
+                    check(style.splitStroke, focused ? theme.focusStroke : theme.inputBorder, "split line");
+                    check(style.buttonFill, buttonFill, "button fill");
+                    check(style.buttonBorder, buttonBorder, "button border");
+                    check(style.focusAccent, theme.focusStroke, "focus accent");
+                    check(style.text, theme.text, "text");
+                    check(style.glyph, theme.text, "chevron");
+                    check(style.placeholderText, theme.subduedText, "placeholder");
+                    check(style.caret, theme.focusStroke, "caret");
+                    check(style.selectionFill, selectionFill, "selection fill");
+                    check(style.selectionText, theme.selectionText, "selection text");
+                    check(style.popupFill, theme.overlayBackground, "popup fill");
+                    check(style.popupBorder, theme.overlayBorder, "popup border");
+                    check(style.popupSelectedFill, theme.selectionInactiveFill, "popup selected fill");
+                    check(style.popupSelectedText, theme.text, "popup selected text");
+                    check(style.popupActiveFill, theme.selectionFill, "popup active fill");
+                    check(style.popupActiveText, theme.selectionText, "popup active text");
+                    check(style.popupText, theme.text, "popup text");
+                    check(style.popupEmptyText, theme.subduedText, "popup empty text");
+                    check(style.popupScrollbarTrack, theme.scrollbarTrack, "popup scroll bar track");
+                    check(style.popupScrollbarThumb, theme.scrollbarThumb, "popup scroll bar thumb");
+                    check(style.popupScrollbarThumbHot, theme.scrollbarThumbHot, "popup scroll bar hot thumb");
+                }
+            }
+            const ComboBoxVisualStyle rest    = ResolveComboBoxVisualStyle(theme, variant, true, false, false, false, false);
+            const ComboBoxVisualStyle hovered = ResolveComboBoxVisualStyle(theme, variant, true, true, false, false, false);
+            if (modern) // it has no outline: its drop button's backplate shows the hover
+                Require(hovered.showButtonBackground && ! rest.showButtonBackground, "a hovered high-contrast Modern box shows its drop button's backplate");
+            else
+                RequireColorDifferent(hovered.fieldBorder, rest.fieldBorder, "a hovered high-contrast box differs from the box at rest");
+            Require(WcagContrastRatioForTest(hovered.buttonBorder, theme.windowBackground) >= 4.5, "a hovered high-contrast box's outline reads on the window");
+        }
+    }
+}
+
+void TestHoveredFieldsKeepTheirMixesOutsideHighContrast()
+{
+    using namespace DxUi;
+
+    const std::array<ThemePalette, 4> themes{MakeDefaultThemePalette(false),
+                                             MakeDefaultThemePalette(true),
+                                             MakeHoveredFieldPalette(0xFFFFFFFFu, 0xFF202020u, 0xFF0F6CBDu, 0xFFFFFFFFu, 0xFF0F6CBDu, false, false),
+                                             MakeHoveredFieldPalette(0xFF13161Bu, 0xFFE7EBF3u, 0xFF4F8EDCu, 0xFFF7FBFFu, 0xFF4F8EDCu, true, false)};
+    for (const ThemePalette& theme : themes)
+    {
+        const D2D1_COLOR_F overlay = D2D1::ColorF(theme.hoverFill.r, theme.hoverFill.g, theme.hoverFill.b, 1.0f);
+        const D2D1_COLOR_F fill    = BlendColor(theme.inputFill, overlay, theme.dark ? 0.05f : 0.025f);
+        const D2D1_COLOR_F border  = BlendColor(theme.inputBorder, theme.focusStroke, theme.dark ? 0.32f : 0.24f);
+        for (const bool focused : {false, true})
+        {
+            const TextFieldVisualStyle field = ResolveTextFieldVisualStyle(theme, true, true, focused, focused);
+            RequireSameColor(field.fill, fill, "a hovered field's fill outside high contrast");
+            RequireSameColor(field.border, focused ? theme.focusStroke : border, "a hovered field's border outside high contrast");
+            const D2D1_COLOR_F boxFill = focused ? theme.inputFill : fill;
+            for (const bool open : {false, true})
+            {
+                const D2D1_COLOR_F buttonFill    = open ? theme.buttonPressedFill : theme.buttonHotFill;
+                const float buttonMix            = open ? (theme.dark ? 0.24f : 0.18f) : (theme.dark ? 0.16f : 0.12f);
+                const ComboBoxVisualStyle window = ResolveComboBoxVisualStyle(theme, ComboBoxVariant::Window, true, true, open, focused, focused);
+                RequireSameColor(window.fieldFill, boxFill, "a hovered Window box's fill outside high contrast");
+                RequireSameColor(window.fieldBorder, focused ? theme.focusStroke : border, "a hovered Window box's border outside high contrast");
+                RequireSameColor(window.buttonFill, buttonFill, "a hovered Window box's button fill outside high contrast");
+                RequireSameColor(window.buttonBorder,
+                                 BlendColor(theme.buttonBorder, theme.focusStroke, buttonMix),
+                                 "a hovered Window box's button border outside high contrast");
+                const ComboBoxVisualStyle edit = ResolveComboBoxVisualStyle(theme, ComboBoxVariant::Edit, true, true, open, focused, focused);
+                RequireSameColor(edit.fieldFill, boxFill, "a hovered Edit box's fill outside high contrast");
+                RequireSameColor(edit.fieldBorder, focused ? theme.focusStroke : border, "a hovered Edit box's border outside high contrast");
+                RequireSameColor(edit.buttonFill, boxFill, "a hovered Edit box's button fill outside high contrast");
+                RequireSameColor(edit.buttonBorder, edit.fieldBorder, "a hovered Edit box's button border outside high contrast");
+                const ComboBoxVisualStyle modern = ResolveComboBoxVisualStyle(theme, ComboBoxVariant::Modern, true, true, open, focused, focused);
+                RequireSameColor(modern.fieldFill, boxFill, "a hovered Modern box's fill outside high contrast");
+                RequireSameColor(modern.fieldBorder,
+                                 focused ? BlendColor(theme.inputBorder, theme.focusStroke, theme.dark ? 0.60f : 0.72f) : theme.inputBorder,
+                                 "a hovered Modern box's border outside high contrast");
+                RequireSameColor(modern.buttonFill, buttonFill, "a hovered Modern box's button fill outside high contrast");
+                RequireSameColor(modern.buttonBorder, theme.buttonBorder, "a hovered Modern box's button border outside high contrast");
+            }
+        }
+    }
+}
+
 [[nodiscard]] double WcagContrastRatioForTest(const D2D1_COLOR_F& foreground, const D2D1_COLOR_F& background) noexcept
 {
     const auto luminance = [](const D2D1_COLOR_F& color) noexcept
@@ -2991,6 +3186,9 @@ void RunThemeTests()
     DXUI_RUN_TEST(TestComboBoxUsesViewerDerivedInputBorderChrome);
     DXUI_RUN_TEST(TestComboBoxHighContrastFocusAccentStaysVisibleWithoutKeyboardFocus);
     DXUI_RUN_TEST(TestComboBoxHighContrastDisabledBordersStayVisible);
+    DXUI_RUN_TEST(TestHighContrastHoveredTextFieldTakesPaletteColorsWhole);
+    DXUI_RUN_TEST(TestHighContrastHoveredComboBoxTakesPaletteColorsWhole);
+    DXUI_RUN_TEST(TestHoveredFieldsKeepTheirMixesOutsideHighContrast);
     DXUI_RUN_TEST(TestGridRowIconChromeFollowsResolvedRowVisuals);
     DXUI_RUN_TEST(TestGridRowIconChromeFollowsViewerDerivedRowVisuals);
     DXUI_RUN_TEST(TestGridCellChromeFollowsResolvedCellVisuals);

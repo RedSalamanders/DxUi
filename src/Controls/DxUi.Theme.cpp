@@ -884,6 +884,13 @@ TooltipVisualStyle ResolveTooltipVisualStyle(const ThemePalette& theme) noexcept
     return style;
 }
 
+// The outline of a hovered field in High Contrast: the selection colour where it reads on the window, else the accent or the text
+// colour, each whole. The focus stroke is not taken: MakeThemePalette mixes it from the selection colour and its text.
+[[nodiscard]] static D2D1_COLOR_F ResolveHighContrastFieldHoverBorder(const ThemePalette& theme) noexcept
+{
+    return ResolveHighContrastMark(theme, theme.selectionFill);
+}
+
 TextFieldVisualStyle ResolveTextFieldVisualStyle(
     const ThemePalette& theme, bool enabled, bool hovered, bool focused, bool keyboardFocused, std::optional<D2D1_COLOR_F> caretColorOverride) noexcept
 {
@@ -900,7 +907,13 @@ TextFieldVisualStyle ResolveTextFieldVisualStyle(
     style.caret           = caretColorOverride.value_or(theme.focusStroke);
     style.showFocus       = showFocusChrome;
 
-    if (enabled && hovered)
+    if (enabled && hovered && theme.highContrast)
+    {
+        // No mix: the fill stays the field's own and the border alone shows the hover (W5.14).
+        if (! focused)
+            style.border = ResolveHighContrastFieldHoverBorder(theme);
+    }
+    else if (enabled && hovered)
     {
         style.fill = BlendColor(style.fill, D2D1::ColorF(theme.hoverFill.r, theme.hoverFill.g, theme.hoverFill.b, 1.0f), theme.dark ? 0.05f : 0.025f);
         if (! focused)
@@ -1042,7 +1055,13 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
     style.buttonBorder = enabled ? theme.buttonBorder : BlendColor(theme.windowBackground, theme.buttonBorder, theme.dark ? 0.60f : 0.44f);
     style.splitStroke  = style.fieldBorder;
 
-    if (enabled && hovered && ! focused)
+    // In High Contrast a hovered box mixes nothing: its fill stays its own and its outlines alone show the hover (W5.14).
+    const bool highContrastHover = theme.highContrast && enabled && hovered;
+    if (highContrastHover && ! focused)
+    {
+        style.fieldBorder = ResolveHighContrastFieldHoverBorder(theme);
+    }
+    else if (enabled && hovered && ! focused)
     {
         style.fieldFill = BlendColor(style.fieldFill, D2D1::ColorF(theme.hoverFill.r, theme.hoverFill.g, theme.hoverFill.b, 1.0f), theme.dark ? 0.05f : 0.025f);
         style.fieldBorder = BlendColor(style.fieldBorder, theme.focusStroke, theme.dark ? 0.32f : 0.24f);
@@ -1062,7 +1081,11 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
             {
                 style.buttonFill = theme.buttonHotFill;
             }
-            if (enabled)
+            if (highContrastHover)
+            {
+                style.buttonBorder = ResolveHighContrastFieldHoverBorder(theme);
+            }
+            else if (enabled)
             {
                 style.buttonBorder = popupOpen ? BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.24f : 0.18f)
                                                : (hovered ? BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.16f : 0.12f) : theme.buttonBorder);
@@ -1092,6 +1115,11 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
             else if (hovered)
             {
                 style.buttonFill = theme.buttonHotFill;
+            }
+            if (highContrastHover)
+            {
+                style.buttonBorder = ResolveHighContrastFieldHoverBorder(theme);
+                style.fieldBorder  = focused ? theme.focusStroke : theme.inputBorder;
             }
             break;
         }
