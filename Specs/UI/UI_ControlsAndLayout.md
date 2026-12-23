@@ -683,8 +683,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   than half a device pixel from the slot, under both forms of reduced motion, and where the control is disabled, hidden
   or not seen. A travel ends in the call that changes the tabs or selects another one, moves a tab by key, disables or
   hides the control or takes it off its host, changes its bounds, density or direction, hides an embedded view, or
-  drops the device's resources; at the first frame at another scale or in a theme that changes a color the picture draws
-  with; and at the next tick once reduced motion is on. A native window ends it with the memory it releases while
+  drops the device's resources; at the first frame at another scale or in a theme that changes a color the picture
+  draws with; and at the next tick once reduced motion is on. A native window ends it with the memory it releases while
   unseen: in the call for a minimize and for `SetNativePresentationVisible(false)`, and for a hide when the
   `WindowHost.HiddenRelease` message that the hide posts arrives (a minimize or hide during a frame starts this when
   that frame has ended). A left press that reaches the control during a travel, on a tab, a button of the strip or its

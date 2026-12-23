@@ -4,8 +4,8 @@
   slot the tab came from. Under both forms of reduced motion it lands at once.
   - The reorder callback runs in the release's call, while the picture has started to travel. A left press on the
     strip lands the travel, then acts as a press; a right press, or a press on a control of the page, does not. A
-    change of the tabs, the selection, the theme's colors, the bounds, the density, the direction or the DPI, a disabled
-    or hidden control, a view or window that is hidden, a lost device and reduced motion turned on end it too.
+    change of the tabs, the selection, the theme's colors, the bounds, the density, the direction or the DPI, a
+    disabled or hidden control, a view or window that is hidden, a lost device and reduced motion turned on end it too.
   - `EmbeddedStatistics::pageSnapshotBytes`, `retainedBitmaps` and `retainedBitmapBytes` now count the picture a
     `TabControl` holds while its page change fades, which they left out.
   - Validation: the `Embedded` suite checks the travel after each of these ends in both reading directions at 100, 125,
