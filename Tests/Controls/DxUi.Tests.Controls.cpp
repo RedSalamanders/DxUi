@@ -2446,6 +2446,57 @@ void TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures()
     }
 }
 
+// The application disables or hides the TabControl, or the control that contains it, while its window is told that the release let
+// the capture go (WM_CAPTURECHANGED): the release closes, selects and drops nothing.
+void TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs()
+{
+    using namespace DxUi;
+    static constexpr std::pair<const char*, void (*)(TabCaptureScene&)> kChanges[]{
+        {"disabled", [](TabCaptureScene& s) { s.tabs->SetEnabled(false); }},
+        {"hidden", [](TabCaptureScene& s) { s.tabs->SetVisible(false); }},
+        {"its parent disabled", [](TabCaptureScene& s) { s.window.Host().GetRoot()->SetEnabled(false); }},
+        {"its parent hidden", [](TabCaptureScene& s) { s.window.Host().GetRoot()->SetVisible(false); }},
+    };
+    static constexpr std::pair<const char*, int> kGestures[]{{"close button", 0}, {"tab", 1}, {"tab that can be dragged", 2}, {"drag", 3}};
+    std::string failed;
+    for (const auto& [what, change] : kChanges)
+    {
+        for (const auto& [gesture, kind] : kGestures)
+        {
+            TabCaptureScene scene;
+            std::wstring closed;
+            size_t selections = 0u;
+            scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+            EqualClosableTabs(*scene.tabs, kind >= 2, closed);
+            const std::wstring model = scene.Model();
+            D2D1_POINT_2F over       = HeldPressPoint(*scene.tabs, 2u, kind == 0);
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+            if (kind == 3)
+            {
+                over = scene.At(0u, -4.0f);
+                SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, over);
+            }
+            else if (kind != 0)
+            {
+                scene.tabs->SetSelectedIndex(0u); // so that a release that selects the pressed tab is seen
+            }
+            Require(GetCapture() == scene.window.Hwnd(), "release: the press holds the capture");
+            scene.tabs->SetOnSelectionChanged([&](size_t) { ++selections; });
+            const auto selected    = scene.tabs->GetSelectedIndex();
+            scene.onCaptureChanged = change;
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+            // At rest again: every tab where the model's order puts it.
+            const bool inOrder = scene.tabs->DebugGetTabRect(0u).left <= scene.tabs->DebugGetTabRect(2u).left;
+            if (scene.onCaptureChanged || ! closed.empty() || selections != 0u || scene.tabs->GetSelectedIndex() != selected || ! scene.moves.empty() ||
+                scene.Model() != model || ! inOrder)
+                failed.append(failed.empty() ? "" : "; ").append(what).append(", ").append(gesture);
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab release, its capture message: " << failed << '\n';
+    Require(failed.empty(), "tab release: nothing happens once the capture message disabled or hid the control");
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -5261,6 +5312,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);
+    DXUI_RUN_TEST(TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs);
     DXUI_RUN_TEST(TestTabControlPressStartsNoGestureOnATabItsCallbackHid);
     DXUI_RUN_TEST(TestTabControlPressReadsTheTabsAfterItsCapture);
     DXUI_RUN_TEST(TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures);

@@ -13684,6 +13684,13 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     host.ReleaseMouseCapture();
     if (lifetime.expired())
         return false;
+    // The application disabled or hid the control there, or a control that contains it: the gesture ends as the host ends one it
+    // finds in that state (CancelStaleCapture), with nothing closed, selected or dropped.
+    if (GetHost() == &host && ! IsControlEffectivelyInteractive(host.GetRoot(), this))
+    {
+        OnCaptureLost(host);
+        return false;
+    }
 
     if (IsTabReorderPreviewShown())
     {
