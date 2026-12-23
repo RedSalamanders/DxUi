@@ -983,6 +983,80 @@ constexpr D2D1_RECT_F kGalleryHeldTreeBounds{0.0f, 0.0f, kGalleryHeldTreeSizeDip
     return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, withEnds, build, LeaveGalleryAsBuilt, select);
 }
 
+// A Grid of plain rows in two columns.
+class GalleryRowsGridModel final : public IGridModel
+{
+public:
+    explicit GalleryRowsGridModel(size_t rows) noexcept : _rows(rows)
+    {
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return _rows;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 2u;
+    }
+    [[nodiscard]] GridColumnDesc GetColumn(size_t columnIndex) const override
+    {
+        return columnIndex == 0u ? GridColumnDesc{.id = L"name", .title = L"Name", .widthDip = 96.0f, .minWidthDip = 60.0f, .multiline = false}
+                                 : GridColumnDesc{.id = L"size", .title = L"Size", .widthDip = 68.0f, .minWidthDip = 60.0f, .multiline = false};
+    }
+    void GetCellData(size_t rowIndex, size_t columnIndex, GridCellData& outCell) const override
+    {
+        outCell.kind = GridCellKind::Text;
+        outCell.text = columnIndex == 0u ? std::format(L"File {}", rowIndex + 1u) : std::format(L"{} KB", 12u + (rowIndex * 7u));
+    }
+    [[nodiscard]] GridRowStyle GetRowStyle(size_t) const override
+    {
+        return {};
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t rowIndex) const noexcept override
+    {
+        return static_cast<uint64_t>(rowIndex + 1u);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId >= 1u && rowId <= _rows ? std::optional<size_t>(static_cast<size_t>(rowId - 1u)) : std::nullopt;
+    }
+
+private:
+    size_t _rows;
+};
+constexpr D2D1_SIZE_F kGalleryHeldGridSizeDip{184.0f, 128.0f};
+constexpr float kGalleryHeldGridHeaderDip = 30.0f;
+constexpr float kGalleryHeldGridRowDip    = 24.0f;
+constexpr float kGalleryHeldGridFillXDip  = 80.0f; // in the first column, past its text: nothing but a row's fill
+
+[[nodiscard]] Grid* AddGalleryRowsGrid(Panel& root, GalleryRowsGridModel& model)
+{
+    auto* grid = root.AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, kGalleryHeldGridSizeDip.width, kGalleryHeldGridSizeDip.height));
+    grid->SetHeaderHeightDip(kGalleryHeldGridHeaderDip);
+    grid->SetRowHeightDip(kGalleryHeldGridRowDip);
+    grid->SetModel(&model);
+    return grid;
+}
+
+// The pointer comes onto a Grid's row: its fill.
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldGridHoverForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kRow = 1u;
+    GalleryRowsGridModel model(4u);
+    Grid* grid       = nullptr;
+    const auto build = [&](Panel& root) { grid = AddGalleryRowsGrid(root, model); };
+    const auto hover = [&](WindowHost& host)
+    {
+        const D2D1_POINT_2F fill =
+            D2D1::Point2F(kGalleryHeldGridFillXDip, kGalleryHeldGridHeaderDip + (kGalleryHeldGridRowDip * (static_cast<float>(kRow) + 0.5f)));
+        MoveGalleryPointer(host, fill);
+        Require(grid->DebugGetHoveredRow() == kRow, "the pointer hovers the row of the gallery's Grid");
+        return std::vector<GalleryMotionPoint>{{.name = "fill", .dip = fill}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldGridSizeDip, withEnds, build, LeaveGalleryAsBuilt, hover);
+}
+
 // The tiles, in the order of the sheet. A size is a multiple of 4 DIP, a whole number of pixels at every scale the gallery
 // renders, and at least 4 DIP less each way than the tile gives its content (GalleryFlow::Next), so it is placed on one too.
 struct GalleryHeldMotionTile
@@ -998,6 +1072,7 @@ constexpr std::array kGalleryHeldMotionTiles = {
     GalleryHeldMotionTile{L"TagPicker / Focus frame (half way)", kGalleryHeldPickerSizeDip, 112.0f, &CaptureHeldTagPickerFocusForGallery},
     GalleryHeldMotionTile{L"Tree / Row hover (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeHoverForGallery},
     GalleryHeldMotionTile{L"Tree / Selection (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeSelectionForGallery},
+    GalleryHeldMotionTile{L"Grid / Row hover (half way)", kGalleryHeldGridSizeDip, 180.0f, &CaptureHeldGridHoverForGallery},
 };
 
 struct GalleryMenuCaptures
