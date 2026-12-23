@@ -2415,6 +2415,14 @@ void DrawTextWithMnemonic(ControlHost& host,
                                                          float hoverStrength,
                                                          float focusStrength,
                                                          bool toggled) noexcept;
+// The text offset, on both axes, of every enabled pressed look of the resolver above; every other look has none.
+inline constexpr float kButtonPressedTextOffsetDip = 1.0f;
+// The inner dot of a selected RadioButton: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec 3.3), continuous with the hover amount
+// (W5.4: the hover progress grows the dot as the Toggle's grows its knob, with no jump half way).
+[[nodiscard]] constexpr float RadioButtonDotDiameterDip(bool pressed, float hoverAmount) noexcept
+{
+    return pressed ? 6.0f : 8.0f + 2.0f * hoverAmount;
+}
 [[nodiscard]] D2D1_COLOR_F ResolveHighContrastInk(const ThemePalette& theme) noexcept;
 // A mark the other themes draw in a selection colour. In a high-contrast theme it keeps that colour when it reads
 // on the window (4.5 to 1) and otherwise takes the high-contrast ink; outside high contrast it is returned as given.

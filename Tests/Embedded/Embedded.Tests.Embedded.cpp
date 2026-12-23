@@ -2055,6 +2055,65 @@ static void TestWashedSizesCountOnlyInFlight()
     std::cout << "PASS W5.14 a size carried by a wash counts in flight only\n";
 }
 
+// One paint resolves the styles its drawing needs and none for the motion counter: one at rest, the two ends of the hover wash in
+// flight, one in the first frame of a press (the look it starts from) and, later in it, the look at each end twice (as shown, and with
+// the hover and focus washes at their ends, which choose the colors' space).
+static void TestPaintResolvesNoStyleForTheCounter()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "style resolutions WARP device");
+    std::string failures;
+    for (const std::string_view kind : {"Button", "Toggle", "RadioButton"})
+    {
+        PageTransitionTests::PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 100.0f));
+        DxUi::ControlHost& host = view.view.Controls();
+        view.pages->SetVisible(false); // its page's own buttons
+        DxUi::Control* control = nullptr;
+        if (kind == "Button")
+            control = view.root->AddChild<DxUi::Button>(L"Button");
+        else if (kind == "Toggle")
+            control = view.root->AddChild<DxUi::Toggle>(L"Toggle");
+        else
+        {
+            auto* const radio = view.root->AddChild<DxUi::RadioButton>(L"Radio");
+            radio->SetChecked(true);
+            control = radio;
+        }
+        control->SetBounds(D2D1::RectF(10.0f, 120.0f, 200.0f, 152.0f));
+        host.SetFocusControl(control);
+        const auto settle = [&view]
+        {
+            for (size_t frame = 0u; frame < 100u; ++frame)
+                view.Advance(16u);
+        };
+        const auto paint = [&](std::string_view what, uint64_t stepMs, uint64_t styles, bool moves)
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            host.Invalidate();
+            view.Advance(stepMs);
+            const auto delta = scope.Delta().frame;
+            std::cout << "W5.14 " << kind << ", " << what << ": " << delta.styleResolutions << " styles, " << delta.motionOffsetPaints << " counted\n";
+            if (delta.styleResolutions != styles || (delta.motionOffsetPaints != 0u) != moves)
+                failures += "\n  " + std::string(kind) + ", " + std::string(what) + ": " + std::to_string(delta.styleResolutions) + " styles for " +
+                            std::to_string(styles) + ", " + std::to_string(delta.motionOffsetPaints) + " counted";
+        };
+        settle();
+        paint("at rest", 16u, 1u, false);
+        const D2D1_POINT_2F point = D2D1::Point2F(30.0f, 136.0f);
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Move, point.x, point.y}));
+        paint("a hover's first frame", 0u, 1u, kind != "Button");
+        paint("a hover in flight", 32u, 2u, kind != "Button"); // a Button's hover moves colors alone
+        settle();
+        Check(control->OnMouseDown(host, point, false, 0u), "the control takes the press");
+        paint("a press's first frame", 0u, 1u, true);
+        paint("a press in flight", 32u, 4u, true);
+        settle();
+        paint("pressed", 16u, 1u, false);
+    }
+    Check(failures.empty(), ("a paint resolves no style that only the motion counter reads:" + failures).c_str());
+    std::cout << "PASS W5.14 a paint resolves no style for the motion counter\n";
+}
+
 // The motions FX11 does not hold, and the two ends of one it does: each counts in flight, from the frame of the change on where the
 // thing is drawn at its old place, and not at rest, nor where nothing is seen to move.
 static void TestMovingThingsCountOnlyInFlight()
@@ -2869,6 +2928,7 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reduced-motion")
     {
         TestWashedSizesCountOnlyInFlight();
+        TestPaintResolvesNoStyleForTheCounter();
         TestMovingThingsCountOnlyInFlight();
         TestReducedMotionOverFx11();
         return 0;
@@ -3367,6 +3427,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
     TestWashedSizesCountOnlyInFlight();
+    TestPaintResolvesNoStyleForTheCounter();
     TestMovingThingsCountOnlyInFlight();
     TestReducedMotionOverFx11();
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();

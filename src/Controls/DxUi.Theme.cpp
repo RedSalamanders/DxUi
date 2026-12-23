@@ -425,6 +425,7 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
                                            float focusStrength,
                                            bool toggled) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     ButtonVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -444,8 +445,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
         style.showFocus                                              = enabled && showFocusChrome;
         if (enabled && pressed)
         {
-            style.textOffsetXDip = 1.0f;
-            style.textOffsetYDip = 1.0f;
+            style.textOffsetXDip = kButtonPressedTextOffsetDip;
+            style.textOffsetYDip = kButtonPressedTextOffsetDip;
         }
         return style;
     }
@@ -465,8 +466,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
             style.border = ScaleAlpha(style.border, ClampUnit(hoverAmount + focusAmount - (hoverAmount * focusAmount)));
         if (enabled && pressed)
         {
-            style.textOffsetXDip = 1.0f;
-            style.textOffsetYDip = 1.0f;
+            style.textOffsetXDip = kButtonPressedTextOffsetDip;
+            style.textOffsetYDip = kButtonPressedTextOffsetDip;
         }
         return style;
     }
@@ -496,8 +497,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
             {
                 style.showBorder     = true;
                 style.border         = BlendColor(theme.buttonBorder, style.text, theme.dark ? 0.34f : 0.26f);
-                style.textOffsetXDip = 1.0f;
-                style.textOffsetYDip = 1.0f;
+                style.textOffsetXDip = kButtonPressedTextOffsetDip;
+                style.textOffsetYDip = kButtonPressedTextOffsetDip;
             }
             else
             {
@@ -535,8 +536,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
             style.fill           = pressedFill;
             style.showBorder     = true;
             style.border         = BlendColor(theme.buttonBorder, theme.selectionText, theme.dark ? 0.34f : 0.26f);
-            style.textOffsetXDip = 1.0f;
-            style.textOffsetYDip = 1.0f;
+            style.textOffsetXDip = kButtonPressedTextOffsetDip;
+            style.textOffsetYDip = kButtonPressedTextOffsetDip;
         }
         else
         {
@@ -574,8 +575,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
         style.fill           = theme.buttonPressedFill;
         style.showBorder     = true;
         style.border         = BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.24f : 0.18f);
-        style.textOffsetXDip = 1.0f;
-        style.textOffsetYDip = 1.0f;
+        style.textOffsetXDip = kButtonPressedTextOffsetDip;
+        style.textOffsetYDip = kButtonPressedTextOffsetDip;
     }
     else
     {
@@ -611,6 +612,7 @@ ToggleVisualStyle ResolveToggleVisualStyle(const ThemePalette& theme,
                                            float hoverStrength,
                                            float focusStrength) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     ToggleVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -691,6 +693,7 @@ CheckboxVisualStyle ResolveCheckboxVisualStyle(const ThemePalette& theme,
                                                float hoverStrength,
                                                float focusStrength) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     CheckboxVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -750,6 +753,7 @@ RadioButtonVisualStyle ResolveRadioButtonVisualStyle(const ThemePalette& theme,
                                                      float hoverStrength,
                                                      float focusStrength) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     RadioButtonVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -784,19 +788,10 @@ RadioButtonVisualStyle ResolveRadioButtonVisualStyle(const ThemePalette& theme,
     // Checked: accent fill for outer circle, inner dot
     if (checked)
     {
-        style.circleFill   = enabled ? theme.selectionFill : BlendColor(style.circleFill, theme.selectionFill, theme.dark ? 0.28f : 0.18f);
-        style.circleBorder = enabled ? BlendColor(theme.selectionFill, theme.selectionText, theme.highContrast ? 0.24f : 0.08f) : style.circleBorder;
-        style.dotFill      = theme.selectionText;
-        // Inner dot size: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec §3.3), continuous with the hover amount (W5.4: the
-        // hover progress grows the dot as the Toggle's grows its knob, with no jump half way).
-        if (pressed)
-        {
-            style.dotDiameterDip = 6.0f;
-        }
-        else
-        {
-            style.dotDiameterDip = 8.0f + 2.0f * std::clamp(hoverAmount, 0.0f, 1.0f);
-        }
+        style.circleFill     = enabled ? theme.selectionFill : BlendColor(style.circleFill, theme.selectionFill, theme.dark ? 0.28f : 0.18f);
+        style.circleBorder   = enabled ? BlendColor(theme.selectionFill, theme.selectionText, theme.highContrast ? 0.24f : 0.08f) : style.circleBorder;
+        style.dotFill        = theme.selectionText;
+        style.dotDiameterDip = RadioButtonDotDiameterDip(pressed, hoverAmount);
     }
 
     style.showFocus = focusAmount > 0.0f;

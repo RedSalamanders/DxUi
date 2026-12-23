@@ -73,6 +73,7 @@
     X(frame, renders)                       /* Native WindowHost render passes (BeginDraw to EndDraw). */                                                      \
     X(frame, shadowPasses)                  /* Shadow effect passes drawn (DrawShadowEffectPass): popups, cards and other elevated surfaces. */                \
     X(frame, showPaintsValidated)           /* WM_PAINTs at a show validated without a render: the frame presented for the show was current (W2.4). */         \
+    X(frame, styleResolutions)              /* Styles of a Button, Toggle, Checkbox or RadioButton resolved from the theme (W5.14). */                         \
     X(frame, swapChains)                    /* Swap chains native hosts created, for composition or for a window. */                                           \
     X(frame, tickCalls)                     /* Control::Tick calls the frame schedule made for due requests (whole-tree walks excluded). */                    \
     X(frame, tickCatchUps)       /* Ticks before a frame paints of motion whose control was shown again by something else: scroll, show, reselect (W3.4). */   \
