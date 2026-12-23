@@ -40,52 +40,95 @@ wil::com_ptr<IDWriteFactory> CodeBlockFactory()
 // ---------------------------------------------------------------------------------------------------------------------
 // PreparedLayout::TryVisibleRange.
 
-// The algorithm before W7.6, verbatim: every line's first offset is read from DirectWrite's hit test, from line 0, until a
-// line starts at or below `bottom`. The line starts are the cumulative line lengths, as the layout keeps them.
-HRESULT ReferenceVisibleRange(const PreparedLayout& layout, float top, float bottom, std::pair<std::size_t, std::size_t>& output)
+// The algorithm before W7.6: every line is visited from line 0 until one starts at or below `bottom`, with its first
+// offset's caret box from DirectWrite's hit test. The line starts are the cumulative line lengths, as the layout keeps them.
+// A prepared layout does not change, so each box is read once, at the first visit of its line, and kept for the next
+// windows: on the largest layouts a read per visit is 850 million hit tests, nearly all of the test's time.
+class LineByLineReference final
 {
-    if (! std::isfinite(top) || ! std::isfinite(bottom) || bottom < top)
-        return E_INVALIDARG;
-    std::vector<std::size_t> lines{0u};
-    for (const auto& line : Detail::PreparedLayoutAccess::LineMetrics(layout))
-        lines.push_back(lines.back() + line.length);
-    std::optional<std::size_t> first;
-    std::size_t last = 0u;
-    for (std::size_t index = 0; index < lines.size(); ++index)
+public:
+    explicit LineByLineReference(const PreparedLayout& layout) : _layout(layout)
     {
-        CaretGeometry caret{};
-        const auto hr = layout.TryCaret(lines[index], caret);
-        if (FAILED(hr))
-            return hr;
-        if (caret.y >= bottom)
-            break;
-        if (caret.y + caret.height > top)
-        {
-            if (! first)
-                first = lines[index];
-            last = index + 1u < lines.size() ? lines[index + 1u] : layout.Content().text.size();
-        }
+        for (const auto& line : Detail::PreparedLayoutAccess::LineMetrics(layout))
+            _lines.push_back(_lines.back() + line.length);
+        _carets.reserve(_lines.size());
     }
-    output = {first.value_or(0u), last};
-    return S_OK;
-}
+    LineByLineReference(const LineByLineReference&)            = delete;
+    LineByLineReference& operator=(const LineByLineReference&) = delete;
+    LineByLineReference(LineByLineReference&&)                 = delete;
+    LineByLineReference& operator=(LineByLineReference&&)      = delete;
+    ~LineByLineReference()                                     = default;
+
+    [[nodiscard]] const std::vector<std::size_t>& LineStarts() const noexcept
+    {
+        return _lines;
+    }
+
+    [[nodiscard]] bool Keeps(std::size_t line, const CaretGeometry& caret) const noexcept
+    {
+        return line < _carets.size() && _carets[line].x == caret.x && _carets[line].y == caret.y && _carets[line].height == caret.height;
+    }
+
+    // `visited` receives the lines visited: the caret reads of the algorithm without the kept boxes.
+    HRESULT VisibleRange(float top, float bottom, std::pair<std::size_t, std::size_t>& output, std::uint64_t& visited)
+    {
+        visited = 0u;
+        if (! std::isfinite(top) || ! std::isfinite(bottom) || bottom < top)
+            return E_INVALIDARG;
+        std::optional<std::size_t> first;
+        std::size_t last               = 0u;
+        const std::size_t count        = _lines.size();
+        const std::size_t* const lines = _lines.data();
+        const CaretGeometry* carets    = _carets.data();
+        std::size_t kept               = _carets.size();
+        for (std::size_t index = 0u; index < count; ++index)
+        {
+            ++visited;
+            if (index == kept)
+            {
+                CaretGeometry read{};
+                const auto hr = _layout.TryCaret(lines[index], read);
+                if (FAILED(hr))
+                    return hr;
+                _carets.push_back(read);
+                carets = _carets.data();
+                kept   = _carets.size();
+            }
+            const CaretGeometry& caret = carets[index];
+            if (caret.y >= bottom)
+                break;
+            if (caret.y + caret.height > top)
+            {
+                if (! first)
+                    first = lines[index];
+                last = index + 1u < count ? lines[index + 1u] : _layout.Content().text.size();
+            }
+        }
+        output = {first.value_or(0u), last};
+        return S_OK;
+    }
+
+private:
+    const PreparedLayout& _layout;
+    std::vector<std::size_t> _lines{0u};
+    std::vector<CaretGeometry> _carets;
+};
 
 struct SweepResult
 {
     std::size_t queries = 0u, mismatches = 0u, lines = 0u;
     std::uint64_t maximumHitTests  = 0u;
     std::uint64_t totalHitTests    = 0u;
-    std::uint64_t referenceMaximum = 0u, referenceTotal = 0u; // caret reads of the line-by-line reference
+    std::uint64_t referenceMaximum = 0u, referenceTotal = 0u; // lines the line-by-line reference visits
 };
 
-bool CompareQuery(const PreparedLayout& layout, float top, float bottom, SweepResult& result, const char* name)
+bool CompareQuery(const PreparedLayout& layout, LineByLineReference& reference, float top, float bottom, SweepResult& result, const char* name)
 {
     std::pair<std::size_t, std::size_t> expected{7u, 7u}, actual{7u, 7u};
-    const DxUi::Detail::WorkCounterScope referenceScope;
-    const auto expectedStatus = ReferenceVisibleRange(layout, top, bottom, expected);
-    const auto referenceReads = referenceScope.Delta().rich.caretHitTests;
-    result.referenceMaximum   = std::max(result.referenceMaximum, referenceReads);
-    result.referenceTotal += referenceReads;
+    std::uint64_t referenceLines = 0u;
+    const auto expectedStatus    = reference.VisibleRange(top, bottom, expected, referenceLines);
+    result.referenceMaximum      = std::max(result.referenceMaximum, referenceLines);
+    result.referenceTotal += referenceLines;
     const DxUi::Detail::WorkCounterScope scope;
     const auto actualStatus = layout.TryVisibleRange(top, bottom, actual);
     const auto hitTests     = scope.Delta().rich.caretHitTests;
@@ -107,18 +150,17 @@ bool CompareQuery(const PreparedLayout& layout, float top, float bottom, SweepRe
 SweepResult Sweep(const char* name, const PreparedLayout& layout, std::size_t stride)
 {
     SweepResult result;
-    std::vector<std::size_t> starts{0u};
-    for (const auto& line : Detail::PreparedLayoutAccess::LineMetrics(layout))
-        starts.push_back(starts.back() + line.length);
-    result.lines             = starts.size();
-    constexpr float infinity = std::numeric_limits<float>::infinity();
-    const auto probe         = [&](float value, float height)
+    LineByLineReference reference(layout);
+    const std::vector<std::size_t>& starts = reference.LineStarts();
+    result.lines                           = starts.size();
+    constexpr float infinity               = std::numeric_limits<float>::infinity();
+    const auto probe                       = [&](float value, float height)
     {
         for (const float center : {std::nextafter(value, -infinity), value, std::nextafter(value, infinity)})
             for (const float length : {0.0f, std::nextafter(center, infinity) - center, height, height * 2.5f})
             {
-                CompareQuery(layout, center, center + length, result, name);
-                CompareQuery(layout, center - length, center, result, name);
+                CompareQuery(layout, reference, center, center + length, result, name);
+                CompareQuery(layout, reference, center - length, center, result, name);
             }
     };
     for (std::size_t index = 0u; index < starts.size(); ++index)
@@ -130,11 +172,14 @@ SweepResult Sweep(const char* name, const PreparedLayout& layout, std::size_t st
         Require(SUCCEEDED(layout.TryCaret(starts[index], caret)), "the sweep reads a line's caret");
         probe(caret.y, caret.height);
         probe(caret.y + caret.height, caret.height);
+        // The box the reference kept is the one the layout still answers after the queries above.
+        CaretGeometry again{};
+        Require(SUCCEEDED(layout.TryCaret(starts[index], again)) && reference.Keeps(index, again), "the kept caret boxes are the layout's own");
     }
     const float height = layout.Height();
     for (const float value : {-1000000.0f, -1.0f, 0.0f, height, height + 1.0f, 1000000.0f})
         probe(value, std::max(1.0f, layout.Caret(0).height));
-    CompareQuery(layout, -1.0e30f, 1.0e30f, result, name);
+    CompareQuery(layout, reference, -1.0e30f, 1.0e30f, result, name);
     // Refusals are the same: a reversed window and a non-finite end.
     std::pair<std::size_t, std::size_t> ignored{};
     Require(layout.TryVisibleRange(2.0f, 1.0f, ignored) == E_INVALIDARG && layout.TryVisibleRange(std::nanf(""), 1.0f, ignored) == E_INVALIDARG &&
@@ -221,8 +266,8 @@ void TestRichCodeBlockVisibleRangeEqualsTheReference()
 }
 
 // The largest layouts the code allows: a source of Document::MaximumUnits units of newlines, the most lines one
-// layout holds, and the semantic display's own maximum of twice that. The reference reads a caret per line up to the
-// window, so the windows are sampled across the layout; their ends sit on and one unit either side of the line boundaries.
+// layout holds, and the semantic display's own maximum of twice that. The reference visits every line up to the window,
+// so the windows are sampled across the layout; their ends sit on and one unit either side of the line boundaries.
 void TestRichCodeBlockVisibleRangeOfTheLargestLayouts()
 {
     const auto factory = CodeBlockFactory();
