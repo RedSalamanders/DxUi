@@ -363,7 +363,7 @@ nothing and never runs inside Composite, the text layouts the view's controls an
 (`retainedTextLayouts`, with the UTF-16 units they shape in `retainedTextLayoutUnits`) and their retained bitmaps and
 decoded images other than the surface (`retainedBitmaps`, `retainedBitmapBytes`), of which `pageSnapshotBytes` is the
 part `PageHost` transitions (`W5.6`, `DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`), a `Tree`'s collapse and a `TabControl`'s
-dragged tab hold. It covers Label, Button and its
+page change and dragged tab hold. It covers Label, Button and its
 derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once; a single-line cell drawn from its captured glyph runs keeps no layout and is counted in `retainedGlyphRunCells` instead, `DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), RichTextEditor
 images and the tooltip; RichTextEditor text layouts are not yet counted. In the same walk, which visits each control
 once, it sums every registered retained cache of the view, its controls and its tooltip (`retainedCacheEntries`, and

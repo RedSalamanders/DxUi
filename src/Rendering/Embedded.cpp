@@ -2777,12 +2777,15 @@ struct RetainedResourceAccess final
             stats.retainedBitmaps += bytes != 0u ? 1u : 0u;
             stats.retainedBitmapBytes += bytes;
         }
-        else if (const auto* tabs = dynamic_cast<const TabControl*>(&control)) // W5.9: a dragged tab's picture, the same snapshot
+        else if (const auto* tabs = dynamic_cast<const TabControl*>(&control)) // the same snapshot, for two pictures
         {
-            const uint64_t bytes = PageTransitionAccess::TabLiftedPictureBytes(*tabs);
-            stats.pageSnapshotBytes += bytes;
-            stats.retainedBitmaps += bytes != 0u ? 1u : 0u;
-            stats.retainedBitmapBytes += bytes;
+            // W5.4: the page that leaves, while the page change fades. W5.9: a dragged tab. Both can be held at once.
+            for (const uint64_t bytes : {PageTransitionAccess::TabPagePictureBytes(*tabs), PageTransitionAccess::TabLiftedPictureBytes(*tabs)})
+            {
+                stats.pageSnapshotBytes += bytes;
+                stats.retainedBitmaps += bytes != 0u ? 1u : 0u;
+                stats.retainedBitmapBytes += bytes;
+            }
         }
         for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
             if (const Control* child = control.GetLogicalChild(index))

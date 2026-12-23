@@ -1898,6 +1898,39 @@ inline void TestTabLiftedPictureMovesCostNothing(GraphicsFixture& gpu)
     static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(0u)), false, 0u));
 }
 
+// The view's statistics count the picture of a page that fades as they count a dragged tab's: 0 before the change and once the
+// fade has landed, and two bitmaps while the control holds both.
+inline void TestTabPicturesAreCountedInTheStatistics(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    const auto counted = [&view](uint32_t bitmaps, const char* what)
+    {
+        const DxUi::EmbeddedStatistics stats = view.view.GetStatistics();
+        const uint64_t page                  = DxUi::PageTransitionAccess::TabPagePictureBytes(*view.tabs);
+        const uint64_t tab                   = LiftedBytes(view);
+        std::cout << "tab pictures counted (" << what << "): page " << page << ", tab " << tab << ", statistics " << stats.pageSnapshotBytes << " bytes, "
+                  << stats.retainedBitmaps << " bitmaps of " << stats.retainedBitmapBytes << " bytes\n";
+        Check((page != 0u ? 1u : 0u) + (tab != 0u ? 1u : 0u) == bitmaps, std::format("tab pictures counted ({}): the pictures held", what).c_str());
+        Check(stats.pageSnapshotBytes == page + tab && stats.retainedBitmaps == bitmaps && stats.retainedBitmapBytes == page + tab,
+              std::format("tab pictures counted ({}): the view's statistics count each of them", what).c_str());
+    };
+    counted(0u, "at rest");
+    view.tabs->SetSelectedIndex(1u);
+    view.Advance(16u);
+    counted(1u, "a page fades");
+    view.Settle();
+    counted(0u, "the fade landed");
+    Check(view.tabs->OnMouseDown(view.Host(), view.At(view.Mid(0u)), false, 0u) && view.tabs->OnMouseMove(view.Host(), view.At(view.Mid(0u) + 8.0f), 0u),
+          "tab pictures counted: a drag starts under the fade its press made");
+    view.Advance(16u);
+    counted(2u, "a page fades under a dragged tab");
+    view.Settle();
+    counted(1u, "the fade landed, the tab still dragged");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(0u) + 8.0f), false, 0u));
+    view.Settle();
+    counted(0u, "dropped");
+}
+
 // Each end of a drag releases the picture, in the call that ends it: no frame and no tick is needed. A theme change in mid-drag
 // makes it again.
 inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
@@ -2591,6 +2624,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureFollowsThePointer", &TestTabLiftedPictureFollowsThePointer},
     {L"TestTabLiftedPictureLeavesAGap", &TestTabLiftedPictureLeavesAGap},
     {L"TestTabLiftedPictureMovesCostNothing", &TestTabLiftedPictureMovesCostNothing},
+    {L"TestTabPicturesAreCountedInTheStatistics", &TestTabPicturesAreCountedInTheStatistics},
     {L"TestTabLiftedPictureEveryEndReleasesIt", &TestTabLiftedPictureEveryEndReleasesIt},
     {L"TestTabLiftedPictureDragEndsInsideATick", &TestTabLiftedPictureDragEndsInsideATick},
     {L"TestTabLiftedPictureDpiChangeEndsTheDrag", &TestTabLiftedPictureDpiChangeEndsTheDrag},
