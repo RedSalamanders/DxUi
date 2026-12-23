@@ -2907,10 +2907,19 @@ the corrections.
       source (`AccessibilityProvider::ResolveTreeItemData`): it serves the actions (focus, selection, expand and
       collapse, scroll into view), which use the row's identity and structure and not its text, so no client reads two
       different names.
-    - [ ] OWED: a test that pins the combination (with rows reported Pending, the Name and the ItemStatus come from the
-      source and the pending-state text appears nowhere; a replaced source is published after
-      `Tree::NotifyRowStatesChanged`; the focused item raises no Name change), each clause seen failing against a
-      temporary change of the library. Asked of a worker.
+    - [x] A test pins the combination since 23 December 2026 (`d2f9addbf`, "Pin what UI Automation reads from a Tree
+      with prepared rows whose rows load later"; tests only, built by a worker, on the embedded host): with rows
+      reported Pending, Failed and Ready, each item's Name and ItemStatus are the source's text and badge text, the
+      state texts appear nowhere and the publication asks the model for no row state; a source replaced before
+      `Tree::NotifyRowStatesChanged` is what the next publication reads, with no `NotifyDataChanged`; and the focused
+      item's arrival raises the Tree's structure change and no Name change, where the same scene without prepared rows
+      raises exactly one Name change and no structure change. So the texts written on 23 December 2026 hold as they
+      are. Read by the conductor in the worker's logs: the first two clauses each fail by name against a temporary
+      change of the library; the third rests on the contrast scene, with no temporary change. The group passes in
+      Debug, in Release and under the sanitizer there. The conductor's own run on the tip with the test, in Debug, on
+      23 December 2026: `Accessibility` and `Tree` pass whole and the two embedded groups of the prepared rows
+      (`--test-prepared-tree-accessibility`, `--test-prepared-tree-events`) end with no failure, with the same two
+      event counts. Not done: the same on a native window.
 - Kept when hidden or at a device change:
   - [x] Holds, new, the first to correct: a panel's pictures of removed children across a device change. It is
     worse than the audit says: remove a child, replace the device, remove another child before the first
