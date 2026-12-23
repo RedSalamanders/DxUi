@@ -851,24 +851,34 @@ inline void TestPageChangeAfterATurnToReduce(GraphicsFixture& gpu)
         Check(MsToLanding(view) == 140u && firstPage.expired(), "W5.14 early landing: and lands 140 ms after the second change");
     }
     {
-        // A painted slide interrupted by a page not painted yet: the landing makes that page the one at rest.
+        // A painted slide interrupted by a page not painted yet: the landing makes that page the one at rest, and the two pages of
+        // the slide leave with it. At its end the view is that of a PageHost whose first change was to the last page.
         PageView view(gpu, bounds);
         view.Advance(16u);
-        view.Change(1u, false);
+        const std::weak_ptr<int> firstLifetime = DxUi::GetControlLifetimeToken(*view.firstPage);
+        TransformProbe* slid                   = nullptr;
+        std::unique_ptr<DxUi::Panel> slidPage  = MakeProbedPage(view, 1u, slid);
+        const std::weak_ptr<int> slidLifetime  = DxUi::GetControlLifetimeToken(*slidPage);
+        view.pages->SetPage(std::move(slidPage));
         view.Advance(16u);
         view.Advance(32u);
+        Check(slid->last._31 != 0.0f, "W5.14 early landing: the interrupted slide has painted its page at an offset");
         TransformProbe* waiting = nullptr;
         view.pages->SetPage(MakeProbedPage(view, 2u, waiting));
         SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
         Check(waiting->paints == 0u, "W5.14 early landing: the interrupting page has not been painted");
         const std::weak_ptr<int> waitingLifetime = DxUi::GetControlLifetimeToken(*waiting);
-        view.Change(3u, false);
+        TransformProbe* arrives                  = nullptr;
+        view.pages->SetPage(MakeProbedPage(view, 3u, arrives));
         Check(! waitingLifetime.expired(), "W5.14 early landing: the interrupting page becomes the page at rest");
+        Check(firstLifetime.expired() && slidLifetime.expired(), "W5.14 early landing: both pages of the interrupted slide are gone");
         view.Frame();
         Check(waiting->paints == 1u && PaintedInPlace(*waiting), "W5.14 early landing: its first paint is in place");
         Check(WithinRule2(CompareCoverage(PixelsAtRest(gpu, 2u), view.Pixels(), view.width, view.height)),
               "W5.14 early landing: the cross-fade starts from it at full opacity");
         Check(MsToLanding(view) == 140u && waitingLifetime.expired(), "W5.14 early landing: and lands 140 ms after the last change");
+        Check(arrives->paints >= 2u && PaintedInPlace(*arrives), "W5.14 early landing: the last page is painted in place in every frame");
+        Check(view.Pixels() == PixelsAtRest(gpu, 3u), "W5.14 early landing: its end is the view of a PageHost set straight to the last page");
     }
     std::cout << "PASS W5.14 a page change between a turn to Reduce and the next tick\n";
 }
