@@ -4017,21 +4017,86 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [ ] A worker builds it since 22 December 2026, in four commits (the state colours land; the colours a
           movement carries are painted at their end; the catalog's rows; the texts), on the tip that holds the
           follow-up on the `Slider` and the checked colours.
-          - [ ] Stopped by a reboot on 22 December 2026, UNFINISHED and NOT on this branch: one commit of work in
+          - [x] Stopped by a reboot on 22 December 2026, UNFINISHED and NOT on this branch: one commit of work in
             progress on the worker's branch `pm2/high-contrast-colors-land` (fifteen files: the state colours land,
             with the catalog's expectations they need). None of the four commits is finished. By the worker's report,
             in Debug only and not checked by the conductor: its new tests for a wash, a travel and a turn of the theme
             fail on the unchanged library; in High Contrast under `Reduce` the catalog's rows go from 43 that fade, 13
-            that land, 2 loops at rest and 22 that land by rule, to 3, 17, 2 and 58; Light and Dark unchanged.
-          - [ ] TO EXAMINE before anything of it is accepted: with the change, `Animation` failed in its only whole run
+            that land, 2 loops at rest and 22 that land by rule, to 3, 17, 2 and 58; Light and Dark unchanged. Taken
+            over by a second worker on 23 December 2026, which started from that commit (below).
+          - [x] TO EXAMINE before anything of it is accepted: with the change, `Animation` failed in its only whole run
             (on the window host, the release of the row "NumericStepper decrease button press" gave 2 landings where 1
             was expected), and the worker then made the catalog's check for the release of a press row accept "at
             least" the expected number, saying the second landing is the hover: its guess, not verified. That is a
-            weakened check; the real cause comes first. `Animation` has not been run whole since.
+            weakened check; the real cause comes first. `Animation` has not been run whole since. Examined by the
+            second worker on 23 December 2026 with a trace on every press row, on both hosts, in the three themes: the
+            second landing is real and is the HOVER of the same button, not a fault of the change (the press lands,
+            then the hover lands; no field lands twice). At a button's release the window host releases its mouse
+            capture, and its handler of the capture change ends the hover of the control until the next pointer move;
+            the embedded host gets no such message. The check is exact again, with the landings and the starts a
+            release makes on each host; the releases of the rows that check a control are counted now. Read by the
+            conductor in the catalog's code. That a control loses its hover after a click on a window is older than
+            this work (below).
           - Not done: the colours a movement carries (`Toggle`, `Checkbox`, `RadioButton`, the `PageIndicator` dot),
             prepared and not applied; the texts, prepared and never run; the other suites and groups, Release and the
             sanitizer; a tooltip check and a page cross-fade check in High Contrast under full motion; the `MenuBar`
             item and the menu popup highlight, owed to a focus-taking run. A fresh worker continues from that commit.
+            All since done by the second worker, except the focus-taking run.
+          - [ ] Built by the second worker and picked onto this branch on 23 December 2026 (`e6656614a`, `f428b7ee5`,
+            `b67a93faf`: "Land every state color at once in High Contrast", "Paint the colors a movement carries at
+            their end in High Contrast", "Say that High Contrast shows no color between two system colors"); the three
+            apply with no conflict. The rule is in one place of the motion helpers. It lands: the hover, press and
+            focus of the button family, of `ColorSwatch` and of `Splitter`; the focus rings of `Slider`,
+            `PageIndicator`, `TabControl` and `ColorPicker`; the `ComboBox` hover, open, focus and list highlight; the
+            `TextField` and `Expander` header hover and focus; the `TagPicker` frame; the `MenuBar` item and the menu
+            popup highlight; the `Grid` and `Tree` row hover, selection and scroll bar hot colours. It paints at their
+            end the colours that travel with the `Toggle`'s knob, the `Checkbox`'s mark and dash, the `RadioButton`'s
+            dot and the `PageIndicator`'s dot. In High Contrast under `Reduce` the catalog goes from 43 rows that fade,
+            13 that land, 2 loops at rest and 22 that land by rule, to 3, 17, 2 and 58 (the conductor read the after
+            line in the worker's log); Light and Dark are unchanged (72, 10, 2, 2 and 68, 10, 2, 0). By the worker's
+            logs its eight suites pass in Debug, four of them in Release, and its new group in the three
+            configurations. The conductor's own run on the tip with the three commits, in Debug, on 23 December 2026,
+            with five workers building: `Animation`, `Control`, `NewControls`, `Accessibility`, `Grid`, `Tree`,
+            `ComboBox` and `Theme` pass whole; the new group of the High Contrast colours, the motion catalog (86 rows
+            in three themes, 0 failed, the same 3, 17, 2 and 58 in High Contrast under `Reduce`), the unseen motion,
+            the animation request and the tab reorder glide end with no failure. OWED: Release and the sanitizer in the
+            proof round; the `MenuBar` item and the menu popup highlight in a focus-taking run; the gallery's High
+            Contrast pictures were not compared.
+            - Weaker than reported: the log of the new tests on the code before holds ONE failing check (a state wash
+              under full motion), because the program stops at its first failure; the travel test and the theme turn
+              test were not each seen failing. Asked of the follow-up as temporary faults. Not shown able to fail
+              either: the opacity, tooltip and page cross-fade guards, the count of travels a release starts.
+            - A choice of the worker, to tell the developer: an unselected `RadioButton`'s dot that leaves is drawn in
+              the text colour while it shrinks, as the `Checkbox`'s leaving mark is; its own end colour is transparent,
+              which would make it vanish at once. The review found it consistent.
+          - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the rule is stated
+            once, every state colour fade it found is covered, nothing changes in Light or Dark, no repaint is lost, no
+            colour can stay between its ends, and the catalog is at least as strict as before. Its points, with a third
+            worker since 23 December 2026:
+            - [ ] Low, new: a `TagPicker` hovered through its inner box learns of it in its paint, draws the landed
+              look and still asks one tick and one more identical frame, in High Contrast under full motion and under
+              `Reduce`: against "a change that lands asks no tick".
+            - [ ] Low, new, texts: the controls specification still says the `MenuBar`'s highlight moves in High
+              Contrast (it lands); the new clause "one landing per field" is too strong for the lists, which make one
+              landing per change or per row; private comments of the public header, fourteen component pages of the
+              design system, two comments of the `Grid` and the `Tree` and one fragment of this branch still say or
+              imply that only the focus lands there.
+            - [ ] Low, new, tests: the `TagPicker`'s inner hover in High Contrast; a turn of the theme AWAY from High
+              Contrast in flight (a travel then gets its in-between colours back for the rest of the travel: cosmetic,
+              to say in the text); the releases of the `Toggle`, `Checkbox` and `RadioButton` press rows; the token of
+              the travel a release starts.
+            - [ ] Low to medium, OLDER (since the first import, on `main` too), the cause verified by the review: a
+              control loses its hover after a click on a window. The host releases its own capture at the button's
+              release and its handler of the capture change ends the hover whatever took the capture; nothing hovers
+              the control again before the next pointer move. A user sees a button stop looking hovered right after a
+              click with the pointer still on it; in High Contrast it now drops in one frame instead of fading. No text
+              says it is intended. The conductor's choice, to tell the developer: corrected with the follow-up as a
+              commit of its own (the hover is resolved again at the pointer's place when the host's own release ends
+              the capture), with the catalog's count of landings at a release brought to what is then true.
+            - [ ] Possible, older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered
+              `TextField` or `ComboBox` mixes its border and its fill a little toward the focus and hover colours). The
+              rule was decided for fades; the new clause's words say more than the code. The text is to be worded for
+              changes, and whether a look at rest must be a pure system colour there is a question for the developer.
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
