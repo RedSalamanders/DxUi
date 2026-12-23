@@ -875,7 +875,9 @@ inline void TestTabReorderGlideCallbackNamesTheMovedTab(GraphicsFixture& gpu)
             ++reached;
             std::wcout << L"tab reorder callback (" << (byKey ? L"key" : L"drop") << L", request " << skip + 1u << L"): tabs " << view.Model()
                        << L", callbacks " << changer.moves.size() << L", names '" << changer.namedByCallback << L"'\n";
-            if (changer.moves.size() > 1u || (! changer.moves.empty() && changer.namedByCallback != L"Bravo"))
+            // A drop's requests come before the order changes: the removal ends the drag, and nothing is dropped. A move by key
+            // goes on, and is told once.
+            if (byKey ? changer.moves.size() != 1u || changer.namedByCallback != L"Bravo" : ! changer.moves.empty())
                 failed.append(failed.empty() ? "" : "; ").append(std::format("{} request {}", byKey ? "key" : "drop", skip + 1u));
             view.Frame();
             view.Settle();

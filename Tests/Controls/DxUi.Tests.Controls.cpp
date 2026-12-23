@@ -2142,7 +2142,8 @@ void TestTabControlPressNamesItsTabAfterTheSelectionCallback()
 }
 
 // A move by key ends the held press, whose window is told that the capture went: there the application moves the control to
-// another host. Nothing moves, and the next chord, on the new host, moves the tab.
+// another host. Nothing moves, and the next chord, on the new host, moves the tab. A guard of the order alone: it does not show
+// that the host the control left is asked nothing more.
 void TestTabControlKeyboardReorderLeavesAHostItLeft()
 {
     using namespace DxUi;
@@ -2543,6 +2544,48 @@ void TestTabControlCloseAsksNothingOfAHostTheControlLeft()
                 "tab close: the close goes on without the host the control left");
         other.SetRoot({});
     }
+}
+
+// The application changes the tabs, not the control, while its window is told that the release let the capture go
+// (WM_CAPTURECHANGED): the release acts on the pressed tab where it is still under the pointer, or on nothing.
+void TestTabControlReleaseReadsTheTabsAfterItsCaptureMessage()
+{
+    using namespace DxUi;
+    struct Case
+    {
+        const char* what = "";
+        size_t removed   = 0u;
+        bool stays       = false; // the pressed tab stays under the pointer
+    };
+    static constexpr Case kCases[]{{"the pressed tab removed", 2u, false}, {"a tab before it removed", 0u, false}, {"a tab after it removed", 3u, true}};
+    std::string failed;
+    for (const Case& at : kCases)
+    {
+        for (const bool closeButton : {true, false})
+        {
+            TabCaptureScene scene;
+            std::wstring closed;
+            std::wstring selected;
+            scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+            EqualClosableTabs(*scene.tabs, false, closed);
+            const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, closeButton);
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+            scene.onCaptureChanged = [&](TabCaptureScene& s)
+            {
+                s.tabs->RemoveTab(at.removed);
+                // Selected again, so that the close buttons stay and a release that selects a tab is seen.
+                s.tabs->SetSelectedIndex(closeButton ? 2u : 0u);
+                s.tabs->SetOnSelectionChanged([&](size_t index) { selected = s.tabs->GetTabTitle(index); });
+            };
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+            const std::wstring_view expected = at.stays ? L"Tab 3" : L"";
+            if (scene.onCaptureChanged || (closeButton ? closed : selected) != expected || (closeButton ? false : ! closed.empty()))
+                failed.append(failed.empty() ? "" : "; ").append(at.what).append(closeButton ? " (close button)" : " (tab)");
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab release, tabs changed: " << failed << '\n';
+    Require(failed.empty(), "tab release: the tabs are read again after the capture message");
 }
 
 #if defined(_DEBUG)
@@ -5360,6 +5403,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);
+    DXUI_RUN_TEST(TestTabControlReleaseReadsTheTabsAfterItsCaptureMessage);
     DXUI_RUN_TEST(TestTabControlCloseAsksNothingOfAHostTheControlLeft);
     DXUI_RUN_TEST(TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs);
     DXUI_RUN_TEST(TestTabControlPressStartsNoGestureOnATabItsCallbackHid);
