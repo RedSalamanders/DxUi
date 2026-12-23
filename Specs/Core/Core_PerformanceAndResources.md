@@ -2123,6 +2123,15 @@ landing frame repaints the whole view once (the outgoing page leaves the host). 
 lays out the new page's own title (a string new to the host's text table: its layout's glyph runs are captured there, 4
 allocations in Debug); the landing frame, which repaints the `Tree` beside the `PageHost`, allocates nothing.
 
+Under the reduced forms of motion (`Specs/UI/UI_ThemeAndTypography.md`, `ThemePalette::reducedMotionForm`), `FX11`'s
+variants `reduce` and `remove` play the same 46 phases on both hosts (plan item `W5.14`), and the tests fail on any other
+figure. Under `Remove` no phase ticks, asks for a frame after its change's own, or paints anything away from its place
+(`frame.motionOffsetPaints`). Under `Reduce` nothing is painted away from its place and no movement or loop starts; a
+sample ticks only while a fade runs, up to the one that lands it, the bound taken from each token's settle time (140 ms for
+a page change, 220 ms for the popup's fade). The page change ticks 5, 9, 21 and 34 times at 30, 60, 144 and 240 Hz on the
+window host, and once more on the embedded host, whose timeline starts from idle at the next advance
+(`Specs/Rendering/Rendering_EmbeddedD3D11.md`). Counts read on WARP (Microsoft Basic Render Driver).
+
 - **Budget.** 16 MiB per `PageHost` for both bitmaps together (`kPageSnapshotBudgetBytes` in
   `src/Controls/DxUi.PageTransition.h`, a private constant that the `W9.8` cap replaces). The source is snapshotted first;
   an outgoing page whose bytes would not fit beside it is not snapshotted and is painted live for its transition (at full
