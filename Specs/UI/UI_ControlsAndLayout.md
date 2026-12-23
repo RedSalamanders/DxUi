@@ -2570,6 +2570,12 @@ menu, checkbox toggle, group restoration and UIA result follow, with rows re-res
 are no longer visible and clears an anchor whose row left the visible model. UIA focus and selection operations do not
 activate rows.
 
+Only the left button holds a gesture of the Grid: the drag of a column's edge or of a scroll thumb, a header press and
+a header reorder drag. Releasing the right button during one does nothing to it and leaves its capture alone, and
+`OnMouseUp` returns false; the gesture goes on to the left button's release, unless a lost capture or a change of the model
+ends it first. The right press itself keeps its own meaning: over a row it selects the row and asks for its context
+menu, also during a gesture, and a menu that takes the capture ends the gesture.
+
 Ctrl+C copies the selected rows in visible selection order and columns in displayed order. Fields containing quotes,
 tabs or line breaks use quoted TSV syntax and embedded quotes are doubled; all other Unicode values are preserved. With
 nothing selected Ctrl+C is left unhandled and the clipboard keeps what it holds. The grid binds no key to full-value
