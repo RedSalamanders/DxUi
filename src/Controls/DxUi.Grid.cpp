@@ -8974,7 +8974,12 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
 bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (! rightButton && _scrollFeel && _scrollFeel->pan.IsActive())
+    // Only the left button begins a gesture: the release of a second button pressed during one leaves the gesture and its capture
+    // to the left button's own release.
+    if (rightButton)
+        return false;
+
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
     {
         const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
         const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
@@ -9006,18 +9011,13 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     const bool hadThumbDrag          = _pointerGesture.IsVerticalThumbDrag() || _pointerGesture.IsHorizontalThumbDrag();
     const bool hadDrag               = _pointerGesture.IsDragActive();
     const GridPointerGesture gesture = _pointerGesture;
-    if (gesture.IsColumnResize() || gesture.IsVerticalThumbDrag() || gesture.IsHorizontalThumbDrag() || rightButton)
+    if (gesture.IsColumnResize() || gesture.IsVerticalThumbDrag() || gesture.IsHorizontalThumbDrag())
     {
         CancelPointerGesture();
     }
     else
     {
         _dragThumbOffsetDip = 0.0f;
-    }
-
-    if (rightButton)
-    {
-        return hadDrag;
     }
 
     const HitInfo hit = HitTestPoint(MakePointDip(point));

@@ -5226,6 +5226,192 @@ void TestGridSetModelNullCancelsActiveColumnResize()
     Require(! grid.OnMouseUp(host, D2D1::Point2F(208.0f, 12.0f), false, 0), "grid ignores resize mouse-up after model reset");
 }
 
+// A Grid on a real window that never takes the focus, its columns wider than the window and its rows higher: messages are sent.
+struct GridSecondButtonScene final
+{
+    AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    LargeGridModel model{200u, 6u, 120.0f};
+    RecordingGridDelegate delegate;
+    DxUi::Grid* grid      = nullptr;
+    size_t captureChanges = 0u;
+
+    GridSecondButtonScene()
+    {
+        using namespace DxUi;
+        const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 160.0f);
+        auto root                = std::make_unique<Panel>();
+        grid                     = root->AddChild<Grid>();
+        grid->SetBounds(bounds);
+        grid->SetHeaderHeightDip(24.0f);
+        grid->SetRowHeightDip(24.0f);
+        grid->SetFocusable(false); // a press that takes no focus on its window
+        grid->SetModel(&model);
+        grid->SetDelegate(&delegate);
+        root->SetBounds(bounds);
+        window.Host().SetRoot(std::move(root));
+        window.SetMessageObserver(
+            [](void* context, UINT message, WPARAM, LPARAM)
+        {
+            if (message == WM_CAPTURECHANGED)
+                ++static_cast<GridSecondButtonScene*>(context)->captureChanges;
+            return false;
+        },
+            this);
+    }
+    GridSecondButtonScene(const GridSecondButtonScene&)            = delete;
+    GridSecondButtonScene& operator=(const GridSecondButtonScene&) = delete;
+    GridSecondButtonScene(GridSecondButtonScene&&)                 = delete;
+    GridSecondButtonScene& operator=(GridSecondButtonScene&&)      = delete;
+    ~GridSecondButtonScene()
+    {
+        window.SetMessageObserver(nullptr, nullptr);
+        static_cast<DxUi::Panel*>(window.Host().GetRoot())->ClearChildren(); // before the model and the delegate it borrows
+    }
+
+    void Send(UINT message, WPARAM buttons, D2D1_POINT_2F at)
+    {
+        const float scale = static_cast<float>(window.Host().GetDpi()) / 96.0f;
+        static_cast<void>(SendMessageW(
+            window.Hwnd(), message, buttons, MAKELPARAM(static_cast<int>(std::lround(at.x * scale)), static_cast<int>(std::lround(at.y * scale)))));
+    }
+    [[nodiscard]] bool HoldsCapture()
+    {
+        return GetCapture() == window.Hwnd() && window.Host().GetCapturedControl() == grid;
+    }
+    // A drag from `from` over `middle` to `to`, with a right click in its middle (at `clickAt`) or without one.
+    void Drag(D2D1_POINT_2F from, D2D1_POINT_2F middle, D2D1_POINT_2F to, std::optional<D2D1_POINT_2F> clickAt)
+    {
+        Send(WM_LBUTTONDOWN, MK_LBUTTON, from);
+        Send(WM_MOUSEMOVE, MK_LBUTTON, middle);
+        Require(HoldsCapture(), "grid second button: the drag holds the capture");
+        captureChanges = 0u;
+        if (clickAt)
+        {
+            Send(WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, *clickAt);
+            Send(WM_RBUTTONUP, MK_LBUTTON, *clickAt);
+            Require(HoldsCapture() && captureChanges == 0u, "grid second button: a right click leaves the capture to the drag");
+        }
+        Send(WM_MOUSEMOVE, MK_LBUTTON, to);
+        Require(HoldsCapture() && captureChanges == 0u, "grid second button: the drag holds the capture to its end");
+        Send(WM_LBUTTONUP, 0u, to);
+        Require(GetCapture() != window.Hwnd() && ! window.Host().GetCapturedControl(), "grid second button: the left release lets the capture go");
+    }
+};
+
+// A second mouse button pressed and released while a column's edge is dragged leaves the drag alone: the left button's release
+// ends it, with the width of the whole drag.
+void TestGridRightClickLeavesAColumnResizeAlone()
+{
+    const auto width = [](bool rightClick)
+    {
+        GridSecondButtonScene scene;
+        const std::optional<D2D1_RECT_F> cell = scene.grid->GetVisibleCellRect(0u, 0u);
+        Require(cell.has_value(), "grid second button: the first cell is visible");
+        const auto edge = [&](float offset) { return D2D1::Point2F(cell->right - 1.0f + offset, 12.0f); };
+        scene.Drag(edge(0.0f), edge(20.0f), edge(50.0f), rightClick ? std::optional(edge(20.0f)) : std::nullopt);
+        const auto pointer = scene.grid->DebugGetPointerState();
+        Require(pointer.headerResizeDownCount == 1u && ! pointer.resizeActive, "grid second button: one resize, over at the left release");
+        // Moves after the release resize nothing.
+        const float released = scene.grid->CaptureColumnLayout()[0].widthDip;
+        scene.Send(WM_MOUSEMOVE, 0u, edge(70.0f));
+        Require(scene.grid->CaptureColumnLayout()[0].widthDip == released, "grid second button: the resize ended at the left release");
+        return released;
+    };
+    const float whole = width(false);
+    Require(whole > 150.0f, "grid second button: the drag widens the column");
+    Require(width(true) == whole, "grid second button: a right click leaves a column resize alone");
+}
+
+// The same for the thumb of either scroll bar, with the right click on the thumb and, for the vertical one, over a row.
+void TestGridRightClickLeavesAVerticalThumbDragAlone()
+{
+    enum class Click
+    {
+        None,
+        OnThumb,
+        OverARow,
+    };
+    const auto offset = [](Click click)
+    {
+        GridSecondButtonScene scene;
+        const DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(true);
+        const auto state               = scene.grid->DebugGetScrollbarVisualState(theme);
+        RequireRectHasArea(state.verticalThumbRect, "grid second button: a vertical thumb");
+        const float x = (state.verticalThumbRect.left + state.verticalThumbRect.right) * 0.5f;
+        const float y = (state.verticalThumbRect.top + state.verticalThumbRect.bottom) * 0.5f;
+        std::optional<D2D1_POINT_2F> clickAt;
+        if (click != Click::None)
+            clickAt = D2D1::Point2F(click == Click::OnThumb ? x : 60.0f, y + 20.0f);
+        scene.Drag(D2D1::Point2F(x, y), D2D1::Point2F(x, y + 20.0f), D2D1::Point2F(x, y + 50.0f), clickAt);
+        Require(! scene.grid->DebugGetScrollbarVisualState(theme).verticalThumbDragging, "grid second button: the thumb drag is over at the left release");
+        return scene.grid->GetVisibleWorkMetrics().verticalScrollDip;
+    };
+    const auto whole = offset(Click::None);
+    Require(whole > 100.0f, "grid second button: the drag scrolls the rows");
+    Require(offset(Click::OnThumb) == whole, "grid second button: a right click leaves a vertical thumb drag alone");
+    Require(offset(Click::OverARow) == whole, "grid second button: a right click over a row leaves a vertical thumb drag alone");
+}
+
+void TestGridRightClickLeavesAHorizontalThumbDragAlone()
+{
+    const auto offset = [](bool rightClick)
+    {
+        GridSecondButtonScene scene;
+        const DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(true);
+        const auto state               = scene.grid->DebugGetScrollbarVisualState(theme);
+        RequireRectHasArea(state.horizontalThumbRect, "grid second button: a horizontal thumb");
+        const auto thumb = [&](float moved)
+        {
+            return D2D1::Point2F((state.horizontalThumbRect.left + state.horizontalThumbRect.right) * 0.5f + moved,
+                                 (state.horizontalThumbRect.top + state.horizontalThumbRect.bottom) * 0.5f);
+        };
+        scene.Drag(thumb(0.0f), thumb(20.0f), thumb(50.0f), rightClick ? std::optional(thumb(20.0f)) : std::nullopt);
+        Require(! scene.grid->DebugGetScrollbarVisualState(theme).horizontalThumbDragging, "grid second button: the thumb drag is over at the left release");
+        const std::optional<D2D1_RECT_F> cell = scene.grid->GetVisibleCellRect(0u, 1u);
+        Require(cell.has_value(), "grid second button: the second column is visible");
+        return cell->left;
+    };
+    const float whole = offset(false);
+    Require(whole < 100.0f, "grid second button: the drag scrolls the columns");
+    Require(offset(true) == whole, "grid second button: a right click leaves a horizontal thumb drag alone");
+}
+
+// A header press that has not moved still sorts at the left button's release.
+void TestGridRightClickLeavesAHeaderPressAlone()
+{
+    const D2D1_POINT_2F header = D2D1::Point2F(50.0f, 12.0f);
+    GridSecondButtonScene scene;
+    scene.Drag(header, header, header, header);
+    Require(scene.delegate.sortRequestedCount == 1u && scene.delegate.lastSortSpec.columnIndex == 0u,
+            "grid second button: a right click leaves a header press alone");
+}
+
+// A header drag still drops its column once, where the left button is released.
+void TestGridRightClickLeavesAHeaderReorderAlone()
+{
+    const D2D1_POINT_2F header = D2D1::Point2F(50.0f, 12.0f);
+    GridSecondButtonScene scene;
+    const D2D1_POINT_2F middle = D2D1::Point2F(100.0f, 12.0f);
+    scene.Drag(header, middle, D2D1::Point2F(220.0f, 12.0f), middle);
+    const auto layout  = scene.grid->CaptureColumnLayout();
+    const auto pointer = scene.grid->DebugGetPointerState();
+    Require(layout[0].columnId == L"col-1" && layout[1].columnId == L"col-0" && layout[2].columnId == L"col-2" && ! pointer.reorderActive &&
+                pointer.headerReorderStartCount == 1u && pointer.headerReorderCommitCount == 1u && scene.delegate.sortRequestedCount == 0u,
+            "grid second button: a right click leaves a header reorder drag alone");
+}
+
+// A right click with no gesture: the row under it is selected and its menu asked for once, and nothing holds the capture after it.
+void TestGridRightClickAloneSelectsItsRowAndAsksForItsMenu()
+{
+    GridSecondButtonScene scene;
+    const D2D1_POINT_2F row = D2D1::Point2F(60.0f, 24.0f + 24.0f * 1.5f);
+    scene.Send(WM_RBUTTONDOWN, MK_RBUTTON, row);
+    scene.Send(WM_RBUTTONUP, 0u, row);
+    Require(scene.delegate.contextMenuCount == 1u && scene.delegate.lastContextMenuRow == 1u && scene.delegate.selectionChangedCount == 1u &&
+                scene.grid->GetSelectionModel().GetCount() == 1u && GetCapture() != scene.window.Hwnd() && ! scene.window.Host().GetCapturedControl(),
+            "grid second button: a right click alone selects its row, asks for its menu once and holds nothing");
+}
+
 void TestGridHeaderResizeZoneRequestsHorizontalResizeCursor()
 {
     using namespace DxUi;
@@ -9193,6 +9379,12 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridInactiveSelectionTextTracksThePaintedGround);
     DXUI_RUN_TEST(TestGridEmptyModelDoesNotHitTestBodyRows);
     DXUI_RUN_TEST(TestGridSetModelNullCancelsActiveColumnResize);
+    DXUI_RUN_TEST(TestGridRightClickLeavesAColumnResizeAlone);
+    DXUI_RUN_TEST(TestGridRightClickLeavesAVerticalThumbDragAlone);
+    DXUI_RUN_TEST(TestGridRightClickLeavesAHorizontalThumbDragAlone);
+    DXUI_RUN_TEST(TestGridRightClickLeavesAHeaderPressAlone);
+    DXUI_RUN_TEST(TestGridRightClickLeavesAHeaderReorderAlone);
+    DXUI_RUN_TEST(TestGridRightClickAloneSelectsItsRowAndAsksForItsMenu);
     DXUI_RUN_TEST(TestGridHeaderResizeZoneRequestsHorizontalResizeCursor);
     DXUI_RUN_TEST(TestGridHeaderBusyColumnAloneDoesNotAnimate);
     DXUI_RUN_TEST(TestGridCompactDensityShrinksHeaderAndRowMetrics);
