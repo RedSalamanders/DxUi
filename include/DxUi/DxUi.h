@@ -2027,7 +2027,7 @@ struct PaintOverhang final
 
 // How a render-effect assignment (Control::SetRenderTransform, SetOpacity, SetClip) reaches its value: at once, or moved there
 // by one of the design system's motion tokens (Specs/DesignSystem/tokens.json, "motion"; UI_ControlsAndLayout.md, "Render
-// effects"). Under reduced motion every token lands at once.
+// effects"). Under reduced motion every token lands at once, except that under MotionMode::Reduce the opacity still fades.
 enum class PropertyMotion : uint8_t
 {
     Immediate,
@@ -4249,7 +4249,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and in High Contrast.
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     void SetPressed(bool pressed) noexcept;
 
@@ -5171,7 +5171,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and in High Contrast.
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     // Lands every field (a disabled or hidden field, or one leaving its host); the block goes at the next tick.
     void LandMotion() noexcept;
@@ -5528,7 +5528,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, in High Contrast, and for the open look of the Edit
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, in High Contrast, and for the open look of the Edit
     // variant (which draws none).
     void MoveMotion(MotionField field, bool on) noexcept;
     // Lands every field (a disabled or hidden box, or one leaving its host); the block goes at the next tick.
@@ -8343,7 +8343,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and in High Contrast.
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     void NotifyChange(SplitterChangePhase phase) noexcept;
     bool _subtle        = false;

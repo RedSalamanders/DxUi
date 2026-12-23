@@ -358,7 +358,8 @@ an earlier row. A `MenuBar` item highlight fades in and out and its pressed tint
 instead of changing at once; the highlighted item, its resting colours and the bar's callbacks are unchanged. The
 host's tooltip fades in when it shows and out when it hides under `curve.fade` (140 ms) instead of appearing and
 vanishing at once: `HasTooltip`, `GetTooltipText`, its delays and its inspection change at once as before, and the host
-asks for a frame each while the picture moves (none under reduced motion). A `TooltipLayer` you place in a control tree
+asks for a frame each while the picture moves (none under reduced motion, unless the theme selects the `Reduce` form,
+which keeps the fade). A `TooltipLayer` you place in a control tree
 does not fade.
 
 ### Tab reorder
