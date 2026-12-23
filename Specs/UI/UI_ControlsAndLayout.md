@@ -282,7 +282,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   same steps for a control whose frames repaint only the rectangle `ink()` returns (the TabControl's selection strip).
 - A state change lands at once, with no motion and no block, under one rule (`Detail::StateChangeLandsAtOnce`, shared by
   the Button family and the controls with their own block): no host, a control not yet painted, a disabled control, a
-  control whose own visibility flag is off, or the host's motion policy (reduced motion). A control under a hidden
+  control whose own visibility flag is off, or a motion policy that does not play the class of what moves (every class
+  under the `Remove` form of reduced motion, movements and loops under `Reduce`). A control under a hidden
   ancestor still starts its motion, which the host holds unseen; shown again, it is where the host's clock puts it (W3.4).
 - A control that keeps its fields in a lazily allocated motion block (W5.4) frees the block in one place only: its own
   `Tick`, after the advance returned, once every field rests (`Detail::ReleaseMotionAtRest`). Every other path that lands
@@ -319,8 +320,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   limit is served by one shared fallback brush set to its colour (two fetched before drawing would draw in the second
   colour), never by a keyed entry. A plain scope (a Tree row's fade) sends every colour the cache does not hold to the
   transition brushes.
-- Under reduced motion a changed target lands at once: one routing, no request, no tick; turned on in flight, the next tick
-  lands every field.
+- [Reduced motion](UI_ThemeAndTypography.md#reduced-motion) has two forms. Where the motion policy does not play the
+  token's class (every token under `Remove`, a movement's or a loop's under `Reduce`) a changed target lands at once: one
+  routing, no request, no tick; a policy that turns so in flight lands the field at the next tick.
 - A field's target is the final visual quantity it draws (W5.4): `Paint` reads each field alone and never combines two
   fields' progress with `max` or a product. A state change that moves two quantities starts two fields. The `Checkbox`
   moves its indicator fill toward "checked or indeterminate", its check mark toward "checked and not indeterminate" and
@@ -396,7 +398,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     started again from 0 by each change; while it moves the glyph space of both columns stays reserved, and once it lands the
     header draws exactly the resting sort column. The fade landed after 140 ms on a linear curve before; the critically
     damped spring lands about 220 ms after the change, without passing its end. The change makes one start; the frames
-    repaint the `Grid` as the frames of its old fade did; under reduced motion, before the first paint, without a host, or
+    repaint the `Grid` as the frames of its old fade did; under `Remove`, before the first paint, without a host, or
     when neither state sorts, it lands at once and asks for no tick.
     The row's allocation clause (no C++ allocation over its frames) is checked in builds whose standard library adds no
     checked-iterator proxies (Release): a Grid paint constructs strings on every paint, which Debug and sanitizer builds
@@ -410,7 +412,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     ones blended by the strengths, as before; an in-between colour is drawn through the paint's transition brushes. The
     strengths moved linearly at one full span per 140 ms before, ticked from their own last tick; the critically damped
     spring lands about 220 ms after the change, without passing its end, sampled on the host's clock. Its frames repaint
-    the control as the frames of the old transition did, the landing frame included; under reduced motion, before the
+    the control as the frames of the old transition did, the landing frame included; under `Remove`, before the
     first paint, without a host, disabled or hidden, it lands at once (one landing per strength) and asks for no tick.
     The `Grid` row's allocation clause is checked in Release only, as the sort glyph's.
   - `Tree` expander chevron: `spring.control`, a row of the catalog itself ("Tree expander chevron"). An expand or collapse
@@ -472,7 +474,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   while it fades out continues from the highlight it shows. A highlight that leaves an item while another item still
   fades out replaces that one at once, so at most two items are drawn in between however fast the pointer sweeps the
   bar. An in-between fill is drawn through the paint's transition brushes; at rest the bar draws exactly what it drew
-  before. Its frames repaint the bar. Under reduced motion, before the first paint, without a host, disabled or hidden,
+  before. Its frames repaint the bar. Under `Remove`, before the first paint, without a host, disabled or hidden,
   and in High Contrast ("No color between two system colors"), it lands at once (one landing per progress) and asks for no
   tick; new items (`SetItems`) show their highlight at once. The bar's keyboard and pointer
   behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
@@ -498,7 +500,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   window draws its shadow from a bitmap over its cleared composition surface, so a row's region does not grow to the
   shadow there. On a ten-row popup a row-to-row change repaints the popup once (100,800 pixels at 100%, 226,800 at
   150% on the test view), then about 14 frames at 60 Hz of at most two rows (11,880 and 26,820 pixels). The highlight lands at once (one landing per row under the motion core's rule, one for the change
-  otherwise) under reduced motion, before the content's first paint since the popup opened, without a host, in High
+  otherwise) under `Remove`, before the content's first paint since the popup opened, without a host, in High
   Contrast (the fill and the text it turns are two system colours with nothing between them; the `MenuBar`'s highlight
   lands there too), in rainbow mode (the text follows its fill), on a scroll of the popup
   and when its rows are built again (an item list, a DPI change, a measured description), and in a disabled content; a
@@ -516,7 +518,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   continues from the opacity shown; new text while the tooltip shows replaces it at once at the opacity shown (no
   cross-fade); a new show while the old picture fades out drops the old picture. A moved origin draws the tooltip at
   once at its new place. The end of an inspection, a DPI change, a hidden, minimized or detached host, a host that
-  presents no frame at the change and reduced motion land the fade at once (one landing, no start, no tick); a theme
+  presents no frame at the change and `Remove` land the fade at once (one landing, no start, no tick); a theme
   change does not (each frame draws the current theme). It fades in High Contrast too, as the removed child's fade of a
   layout transition does. The opacity is drawn through a layer, as the render effects' opacity is: no keyed brush per
   frame, so a fade frame allocates nothing once warm. Each frame of a fade repaints the tooltip's rectangle as a region;
@@ -533,7 +535,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     alone, its geometry unchanged (4 DIP in from each side and 2 DIP tall; a field of 8 DIP of width or less shows none, and
     one less than 2 DIP tall a bar as tall as itself). A change makes one start; the resting looks, and the text, caret, selection,
     composition underline, mask, placeholder and the reveal and clear buttons, do not move. In High Contrast hover and
-    focus land at once ("No color between two system colors"). Under reduced motion, before the first paint,
+    focus land at once ("No color between two system colors"). Under `Remove`, before the first paint,
     without a host, disabled or
     hidden, a change lands at once (one landing) and asks for no tick; a field disabled, hidden or leaving its host in
     flight lands. The caret keeps its own clock, and a focus change keeps its caret, mask and blur work in their order
@@ -556,7 +558,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     popup as well (W4.9): 33,558 pixels for that box and its two-item popup in a 320 by 240 view, where each such frame
     repainted the whole view's 76,800 before. The opening and the closing themselves, and the first frame of a hover change,
     repaint as any repaint of the box. The text, caret, selection, placeholder, chevron, the
-    text's inset and the popup do not move. In High Contrast focus, hover and open land at once. Under reduced motion,
+    text's inset and the popup do not move. In High Contrast focus, hover and open land at once. Under `Remove`,
     before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
     hidden or leaving its host in flight lands.
   - `TagPicker` frame: `spring.micro` ("TagPicker frame hover in", "TagPicker frame hover out", "TagPicker frame focus in",
@@ -577,7 +579,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     (and a hover in flight lands when the list opens). Only a
     paint of the picker on its own host asks for a tick or a frame: a picture painted outside it (a page's at a `TabControl`
     page change, a removed child's) and a frame verifier's reference paint ask nothing. The landings are the `ComboBox`
-    field's: under reduced motion, before the first paint, without a host, disabled or hidden the hover lands at once and
+    field's: under `Remove`, before the first paint, without a host, disabled or hidden the hover lands at once and
     asks for no tick (a pending hover change too, drawn at once); hidden, disabled or leaving its host in flight it lands;
     hidden (itself or its `TabControl` page) it lands not hovered, since the host takes the hidden picker's and box's hover,
     so shown again its first frame shows the rest look and no stale hover moves away; in
@@ -596,7 +598,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     pixels where the change repainted the whole view's 307,200 once before. A scroll keeps a fade on its item; an item
     scrolled out of the list asks no frame while out of view, goes on with its fade when it shows again before its end, and
     otherwise lands unseen at one tick at its settle, with which the motion block goes. The highlight lands at once (one landing)
-    under reduced motion, before the first paint, without a host, disabled or hidden (one landing per row the change
+    under `Remove`, before the first paint, without a host, disabled or hidden (one landing per row the change
     moves), and, as one landing for the change, on a closed popup or one not painted since it opened, in High Contrast
     ("No color between two system colors"), in rainbow mode, and under a blurred popup material (Mica, MicaAlt
     or Acrylic with a backdrop, as the
@@ -705,8 +707,9 @@ A control's render effects (performance and motion plan W5.3, `DXUI_HAS_RENDER_E
 hit, never its layout: `SetRenderTransform(matrix)`, `SetOpacity(opacity)` and `SetClip(rect)` or `SetClip(roundedRect)`
 with `ClearClip()`, read by `GetRenderTransform`, `GetOpacity` and `GetClip`. Each setter takes a `PropertyMotion`:
 `Immediate` (the default) takes the value at once; `SpringMicro`, `SpringControl`, `SpringSpatial`, `CurveFade` and
-`CurvePage` animate it under that motion token as an animated assignment does (above), and land at once under reduced
-motion. A getter returns the target, not the value in flight. The storage is `Control::RenderEffects` in the control's side
+`CurvePage` animate it under that motion token as an animated assignment does (above), and land at once under the
+`Remove` form of reduced motion; under `Reduce` the transform and the clip land and the opacity still fades. A getter
+returns the target, not the value in flight. The storage is `Control::RenderEffects` in the control's side
 state, allocated on the first effect that differs from the default (an identity transform or an opacity of 1 assigned to
 a control without effects allocates and routes nothing); `sizeof(Control)` does not change (the side state replaced the
 form-presentation pointer, which now lives beside it).
@@ -2030,7 +2033,8 @@ Keyboard and `RequestValue` ease the painted inner thumb to the new value, and s
 thumb (a release with no move lets that jump finish); from the first pointer move with the button held the thumb follows the
 pointer exactly for the rest of the drag, and `SetValue` snaps. A touch press and its release never show the hover look:
 the inner thumb goes between its rest and pressed sizes directly.
-Reduced motion snaps every visual. Keyboard steps still use `SetStep` / `SetLargeStep`. Consumers that need a
+Under `Remove` every visual snaps; under `Reduce` the thumb's and the focus ring's colors and opacity fade, and the
+thumb's size and place snap. Keyboard steps still use `SetStep` / `SetLargeStep`. Consumers that need a
 fat-finger target size the control to at least the 48 DIP hit band; they do not enlarge the chrome disc to match. Give the
 Slider 48 DIP of cross-axis room to show the full touch halo and keep neighboring content outside its bounds; a scrolled
 viewport or host edge clips both the halo and the control's rendering. Popup and menu overlay layers paint above the halo.
@@ -2101,9 +2105,9 @@ gliding stack lands its collapse. A reversal continues from what is shown, with 
 during the reveal lands on the new height (the reveal is a progress of the content's height). While a collapse moves, the content is painted
 (clipped, fading) but is already out of navigation, input and UI Automation; once it lands the Expander hides the content
 (`SetVisible(false)`: the Expander owns its content's visibility), so collapsed content is not measured, arranged,
-ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion, a disabled or hidden
-Expander and one not yet painted land at once. The reveal moves in High Contrast too; the hover and the focus ring
-land at once there.
+ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion (the reveal under either
+form, the hover and the focus ring under `Remove`), a disabled or hidden Expander and one not yet painted land at once.
+The reveal moves in High Contrast too; the hover and the focus ring land at once there.
 Leaving the logical tree does not cut the content off from its Expander: in every state the Expander gives its content
 the host it joins or leaves (a content set on a collapsed Expander before the tree is attached joins the host with it),
 and passes on flow direction, density, DPI and hiding changes, as a `PageHost` does for its pages. The Expander paints a
@@ -2249,7 +2253,7 @@ goes on unseen (seen through while the selection look itself moves, "Tree row se
 fill moves shows the fill of that instant and goes on. In rainbow mode,
 where the hovered row's text follows its fill, the hover lands at once, and so it does in High Contrast ("No color between two
 system colors").
-The change lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, and
+The change lands at once under `Remove`, before the first paint, without a host, on a tree disabled or hidden, and
 while the host resets its interaction state; it makes one landing per row whose hover changed and reads no row. The row
 left is known by the item whose fill fades in, else by one read of its identity. A scroll keeps each fade with its item
 (the wheel does not move the hover); a change the model publishes (an expansion, a collapse, a reorder, any other) lands
@@ -2288,7 +2292,7 @@ record takes its new look at once; the record's extra row on each side holds the
 arrow key at the edge moves both rows' looks. Select all (Ctrl+A) lands at once whatever the rows in view, and so does
 every change of a multiple selection in a view with more rows around it than the record holds (more than about 125 rows
 in view). A selection the application sets (`SetSelectedItemId`, `SetSelectedItemIds`) moves as the user's does. The change
-lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, in High Contrast
+lands at once under `Remove`, before the first paint, without a host, on a tree disabled or hidden, in High Contrast
 ("No color between two system colors") and in rainbow mode (the row's fill and text come from its own tint, as for its
 hover); it makes one landing per row in view whose selection changed (one for a select all or a view the record does not
 hold). A look in flight when one of these arrives is drawn at its
@@ -2698,7 +2702,7 @@ them follows the hover outside rainbow mode. A selected row shows its selection:
 at its time, and a row unselected while its fill moves shows the fill of that instant and goes on. In rainbow mode, where
 a rainbow row's text follows its fill, the hover lands at once, and so it does in High Contrast ("No color between two
 system colors"). The change
-lands at once under reduced motion, before the first paint, without a host, on a Grid disabled or hidden, and while the
+lands at once under `Remove`, before the first paint, without a host, on a Grid disabled or hidden, and while the
 host resets its interaction state, with one landing per row whose hover changed. A row entered that is not Ready (pending
 or failed) or whose hovered cell does not resolve shows its hover at once, and so does a row left that is not Ready: no
 fade reads its cells. What the move asks the model is unchanged in cells (the hovered cell's own query); it learns a row's
@@ -2731,8 +2735,8 @@ around the view (the rows in view and one more on each side, at most 128), each 
 change made, and the focused row (an arrow key reveals its row after the selection callbacks, where the Tree has already
 scrolled), up to the fifth row that changed. Single and multiple selection are compared the same way (the Tree compares a
 single selection's two rows). A change of more rows than slots (a range, select all, a selection the application sets),
-a view of more rows than the record, High Contrast (system colours, between which no colour lies), rainbow mode, reduced
-motion, before the first paint, without a host, on a Grid disabled or hidden, while the host resets its interaction
+a view of more rows than the record, High Contrast (system colours, between which no colour lies), rainbow mode,
+`Remove`, before the first paint, without a host, on a Grid disabled or hidden, while the host resets its interaction
 state, a change of selection mode, a new model and a change the model publishes or a group shown or hidden land every look
 at once. A row out of view, a row the scroll brought in from beyond the record and a row that is not Ready (pending or
 failed) take their look at once and are never read for the fade. What a selection change asks the model in cells is

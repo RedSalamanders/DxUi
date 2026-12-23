@@ -136,9 +136,28 @@ caret-top advances against an independently specified line advance. Public
 semantic bounds are viewport-clipped, so frame-gap assertions must also prove
 that the queried frames are fully visible.
 
-The extracted MotionPolicy resolves immediately to the target when reduced motion is enabled and otherwise keeps
-the caller's animated progress. Shared controls paint with consumer-supplied theme tokens; text shaping and control
-rendering are implemented in DxUi.lib. Pending work is consumer integration, not another library extraction.
+`MotionPolicy::ResolveProgress` returns the target whenever reduced motion is on, under either form below, and otherwise
+keeps the caller's animated progress; `MotionPolicy::Allows(MotionClass)` says which class of motion still runs. Shared
+controls paint with consumer-supplied theme tokens; text shaping and control rendering are implemented in DxUi.lib.
+Pending work is consumer integration, not another library extraction.
+
+### Reduced motion
+
+While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm`, a `MotionMode`, selects one of two forms
+(W5.14). This is the rule; the other documents state only what is particular to a control.
+
+- `Remove`, the default: every change lands at once and asks for no tick.
+- `Reduce`: a fade in place still runs, on its own token: a color wash (hover, press, focus, selection, highlight) or an
+  opacity (a tooltip, a render effect's opacity, a focus ring). A `spring.micro` fade settles about 220 ms after the
+  change, a `curve.fade` one after 140 ms. A movement (a place, a size, a turn, a glide, a scroll, a text's offset, a
+  drawn mark) lands at once and a loop rests; where one change both fades a color and moves something, the color fades
+  and the movement lands. A checked change of a `Toggle`, `Checkbox` or `RadioButton` fades its colors on
+  `spring.micro` while the knob, the mark or the dot lands. A page change of `PageHost` or of `TabControl` content is a
+  cross-fade on `curve.fade` where both pictures exist; a movement with no picture to fade from lands. A child added to
+  a panel whose layout transition is on fades in, and a removed child is gone at once.
+
+In High Contrast, under either form, no color is shown between two colors while a state changes
+([control motion](UI_ControlsAndLayout.md#animated-assignment)).
 
 ### Motion core
 
@@ -209,8 +228,8 @@ progress) also serves `EvaluateEasing`.
 - Every start, retarget and advance consults `MotionPolicy`: under `MotionMode::Remove` a value lands on its target at
   once, a loop rests, and nothing asks for a frame; under `MotionMode::Reduce` a fade plays on its token and asks for its
   frames, while a movement lands and a loop rests as under `Remove`. The class is that of the token unless the call names
-  the class of what it moves. Sampling and `NextWake` take no policy: a value moving when reduced motion
-  turns on asks for one more frame, and the `Advance` of that frame lands it.
+  the class of what it moves. Sampling and `NextWake` take no policy: a value moving when the policy stops playing its
+  class asks for one more frame, and the `Advance` of that frame lands it.
 - `Detail::MotionSequence` chains at most four segments inline; each starts at the instant the previous one landed, so the
   chain is the same at every frame rate. Played on a moving value, a first segment without a delay is a retarget with its
   token (value and velocity kept); one with a delay starts at rest from the current value and holds it through the delay.
@@ -270,4 +289,5 @@ in. It never allocates.
   it already has, under the same token, keeps the motion.
 - The target is always finite: a target with a non-finite component lands a moving color on its last finite target and
   changes nothing at rest.
-- Under reduced motion a retarget lands at once.
+- A retarget whose token's class the motion policy does not play lands at once: every retarget under `Remove`; under
+  `Reduce`, one on a token that is not a fade (`spring.micro` and `curve.fade` still play).
