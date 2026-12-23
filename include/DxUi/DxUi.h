@@ -4093,7 +4093,7 @@ private:
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
     friend struct PageTransitionAccess; // W10.1: a native window's unseen release lands the page change's fade
-    // The page change (W5.4): the page area cross-fades under curve.page, from a picture of the page that leaves (made by the
+    // The page change (W5.4): the page area cross-fades under curve.page (curve.fade under Reduce), from a picture of the page that leaves (made by the
     // PageHost's one snapshot mechanism, in the motion block) to the page that arrives, painted live. PreparePageChange runs
     // before the selection changes, while the page that leaves is still shown, and makes the picture; FinishPageChange runs
     // after it and starts the fade or lands it. A second change under a fade pictures what the fade shows (as the PageHost's
@@ -4101,7 +4101,7 @@ private:
     enum class PageChange : uint8_t
     {
         None,  // no page area changes: no page before or after, no host, no content area
-        Lands, // at once, no picture held: reduced motion, before the first paint, hidden, unseen, over the budget, no picture
+        Lands, // at once, no picture held: the Remove form of reduced motion, before the first paint, hidden, unseen, over the budget, no picture
         Fades,
     };
     [[nodiscard]] PageChange PreparePageChange(std::optional<size_t> index) noexcept;
