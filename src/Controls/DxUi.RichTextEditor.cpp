@@ -3812,7 +3812,8 @@ HRESULT RichTextEditor::InvokeSemanticCodeCopy(ControlHost& host, const std::sha
             _state->codeCopyFeedback.reset();
             if (copied)
             {
-                const bool animate       = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Fade);
+                // A mark being drawn is a movement, as the Checkbox's: whole at once where the policy refuses movements.
+                const bool animate       = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Spatial);
                 _state->codeCopyFeedback = State::CodeCopyFeedback{element, host.GetAnimationTickMs(), animate ? 0.f : 1.f};
                 if (animate)
                     host.RequestAnimation(*this);
@@ -6628,8 +6629,8 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         constexpr uint64_t animationMs = 160u;
         const auto elapsed             = nowTickMs < feedback->started ? 0u : (std::min)(nowTickMs - feedback->started, animationMs);
-        const bool fades               = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Fade);
-        const float progress           = fades ? static_cast<float>(elapsed) / static_cast<float>(animationMs) : 1.f;
+        const bool draws               = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Spatial);
+        const float progress           = draws ? static_cast<float>(elapsed) / static_cast<float>(animationMs) : 1.f;
         copyChanged                    = std::exchange(feedback->progress, progress) != progress;
         copyAnimating                  = progress < 1.f;
     }

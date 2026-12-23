@@ -4981,6 +4981,7 @@ void PreparedSemanticGeometry::DrawCodeCopyActions(ID2D1RenderTarget* target,
         const auto point = [&](float x, float y) { return D2D1::Point2F(rect.left + x, rect.top + y); };
         if (index == copied)
         {
+            DxUi::Detail::NoteMotionOffsetPaint(progress < 1.f);
             constexpr float turn = .38f;
             const auto corner    = point(7.5f, 12.f);
             if (progress <= turn)

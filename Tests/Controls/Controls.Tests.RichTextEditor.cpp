@@ -14,6 +14,7 @@
 #include "Support.Tests.RichImageResources.h"
 #include "Support.Tests.SemanticDiagrams.h"
 #include "Support.Tests.SemanticSourceBlock.h"
+#include "Support/WorkCounters.h"
 #include <DxUi/ControlCatalog.h>
 #include <DxUi/Failure.h>
 #include <DxUi/RichSemanticDocument.h>
@@ -3128,17 +3129,47 @@ void TestRichTextEditorNativeCodeCopy()
     clipboard.busy = false;
     Require(editor->OnKeyDown(host, 'C', MK_CONTROL | MK_SHIFT) && clipboard.text == L"  int x = 1;\n",
             "keyboard copies the code body with indentation and without language, fences or line numbers");
-    Require(editor->Tick(host, 1050u) && ! editor->Tick(host, 1160u), "confirmation animates on the host clock and settles after the check draws");
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    // One picture of the editor, and whether its paint counted a mark that is still being drawn.
+    const auto drawsMark = [&window, &host](WindowHostBitmapCapture& picture)
+    {
+        RenderEditor(window);
+        const DxUi::Detail::WorkCounterScope scope;
+        Require(host.DebugCaptureBitmap(picture), "capture the copied mark");
+        return scope.Delta().frame.motionOffsetPaints != 0u;
+    };
+    WindowHostBitmapCapture partly{};
+    WindowHostBitmapCapture whole{};
+    Require(host.DebugHasActiveAnimationSubscription() && editor->Tick(host, 1050u) && drawsMark(partly) && editor->Tick(host, 1159u),
+            "confirmation draws its check on the host clock");
+    Require(! editor->Tick(host, 1160u) && ! drawsMark(whole) && partly.bgraPixels != whole.bgraPixels, "the check is whole after 160 ms");
     Require(editor->GetSelection() == selection && editor->GetText() == source && host.GetFocusControl() == focus && ! editor->CanUndo(),
             "copy leaves the source, selection, focus and undo history intact");
 
-    auto palette          = host.GetTheme();
-    palette.reducedMotion = true;
-    host.SetTheme(palette);
-    RenderEditor(window);
+    // Turned in mid-draw, and from the copy on: a mark being drawn is a movement, so both reduced forms show it whole at once.
+    for (const MotionMode form : {MotionMode::Reduce, MotionMode::Remove})
+    {
+        auto palette              = host.GetTheme();
+        palette.reducedMotion     = false;
+        palette.reducedMotionForm = form;
+        host.SetTheme(palette);
+        RenderEditor(window);
+        Require(editor->InvokeSemanticCodeCopy(host, editor->GetAcknowledgedSemanticDocument(host), element) == S_OK && editor->Tick(host, 1050u),
+                "full motion draws the check again");
+        palette.reducedMotion = true;
+        host.SetTheme(palette);
+        RenderEditor(window);
+        WindowHostBitmapCapture turned{};
+        Require(! editor->Tick(host, 1066u) && ! drawsMark(turned), "a theme turned to reduced motion shows the whole check at the next tick");
+        for (int tick = 0; tick < 8 && host.DebugHasActiveAnimationSubscription(); ++tick)
+            static_cast<void>(host.DebugAnimationTickForTest(1066u));
+        Require(! host.DebugHasActiveAnimationSubscription(), "nothing asks for a tick before the copy");
+        Require(editor->InvokeSemanticCodeCopy(host, editor->GetAcknowledgedSemanticDocument(host), element) == S_OK, "copy under reduced motion");
+        WindowHostBitmapCapture first{};
+        Require(! drawsMark(first) && first.bgraPixels == turned.bgraPixels, "the first frame after the copy shows the whole check");
+        Require(! host.DebugHasActiveAnimationSubscription() && ! editor->Tick(host, 1050u), "no tick is asked for the check");
+    }
     const auto current = editor->GetAcknowledgedSemanticDocument(host);
-    Require(editor->InvokeSemanticCodeCopy(host, current, element) == S_OK && ! editor->Tick(host, 1050u),
-            "reduced motion presents the check without starting a frame loop");
     Require(editor->TrySetNativeCodeCopy(L"") == SourceResult::Success && editor->InvokeSemanticCodeCopy(host, current, element) == UIA_E_ELEMENTNOTAVAILABLE,
             "disabling the native copy retires the previous action");
 }
