@@ -935,16 +935,31 @@ the flight ends where the target is drawn at rest.
   A page's detach, its destructor and its tick are application code, which may take the `PageHost` out of its host and
   destroy that host; so is the detach of a child of the page, while other children are still to be detached, and so are the
   focus, capture, tooltip and invalidation callbacks `SetPage` raises. None of the pages the `PageHost` holds, nor any
-  child of them, is then left on that host. Inside `SetPage`, a `PageHost` that such code takes out of its host, puts in
-  another, or takes out and puts back before it returns, refuses the page change, whether a transition was running or not:
+  child of them, is then left on that host, the page `SetPage` is attaching included. Any panel, `Expander` included, keeps
+  the same rule for its children: when a child's attach or detach moves the panel, every child ends on the panel's own host,
+  and a host destroyed there leaves none of them on it.
+
+  `SetPage` refuses the page change when such code takes the `PageHost` out of its host, puts it in another, or takes it out
+  and puts it back, between the end of the new page's attach and its installation, whether a transition was running or not.
+  That code is the detach of a page or of its child, the destructor of a page that was already leaving or of a page never
+  painted, and the focus, capture, tooltip and invalidation callbacks `SetPage` raises there. Then:
   - the page the call brought is detached and destroyed;
   - the `PageHost` keeps the page its own detach left it, at rest, with nothing of a transition held, and every control of
     that page is on the host the `PageHost` ends in. `SetPage(nullptr)` obeys the same rule: the page stays;
   - it may keep no page: when the page replaced was never painted and its destructor takes the `PageHost` out, that page is
     gone, and the detach has ended the transition and destroyed the page that was leaving.
 
+  A `PageHost` moved at another moment of the call does not refuse the page; the new page follows it:
+  - while the new page takes its bounds or is attached: the new page is installed, on the `PageHost`'s host or on none;
+  - in the destructor of the page shown, at a change that lands at once: the new page is the current one already (after
+    `SetPage(nullptr)` there is none);
+  - in a callback raised after the installation.
+
   A page whose class does not let the `PageHost`'s host reach it (a `PropagateHost` override that does not call its base) is
-  refused before anything of the `PageHost`'s own page is touched. `SetPage` reports no refusal: `GetPage()` tells which
+  refused before anything of the `PageHost`'s own page is touched; a `PageHost` that is on no host accepts it. An application's
+  `PropagateHost` override may be called with the host its control is on already, or with `nullptr` for a control that is on
+  none, also for a refused page that was never attached. It passes the call to its base each time: an override that returns
+  early when the host is unchanged can leave children behind. `SetPage` reports no refusal: `GetPage()` tells which
   page is shown. A
   native window hidden or minimised in mid-flight, or whose presentation is turned off, lands the transition the same way
   at its unseen release (W10.1,

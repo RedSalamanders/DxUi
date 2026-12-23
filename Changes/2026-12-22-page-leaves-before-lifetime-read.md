@@ -8,10 +8,12 @@
   destroyed, and the `PageHost` keeps the page it has, if one is left.
   - The same holds when a child of the page does it while other children are still to be detached: none is left on the
     window or view that is destroyed, and a page the `PageHost` keeps is whole again in the window or view it ends in.
-  - A `PageHost` taken out and put back during `SetPage` refuses the page change, also when a focus or capture callback
-    did it with no transition running, which used to install the new page, and also for `SetPage(nullptr)`, which
-    used to destroy the page while the window or view still named the control with the focus.
-  - A page whose class does not pass the host on to its base is refused before the page shown is detached.
+  - A `PageHost` taken out and put back after the new page was attached and before it is installed refuses the page
+    change, also when a focus or capture callback did it with no transition running, which used to install the new
+    page, and also for `SetPage(nullptr)`, which used to destroy the page while the window or view still named the
+    control with the focus.
+  - A page whose class does not pass the host on to its base is refused before the page shown is detached, when the
+    `PageHost` is in a window or view.
   - Validation: the `Embedded` suite destroys the `PageHost` from the destructor of the page that leaves in each of
     these places, and changes the page again or destroys the host there, also from a child in the middle of its
     page's detach, under the address sanitizer.

@@ -388,12 +388,17 @@ Before, that page lived until the next show, which then played the transition. A
 embedded view before its first `Prepare`, count as shown: a page replaced there leaves in a transition, which is held
 until the frames come. See [page transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
 
-A page change is refused when code of yours that runs inside `SetPage` takes the `PageHost` out of its window or view,
-also when it puts it back before it returns: the new page is detached and destroyed, and the `PageHost` keeps the page
-it has. That code is a page's or a child's detach, a page's destructor, or a focus, capture, tooltip or invalidation
-callback. Two cases ended otherwise before: a focus-lost or capture callback that takes the `PageHost` out and puts it
-back with no transition running ended with the new page installed, and `SetPage(nullptr)` removed the page. If yours
-does either, call `SetPage` again afterwards; `GetPage()` tells which page is shown.
+A page change is refused when code of yours takes the `PageHost` out of its window or view after `SetPage` has attached
+the new page and before it has installed it, also when that code puts it back: the new page is detached and destroyed,
+and the `PageHost` keeps the page it has, if one is left. That code is a page's or a child's detach, the destructor of a
+page that was already leaving or was never painted, or a focus, capture, tooltip or invalidation callback. Before, some
+of these changes ended with the new page installed, and `SetPage(nullptr)` removed the page. If your code moves the
+`PageHost` there, call `SetPage` again afterwards; `GetPage()` tells which page is shown. A `PageHost` moved while the
+new page is attached, or in the destructor of the page shown at a change that lands at once, still takes the new page
+with it.
+
+A `PropagateHost` override of yours may be called with the host its control is on already, or with `nullptr` for a
+control that is on none. Pass the call to the base each time.
 
 ### Overlay materials
 
