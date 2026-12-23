@@ -154,6 +154,37 @@ and the tab drag picture. Two items that edit the same source file do not run at
     its 123 raw reports and the run's log are in the measurement root under
     `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T194539Z-not-judged\`. A judged run needs no input on
     the machine for its nine minutes; the conductor does not start one again without asking.
+  - **Judged run of 23 December 2026, 21:06**: the developer answered "do now" to the question of when to run it again,
+    and the conductor started it once more with `-OnScreenNow`, when the machine had been without a build or a test for
+    half a minute (processors 0% busy at the start; 5.7 to 8.4% over the window runs, the measured program and the
+    compositor included). The script labelled its receipt "judged": no input during any run (the conductor's own watch
+    of the idle time saw none from 21:06:39 to 21:13:24), every window run composed, the foreground window unchanged,
+    the pixel check passed; NVIDIA GeForce RTX 5080 at 120 Hz, High performance, the prototype commit `cbd771a3d`, x64
+    Release, a clean tree. On `FX9` (1280 by 720, a `Grid` of 100,000 rows beside a `Tree` of 10,000), five runs of
+    1,200 frames for each way, about 1,192 refreshes a run; the UI thread's time is the median of a frame, with its
+    95th percentile in brackets:
+    - (a) whole repaint, `HwndSwapChain`: missed 2, 2, 2, 3, 3; UI thread 2.79 ms (3.70); render 0.81 ms; 921,600
+      pixels painted a frame; video memory 16.3 MB.
+    - (b) band through the scroll rectangle, `HwndSwapChain`: missed 2, 1, 2, 0, 0; UI thread 2.70 ms (3.67); render
+      0.66 ms; 79,287 pixels a frame; video memory 16.3 MB.
+    - (a) whole repaint, `CompositionSwapChain`: missed 1, 1, 3, 1, 0; UI thread 2.78 ms (3.75); render 0.78 ms.
+    - (b) band, `CompositionSwapChain`: missed 0, 0, 1, 0, 0; UI thread 2.65 ms (3.54); render 0.63 ms.
+    - (c) layer, `CompositionSwapChain`: missed 3, 1, 0, 1, 0; UI thread 2.88 ms (4.02); render 0.89 ms and present
+      0.22 ms (0.04 to 0.07 ms in the other ways); 10,464 pixels a frame; video memory 29.4 MB, of which the layer is
+      4.2 MB by estimate.
+    - In every way: private bytes 62 to 66 MB, working set 54 to 57 MB. The large step, outside the gate, one run each,
+      where (b) and (c) fall back to a whole repaint at every frame: 1 to 5 missed.
+    - **What it says**: no way gives 0 missed frames in every run, so no clause of the decision rule is met: not (b),
+      not (c) alone, not (a). The scroll rectangle paints 11.6 times fewer pixels and takes 19% off the render time,
+      but the UI thread stays between 2.65 and 2.88 ms of the 8.33 ms of a frame in every way, and the missed frames (0
+      to 3 of about 1,192, at most 0.25%) do not follow the way: with `HwndSwapChain`, which the library keeps, (b)
+      missed fewer than (a) here and more than (a) in the run of 20:45, which is not judged. `G6`'s "0 missed frames"
+      is reached by no way on this machine.
+    - **Where it stands**: the gate's receipt exists. The rule has no branch for this result, so what is built is the
+      developer's decision, put on 23 December 2026 with the conductor's recommendation: no scroll-specific work,
+      neither the scroll rectangle of `W4.9` nor scroll layers. The item stays open until that answer.
+    - The receipt, its 123 raw reports and the run's log are in the measurement root under
+      `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
 
 - [ ] **W5.4 Motion in every control (rest).**
   - **Part 1**: slice one ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
