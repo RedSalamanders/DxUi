@@ -1853,6 +1853,7 @@ const Control* Panel::GetLogicalChild(size_t index) const noexcept
 void Panel::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    const Detail::HostChange walk(Detail::g_hostWalks, *this, ownerLifetime, GetHost(), host);
     if (_sideState && _sideState->layoutGlide && host != GetHost()) [[unlikely]]
         PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: leaving or changing host lands and releases the glide
     Control::PropagateHost(host);
@@ -1860,7 +1861,9 @@ void Panel::PropagateHost(ControlHost* host) noexcept
     {
         return;
     }
-    ForEachPanelChildCallback(*this, ownerLifetime, [host](Control& child) { child.PropagateHost(host); });
+    // A child's attach or detach is application code. Where it moves the panel, that change walks every child itself: this one stops.
+    ForEachPanelChildCallback(
+        *this, ownerLifetime, [host](Control& child) { child.PropagateHost(host); }, NoopPanelChildCallback{}, [this, host] { return GetHost() == host; });
 }
 
 void Panel::OnFlowDirectionChanged() noexcept
@@ -2654,10 +2657,15 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     const bool leaves                      = GetHost() != host;
+    const Detail::HostChange walk(Detail::g_hostWalks, *this, ownerLifetime, GetHost(), host);
     Control::PropagateHost(host);
+    // Whether this change goes on, here and after each page: application code that moved the PageHost had that move walk every page,
+    // those in hand included.
+    const auto standsOnHost = [this, host, &ownerLifetime]() noexcept { return ! ownerLifetime.expired() && GetHost() == host; };
     // The pages only a running call holds stay behind: this PageHost's own pages may join the next host, these do not. The page's
     // own host is not asked: a page this walk was called from has left the host itself while children of it are still there.
-    for (Detail::PageInHand* held = leaves ? Detail::g_pagesInHand : nullptr; held; held = held->outer) [[unlikely]]
+    for (Detail::PageInHand* held = leaves && (ownerLifetime.expired() || standsOnHost()) ? Detail::g_pagesInHand : nullptr; held; held = held->outer)
+        [[unlikely]]
     {
         if (held->owner != this)
             continue;
@@ -2665,39 +2673,27 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
         if (held->page && ! held->lifetime.expired())
             held->page->PropagateHost(nullptr);
     }
-    if (ownerLifetime.expired())
+    if (standsOnHost())
     {
-        return;
-    }
-
-    if (host && _childBoundsPending)
-    {
-        host->_pendingStages.page = true;
-        LayoutScopeAccess::MarkPending(*this);
-    }
-
-    Control* const current                    = _currentPage.get();
-    Control* const outgoing                   = _outgoingPage.get();
-    const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
-    const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
-    if (current && ! currentLifetime.expired())
-    {
-        current->PropagateHost(host);
-        if (ownerLifetime.expired())
+        if (host && _childBoundsPending)
         {
-            return;
+            host->_pendingStages.page = true;
+            LayoutScopeAccess::MarkPending(*this);
         }
+
+        Control* const current                    = _currentPage.get();
+        Control* const outgoing                   = _outgoingPage.get();
+        const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
+        const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+        if (current && ! currentLifetime.expired())
+            current->PropagateHost(host);
+        if (standsOnHost() && outgoing && outgoing != current && ! outgoingLifetime.expired() &&
+            (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
+            outgoing->PropagateHost(host);
     }
-    if (outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
-    {
-        outgoing->PropagateHost(host);
-        if (ownerLifetime.expired())
-        {
-            return;
-        }
-    }
-    // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device).
-    if (! host)
+    // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device), also where a
+    // page's detach has put the PageHost on a host again.
+    if (! host && ! ownerLifetime.expired())
     {
         if (HasActiveTransition() && ! FinishTransition())
         {
@@ -2706,7 +2702,6 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
         _transitionState.reset();
     }
 }
-
 // A page or a child that is on the host already is passed over. What joins it runs application code, which may take the PageHost out
 // of the host, or put it in another, while the walk of the page goes on for the children after it: a second pass follows the PageHost
 // (to no host as well). There is no third: code that moves the PageHost at every attach and detach would never let the call return.

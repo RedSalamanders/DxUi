@@ -1899,6 +1899,7 @@ ControlHost::~ControlHost()
     // In a render catch-up, Detach leaves device and tree retirement to the frame. The abandoned frame cannot run it.
     if (_frameInFlight)
         EndFrameInFlight();
+    Detail::ReleaseHostChanges(*this);
 }
 
 bool ControlHost::Attach(HWND hwnd) noexcept

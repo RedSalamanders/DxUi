@@ -610,6 +610,149 @@ inline void TestClearedPanelDestroyedBelowASibling(GraphicsFixture& gpu)
     Check(destroyed && returned, "ClearChildren returns when a callback below one of its children destroys the panel");
 }
 
+// ---- 5. A panel that moves while its host change is walking its children ------------------------------------------------------
+// A child that runs the application's code after it joined a host or left one, once each.
+struct WalkHook final : public DxUi::Control
+{
+    WalkHook()                           = default;
+    WalkHook(const WalkHook&)            = delete;
+    WalkHook& operator=(const WalkHook&) = delete;
+    WalkHook(WalkHook&&)                 = delete;
+    WalkHook& operator=(WalkHook&&)      = delete;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        const DxUi::ControlHost* const before = GetHost();
+        DxUi::Control::PropagateHost(host);
+        if (GetHost() == before)
+            return;
+        if (const auto run = std::exchange(host ? onJoin : onLeave, nullptr))
+            run();
+    }
+    std::function<void()> onJoin;
+    std::function<void()> onLeave;
+};
+// Three children: the one that acts is the first, the second or the last.
+struct WalkedPanel final : public DxUi::Panel
+{
+    explicit WalkedPanel(size_t place)
+    {
+        for (size_t index = 0u; index < 3u; ++index)
+        {
+            if (index == place)
+                hook = AddChild<WalkHook>();
+            else
+                AddChild<DxUi::Label>(L"Beside the hook");
+        }
+    }
+    WalkedPanel(const WalkedPanel&)            = delete;
+    WalkedPanel& operator=(const WalkedPanel&) = delete;
+    WalkedPanel(WalkedPanel&&)                 = delete;
+    WalkedPanel& operator=(WalkedPanel&&)      = delete;
+    WalkHook* hook                             = nullptr;
+};
+[[nodiscard]] inline bool StandsWholeOn(const DxUi::Control& control, const DxUi::ControlHost* host)
+{
+    const auto* const panel = dynamic_cast<const DxUi::Panel*>(&control);
+    return DxUi::AssignAccess::Host(control) == host &&
+           (! panel || std::ranges::all_of(panel->GetChildren(), [host](const auto& child) { return StandsWholeOn(*child, host); }));
+}
+
+enum class PanelMove : uint8_t
+{
+    LeavesAndIsPutBack, // the child acts as it leaves: the panel is shown again on the host
+    JoinsAndIsTakenOut, // the child acts as it joins: the panel is taken out for good
+    JoinsAndIsPutBack,  // the child acts as it joins: the panel is taken out and shown again on the host
+};
+// The panel is a branch of a tree that leaves or joins the host. Wherever the child that acts stands, the panel ends whole: every
+// child is on the panel's own host.
+inline void TestPanelMovesInItsOwnWalk(GraphicsFixture& gpu, PanelMove move)
+{
+    std::string failures;
+    for (size_t place = 0u; place < 3u; ++place)
+    {
+        Scene scene(gpu);
+        DxUi::ControlHost& host = scene.view.Controls();
+        auto tree               = std::make_unique<DxUi::Panel>();
+        DxUi::Panel* const top  = tree.get();
+        auto* const walked      = top->AddChild<WalkedPanel>(place);
+        std::unique_ptr<DxUi::Control> taken;
+        size_t runs    = 0u;
+        const auto act = [&]
+        {
+            ++runs;
+            taken = top->TakeChild(0u);
+            if (move != PanelMove::JoinsAndIsTakenOut)
+                scene.Show(std::move(taken));
+        };
+        if (move == PanelMove::LeavesAndIsPutBack)
+        {
+            scene.Show(std::move(tree));
+            walked->hook->onLeave = act;
+            scene.Show(std::make_unique<DxUi::Panel>()); // the tree leaves the host
+        }
+        else
+        {
+            walked->hook->onJoin = act;
+            scene.Show(std::move(tree));
+        }
+        const DxUi::ControlHost* const expected = move == PanelMove::JoinsAndIsTakenOut ? nullptr : &host;
+        if (runs != 1u || ! StandsWholeOn(*walked, expected))
+            failures += " " + std::to_string(place);
+    }
+    Check(failures.empty(), ("a panel that moves in its own walk ends with every child on its host; the acting child's place:" + failures).c_str());
+}
+
+// A child destroys the host as it joins it, or as it leaves it, while its siblings are still to be walked: none is left on that host.
+inline void TestPanelChildDestroysTheHost(GraphicsFixture& gpu, bool joins)
+{
+    for (size_t place = 0u; place < 3u; ++place)
+    {
+        auto scene = std::make_unique<Scene>(gpu);
+        if (joins)
+        {
+            // The panel is not yet among its parent's children: the host that goes does not find it in its tree.
+            struct Joining final : public DxUi::Panel
+            {
+                Joining(size_t at, std::function<void()> action)
+                {
+                    AddChild<WalkedPanel>(at)->hook->onJoin = std::move(action);
+                }
+                Joining(const Joining&)            = delete;
+                Joining& operator=(const Joining&) = delete;
+                Joining(Joining&&)                 = delete;
+                Joining& operator=(Joining&&)      = delete;
+            };
+            auto* const parent = scene->Branch<DxUi::Panel>();
+            Check(parent->AddChild<Joining>(place, [&scene] { scene.reset(); }) == nullptr && ! scene,
+                  "AddChild returns null when a child of what it attaches destroys the host");
+            continue;
+        }
+        auto* const walked    = scene->root->AddChild<WalkedPanel>(place);
+        walked->hook->onLeave = [&scene] { scene.reset(); };
+        const auto taken      = scene->root->TakeChild(0u);
+        Check(taken.get() == walked && ! scene && StandsWholeOn(*walked, nullptr), "a panel whose child destroys the host it leaves is whole on no host");
+    }
+}
+
+// The Expander reaches the children its panel's walk does not visit: it stops there for the same reason.
+inline void TestExpanderMovesInItsOwnWalk(GraphicsFixture& gpu)
+{
+    Scene scene(gpu);
+    auto tree              = std::make_unique<DxUi::Panel>();
+    DxUi::Panel* const top = tree.get();
+    auto* const expander   = top->AddChild<DxUi::Expander>();
+    DxUi::Panel& children  = *expander;
+    auto* const hook       = children.AddChild<WalkHook>();
+    static_cast<void>(children.AddChild<DxUi::Label>(L"After the hook"));
+    std::unique_ptr<DxUi::Control> taken;
+    hook->onJoin = [&] { taken = top->TakeChild(0u); };
+    scene.Show(std::move(tree));
+    Check(taken.get() == expander && StandsWholeOn(*expander, nullptr), "an Expander taken out by a child it reaches itself leaves no child on the host");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -625,6 +768,12 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestExpanderContentDestroyedByItsArrange", &TestExpanderContentDestroyedByItsArrange},
     {L"TestLandedPageDestroysThePageHost", &TestLandedPageDestroysThePageHost},
     {L"TestRetiredPageDestroysThePageHost", &TestRetiredPageDestroysThePageHost},
+    {L"TestPanelLeavesAndIsPutBack", [](GraphicsFixture& gpu) { TestPanelMovesInItsOwnWalk(gpu, PanelMove::LeavesAndIsPutBack); }},
+    {L"TestPanelJoinsAndIsTakenOut", [](GraphicsFixture& gpu) { TestPanelMovesInItsOwnWalk(gpu, PanelMove::JoinsAndIsTakenOut); }},
+    {L"TestPanelJoinsAndIsPutBack", [](GraphicsFixture& gpu) { TestPanelMovesInItsOwnWalk(gpu, PanelMove::JoinsAndIsPutBack); }},
+    {L"TestPanelChildDestroysTheHostItJoins", [](GraphicsFixture& gpu) { TestPanelChildDestroysTheHost(gpu, true); }},
+    {L"TestPanelChildDestroysTheHostItLeaves", [](GraphicsFixture& gpu) { TestPanelChildDestroysTheHost(gpu, false); }},
+    {L"TestExpanderMovesInItsOwnWalk", &TestExpanderMovesInItsOwnWalk},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

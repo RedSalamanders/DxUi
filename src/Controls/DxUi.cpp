@@ -4503,6 +4503,19 @@ struct RunningAttach final
 thread_local RunningAttach* t_runningAttach = nullptr;
 } // namespace
 
+void Detail::ReleaseHostChanges(ControlHost& host) noexcept
+{
+    // Releasing one runs application code too (a PropagateHost override): each record says itself whether its control still exists.
+    for (HostChange* walk = g_hostWalks; walk; walk = walk->outer) [[unlikely]]
+    {
+        if ((walk->left != &host && walk->joined != &host) || walk->lifetime.expired())
+            continue;
+        // Its children follow it, also where a later change has put it.
+        ControlHost* const standsOn = AssignAccess::Host(*walk->control);
+        ControlModelQueryAccess::ChildPropagateHost(*walk->control, standsOn == &host ? nullptr : standsOn);
+    }
+}
+
 Control::~Control()
 {
     for (RunningAttach* attach = t_runningAttach; attach; attach = attach->outer) [[unlikely]]

@@ -2651,6 +2651,47 @@ struct AssignAccess
         control.InvalidateHitTest();
     }
 };
+namespace Detail
+{
+// A host change that is running, on the owner thread's stack, innermost first (as NativeHostCall): application code run by it may
+// destroy the host that is left or the one that is joined. A host finds only its own tree when it goes; a control that is taken out,
+// or not yet in, is in no tree, so ~ControlHost takes what these records name off it (ReleaseHostChanges).
+struct HostChange;
+// The walks of the containers (Panel, PageHost, Expander) over their children: some may still be on the host that is left, some on the
+// host that is joined already.
+inline thread_local HostChange* g_hostWalks = nullptr;
+struct HostChange final
+{
+    // `controlLifetime` outlives the record.
+    HostChange(HostChange*& records, Control& changing, const std::weak_ptr<int>& controlLifetime, const ControlHost* leaves, const ControlHost* joins) noexcept
+        : control(&changing),
+          lifetime(controlLifetime),
+          left(leaves),
+          joined(joins),
+          outer(records),
+          chain(records)
+    {
+        records = this;
+    }
+    ~HostChange()
+    {
+        chain = outer;
+    }
+    HostChange(const HostChange&)            = delete;
+    HostChange& operator=(const HostChange&) = delete;
+    HostChange(HostChange&&)                 = delete;
+    HostChange& operator=(HostChange&&)      = delete;
+
+    Control* control; // read only while `lifetime` says that it exists
+    const std::weak_ptr<int>& lifetime;
+    const ControlHost* left;
+    const ControlHost* joined;
+    HostChange* outer;
+    HostChange*& chain;
+};
+// `host` is being destroyed: every control a running host change left on it, or put on it, leaves it.
+void ReleaseHostChanges(ControlHost& host) noexcept;
+} // namespace Detail
 // Item icon text (Grid cells, Tree rows): private-use glyphs need the icon font; letters, digits and symbols keep the
 // small UI font, which the icon font would draw as missing-glyph boxes.
 [[nodiscard]] bool IconTextUsesIconFont(std::wstring_view iconText) noexcept;

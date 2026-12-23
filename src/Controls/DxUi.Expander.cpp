@@ -82,10 +82,12 @@ void Expander::InvalidateHeader(ControlHost& host, bool ring) const noexcept
 // The panel's walks (host, flow direction, density, hiding, DPI) visit the logical children: the content while expanded,
 // nothing while collapsed. Every child the walk did not visit (the collapsed content, a child added through the Panel base) is
 // reached here after it, as a PageHost reaches its pages, so each keeps the Expander's host, flow direction, density and DPI.
+// It ends with the Expander on another host than it began: what moved it there has walked every child itself.
 template <typename Function> void Expander::ReachUnwalkedChildren(size_t walked, Function&& function) noexcept
 {
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    for (size_t index = walked; ! lifetime.expired() && index < AccessChildren().size(); ++index)
+    const ControlHost* const host     = GetHost();
+    for (size_t index = walked; ! lifetime.expired() && GetHost() == host && index < AccessChildren().size(); ++index)
     {
         if (Control* const child = AccessChildren()[index].get())
             function(*child);
@@ -898,11 +900,12 @@ void Expander::PropagateHost(ControlHost* host) noexcept
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool changed                = host != GetHost();
     const size_t walked               = GetLogicalChildCount();
+    const Detail::HostChange walk(Detail::g_hostWalks, *this, lifetime, GetHost(), host);
     Panel::PropagateHost(host);
     // A collapsed content leaves a host and joins the next one with its Expander: it never keeps a host it is not in.
-    if (! lifetime.expired())
+    if (! lifetime.expired() && GetHost() == host)
         ReachUnwalkedChildren(walked, [host](Control& child) noexcept { ControlModelQueryAccess::ChildPropagateHost(child, host); });
-    if (lifetime.expired() || ! changed)
+    if (lifetime.expired() || ! changed || GetHost() != host)
         return;
     // Leaving a host lands the motion; a content whose hide landed is hidden at once there, or at the new host's first tick.
     _pressed = false;
