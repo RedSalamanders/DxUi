@@ -150,17 +150,26 @@ struct Row final
     // Undoing such a change is a release that changes the control's hover as well where the host ends it
     // (CatalogPort::ReleaseEndsHover): one more landing there.
     bool releaseChangesHover = false;
+    // The change's travel carries colors: in High Contrast they are at their end from its first frame.
+    bool travelCarriesColors = false;
 };
 // A row whose change also changes a checked look's colors.
 [[nodiscard]] constexpr Row WithCheckedFade(Row row) noexcept
 {
-    row.checkedColorsFade = true;
+    row.checkedColorsFade   = true;
+    row.travelCarriesColors = true;
     return row;
 }
 // A row whose release checks the control, starting `starts` travels.
 [[nodiscard]] constexpr Row WithReleaseCheck(Row row, size_t starts) noexcept
 {
     row.releaseStarts = starts;
+    return row;
+}
+// A row whose travel carries colors.
+[[nodiscard]] constexpr Row WithTravelColors(Row row) noexcept
+{
+    row.travelCarriesColors = true;
     return row;
 }
 // A row whose change fades no color in High Contrast.
@@ -915,16 +924,16 @@ constexpr std::array kRows{
 },
         [](Scene& scene, bool on) { As<DxUi::ThroughputGraph>(scene).SetCurrentValueMarker(on ? 80.0 : 20.0, std::wstring()); }},
     // The selection position of PageIndicator and TabControl (item units; Embedded.Tests.SelectionMotion.h tests the rest).
-    Row{"PageIndicator selected dot",
-        MotionToken::SpringSpatial,
-        [](DxUi::Panel& parent) -> DxUi::Control*
+    WithTravelColors(Row{"PageIndicator selected dot",
+                         MotionToken::SpringSpatial,
+                         [](DxUi::Panel& parent) -> DxUi::Control*
 {
     auto* const indicator = parent.AddChild<DxUi::PageIndicator>();
     indicator->SetPageCount(5u);
     return indicator;
 },
-        None,
-        [](Scene& scene, bool on) { As<DxUi::PageIndicator>(scene).SetSelectedIndex(on ? 3u : 0u); }},
+                         None,
+                         [](Scene& scene, bool on) { As<DxUi::PageIndicator>(scene).SetSelectedIndex(on ? 3u : 0u); }}),
     WithPageCrossFade(Row{"TabControl selected tab chrome",
                           MotionToken::SpringSpatial,
                           [](DxUi::Panel& parent) -> DxUi::Control*

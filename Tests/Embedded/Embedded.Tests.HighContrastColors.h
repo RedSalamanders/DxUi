@@ -85,6 +85,45 @@ inline bool TestWashesLand(GraphicsFixture& gpu)
     return failed == 0u && rows >= 30u;
 }
 
+// The rows whose travel carries colors: the travel is part way in the middle frame, no color is.
+inline bool TestTravelsCarryEndColors(GraphicsFixture& gpu)
+{
+    size_t rows   = 0u;
+    size_t failed = 0u;
+    for (const Row& row : kRows)
+    {
+        const bool indicator = std::string_view(row.name) == "PageIndicator selected dot";
+        if (! row.checkedColorsFade && ! indicator)
+            continue;
+        ++rows;
+        Row themed   = row;
+        themed.theme = CatalogTheme::HighContrast;
+        Scene scene;
+        Build(scene, themed, gpu);
+        for (const bool on : {true, false})
+        {
+            const auto before = Capture(scene, gpu);
+            themed.apply(scene, on);
+            const auto first = Capture(scene, gpu);
+            Step(scene, 16u);
+            Step(scene, 48u);
+            const auto middle = Capture(scene, gpu);
+            Settle(scene, 1'000u);
+            const auto end         = Capture(scene, gpu);
+            const size_t firstOdd  = FlatColorsNotIn(first, end, gpu.width);
+            const size_t middleOdd = FlatColorsNotIn(middle, end, gpu.width);
+            if (firstOdd != 0u || middleOdd != 0u || middle == end || middle == before)
+            {
+                std::cout << "  travel \"" << row.name << (on ? "\" on" : "\" off") << ": colors not of its end: first frame " << firstOdd << ", middle frame "
+                          << middleOdd << ", moving " << (middle != end && middle != before) << '\n';
+                ++failed;
+            }
+        }
+    }
+    std::cout << "High Contrast travels: " << rows << " rows, " << failed << " changes failed\n";
+    return failed == 0u && rows == 5u;
+}
+
 // High Contrast arriving while colors are in flight: the paint before the next tick shows their end, no size goes back, and
 // that tick lands them.
 inline bool TestThemeTurn(GraphicsFixture& gpu, bool checked, bool reduce)
@@ -146,13 +185,65 @@ inline bool TestPicturesFade(GraphicsFixture& gpu)
     return middle != before && middle != end && before != end;
 }
 
+// The tooltip's fade and a page change's cross-fade are whole pictures too: each is part way in the middle frame, in full motion.
+inline bool TestTooltipAndPageFade(GraphicsFixture& gpu)
+{
+    const auto partWay = [&gpu](Scene& scene, auto&& change, const char* what)
+    {
+        const auto before = Capture(scene, gpu);
+        change();
+        Step(scene, 16u);
+        Step(scene, 48u);
+        const auto middle = Capture(scene, gpu);
+        Settle(scene, 1'000u);
+        const auto end       = Capture(scene, gpu);
+        const size_t between = FlatColorsNotIn(middle, end, gpu.width);
+        const bool held      = middle != before && middle != end && before != end && between != 0u;
+        if (! held)
+            std::cout << "  picture \"" << what << "\": middle differs from its start " << (middle != before) << ", from its end " << (middle != end)
+                      << ", colors in between " << between << '\n';
+        return held;
+    };
+    Scene tip;
+    Build(tip, Row{"Tooltip", MotionToken::CurveFade, Make<DxUi::Button>, None, nullptr, 1u, CatalogTheme::HighContrast}, gpu);
+    bool held = partWay(tip, [&] { Check(tip.port->Controls().SetTooltip(L"Fading help", D2D1::Point2F(20.0f, 4.0f)), "High Contrast tooltip"); }, "tooltip");
+    const auto page = [](const wchar_t* text, bool primary)
+    {
+        auto root          = std::make_unique<DxUi::Panel>();
+        auto* const button = root->AddChild<DxUi::Button>(text);
+        button->SetBounds(D2D1::RectF(10.0f, 10.0f, 170.0f, 46.0f));
+        button->SetPrimary(primary);
+        return root;
+    };
+    Scene pages;
+    Build(pages,
+          Row{"Page",
+              MotionToken::CurvePage,
+              [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::PageHost>(); },
+              None,
+              nullptr,
+              1u,
+              CatalogTheme::HighContrast},
+          gpu);
+    As<DxUi::PageHost>(pages).SetPage(page(L"One", false));
+    Settle(pages, 1'000u);
+    held = partWay(pages, [&] { As<DxUi::PageHost>(pages).SetPage(page(L"Two", true)); }, "page change") && held;
+    return held;
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
-    const bool washes = TestWashesLand(gpu);
-    const bool turned = TestThemeTurn(gpu, false, false);
+    const bool washes  = TestWashesLand(gpu);
+    const bool turned  = TestThemeTurn(gpu, false, false);
+    const bool travels = TestTravelsCarryEndColors(gpu);
+    const bool checked = TestThemeTurn(gpu, true, false);
+    const bool reduced = TestThemeTurn(gpu, true, true);
     Check(TestPicturesFade(gpu), "High Contrast: a whole picture still fades");
+    Check(TestTooltipAndPageFade(gpu), "High Contrast: a tooltip and a page change still fade");
     Check(washes, "High Contrast: every state wash lands at once under full motion");
     Check(turned, "High Contrast arriving in flight: a wash is painted at its end and lands at the next tick");
+    Check(travels, "High Contrast: a travel paints its colors at their end from its first frame");
+    Check(checked && reduced, "High Contrast arriving in flight: the checked colors are painted at their end");
     std::cout << "PASS High Contrast shows no color between two system colors\n";
 }
 } // namespace HighContrastColorTests

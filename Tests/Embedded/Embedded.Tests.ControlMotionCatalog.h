@@ -974,7 +974,9 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
             return count;
         };
         require(before != after, on, "the change shows");
-        require(differ(start, before) <= row.frozenEndSlack, on, "frozen 0 shows the state before the change");
+        // In High Contrast a travel's colors are at their end from its first frame.
+        if (row.theme != CatalogTheme::HighContrast || ! row.travelCarriesColors)
+            require(differ(start, before) <= row.frozenEndSlack, on, "frozen 0 shows the state before the change");
         require(differ(end, after) <= row.frozenEndSlack, on, "frozen 1 shows the state after it");
         require(half != start && half != end, on, "frozen 0.5 differs from both ends");
     });

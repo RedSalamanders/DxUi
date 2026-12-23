@@ -5625,8 +5625,10 @@ void Toggle::Paint(ControlHost& host) const
     const float hoverProgress         = ResolveHoverAnimationProgress(host);
     const float focusProgress         = ResolveFocusAnimationProgress(host);
     const float pressProgress         = MotionProgress(host, MotionField::Press);
-    const float checkedProgress       = MotionProgress(host, MotionField::Checked);
-    const bool focusShown             = HasFocus() || focusProgress > 0.0f;
+    // The checked colors; the knob's place is CheckedPlaceProgress.
+    const float checkedProgress =
+        Detail::PaintedColorProgress(host.GetTheme(), MotionProgress(host, MotionField::Checked), MotionRestProgress(MotionField::Checked));
+    const bool focusShown = HasFocus() || focusProgress > 0.0f;
     // The press wash and the checked track and knob colors (W5.4): the style at both ends of each, mixed by its progress.
     // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
     const auto resolveWith = [&](float hoverAt, float focusAt)
@@ -5877,7 +5879,9 @@ void Checkbox::Paint(ControlHost& host) const
     const float focusProgress = ResolveFocusAnimationProgress(host);
     // Each field draws its own quantity (W5.4): the fill (checked or indeterminate), the dash, the mark (checked and not
     // indeterminate); none is combined with another.
-    const float fillProgress  = MotionProgress(host, MotionField::Checked);
+    // The box's colors; the mark and the dash are drawn by their own progress.
+    const float fillProgress =
+        Detail::PaintedColorProgress(host.GetTheme(), MotionProgress(host, MotionField::Checked), MotionRestProgress(MotionField::Checked));
     const float dashProgress  = MotionProgress(host, MotionField::Indeterminate);
     const float markProgress  = MotionProgress(host, MotionField::Mark);
     const float pressProgress = MotionProgress(host, MotionField::Press);
@@ -6037,12 +6041,14 @@ void RadioButton::Paint(ControlHost& host) const
     // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
         host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
-    const bool rightToLeft      = IsRightToLeft();
-    const float hoverProgress   = ResolveHoverAnimationProgress(host);
-    const float focusProgress   = ResolveFocusAnimationProgress(host);
-    const float checkedProgress = MotionProgress(host, MotionField::Checked);
-    const float pressProgress   = MotionProgress(host, MotionField::Press);
-    const bool focusShown       = HasFocus() || focusProgress > 0.0f;
+    const bool rightToLeft    = IsRightToLeft();
+    const float hoverProgress = ResolveHoverAnimationProgress(host);
+    const float focusProgress = ResolveFocusAnimationProgress(host);
+    // The checked colors; the dot's growth is CheckedPlaceProgress.
+    const float checkedProgress =
+        Detail::PaintedColorProgress(host.GetTheme(), MotionProgress(host, MotionField::Checked), MotionRestProgress(MotionField::Checked));
+    const float pressProgress = MotionProgress(host, MotionField::Press);
+    const bool focusShown     = HasFocus() || focusProgress > 0.0f;
     // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
     const auto resolveWith = [&](float hoverAt, float focusAt)
     {
@@ -6108,7 +6114,9 @@ void RadioButton::Paint(ControlHost& host) const
         // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
         const float dotRadius       = style.dotDiameterDip * 0.5f * dotPlace;
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
-        FillEllipseWithColor(host, innerDot, style.dotFill);
+        // The unselected look has no dot color: where colors never mix, a dot that shrinks away is ink, as the Checkbox's mark.
+        const bool leavingInk = Detail::ColorsNeverMix(host.GetTheme()) && MotionRestProgress(MotionField::Checked) < 0.5f;
+        FillEllipseWithColor(host, innerDot, leavingInk ? style.text : style.dotFill);
     }
 
     DrawTextWithMnemonic(
@@ -7088,7 +7096,8 @@ void PageIndicator::Paint(ControlHost& host) const
         const float radius         = std::lerp(kDotRadiusDip, kSelectedDotRadiusDip, emphasis);
         const D2D1_POINT_2F center = DotCenter(index);
         const D2D1_ELLIPSE ellipse = D2D1::Ellipse(center, radius, radius);
-        const D2D1_COLOR_F fill    = Detail::MixMotionColor(theme.subduedText, theme.accent, emphasis);
+        const D2D1_COLOR_F fill =
+            Detail::MixMotionColor(theme.subduedText, theme.accent, Detail::PaintedColorProgress(theme, emphasis, index == _selectedIndex ? 1.0f : 0.0f));
         FillEllipseWithColor(host, ellipse, fill);
     }
 
