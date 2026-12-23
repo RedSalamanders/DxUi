@@ -2054,6 +2054,157 @@ static void TestWashedSizesCountOnlyInFlight()
     std::cout << "PASS W5.14 a size carried by a wash counts in flight only\n";
 }
 
+// The motions FX11 does not hold, and the two ends of one it does: each counts in flight, from the frame of the change on where the
+// thing is drawn at its old place, and not at rest, nor where nothing is seen to move.
+static void TestMovingThingsCountOnlyInFlight()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "moving things WARP device");
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 100.0f);
+    const D2D1_RECT_F place  = D2D1::RectF(10.0f, 110.0f, 290.0f, 190.0f);
+    using PageTransitionTests::PageView;
+    const auto painted = [](PageView& view, uint64_t stepMs)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        view.view.Controls().Invalidate();
+        view.Advance(stepMs);
+        return scope.Delta().frame.motionOffsetPaints;
+    };
+    const auto settle = [](PageView& view)
+    {
+        for (size_t frame = 0u; frame < 100u; ++frame)
+            view.Advance(16u);
+    };
+    // `change` moves one thing: `expected` paints in the frame of the change and in each of the next three, none before and at rest.
+    const auto counts = [&](PageView& view, const std::string& name, uint64_t expected, const std::function<void()>& change)
+    {
+        settle(view);
+        const uint64_t before = painted(view, 16u);
+        change();
+        const std::array<uint64_t, 4u> moving{painted(view, 0u), painted(view, 16u), painted(view, 16u), painted(view, 16u)};
+        settle(view);
+        const uint64_t rest = painted(view, 16u);
+        std::cout << "W5.14 " << name << ": " << before << " before, " << moving[0] << " " << moving[1] << " " << moving[2] << " " << moving[3]
+                  << " in flight, " << rest << " at rest\n";
+        Check(before == 0u && rest == 0u, ("W5.14 " + name + " counts nothing at rest").c_str());
+        Check(std::ranges::all_of(moving, [expected](uint64_t paints) { return paints == expected; }), ("W5.14 " + name + " counts in flight").c_str());
+    };
+    {
+        PageView view(gpu, bounds);
+        auto* const dots = view.root->AddChild<DxUi::PageIndicator>();
+        dots->SetBounds(place);
+        dots->SetPageCount(4u);
+        counts(view, "PageIndicator dots", 1u, [&] { dots->SetSelectedIndex(2u); });
+    }
+    {
+        PageView view(gpu, bounds);
+        auto* const tabs = view.root->AddChild<DxUi::TabControl>();
+        tabs->SetBounds(place);
+        for (const wchar_t* const title : {L"One", L"Two", L"Three"})
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(title));
+        tabs->SetSelectedIndex(0u);
+        counts(view, "TabControl indicator", 1u, [&] { tabs->SetSelectedIndex(2u); });
+    }
+    // The newest value moves the line of two samples. One sample draws no line: nothing is seen to move.
+    for (const size_t samples : {size_t{2u}, size_t{1u}})
+    {
+        PageView view(gpu, bounds);
+        auto* const graph = view.root->AddChild<DxUi::ThroughputGraph>();
+        graph->SetBounds(place);
+        std::array<DxUi::ThroughputGraphSample, 2u> values{};
+        values[0].value = 10.0;
+        values[1].value = 10.0;
+        graph->SetSamples(std::span(values).first(samples));
+        counts(view,
+               samples == 2u ? "ThroughputGraph line" : "ThroughputGraph with one sample",
+               samples == 2u ? 1u : 0u,
+               [&]
+        {
+            values[samples - 1u].value = 80.0;
+            graph->SetSamples(std::span(values).first(samples));
+        });
+    }
+    // Two things may move: the panel's height and its chevron, the text of a pressed button.
+    const auto countsSome = [&](PageView& view, const std::string& name, uint64_t expected)
+    {
+        const uint64_t inFlight = painted(view, 16u) + painted(view, 16u) + painted(view, 16u);
+        settle(view);
+        const uint64_t rest = painted(view, 16u);
+        std::cout << "W5.14 " << name << ": " << inFlight << " in three frames, " << rest << " at rest\n";
+        Check(inFlight == expected && rest == 0u, ("W5.14 " + name + " counts in flight only").c_str());
+    };
+    {
+        PageView view(gpu, bounds);
+        auto* const button = view.root->AddChild<DxUi::Button>(L"Press");
+        button->SetBounds(D2D1::RectF(10.0f, 120.0f, 200.0f, 152.0f));
+        settle(view);
+        Check(button->OnMouseDown(view.view.Controls(), D2D1::Point2F(30.0f, 136.0f), false, 0u), "W5.14 Button takes the press");
+        countsSome(view, "Button text", 3u); // the first at the place it leaves
+    }
+    {
+        PageView view(gpu, bounds);
+        auto* const expander = view.root->AddChild<DxUi::Expander>(L"More");
+        expander->SetBounds(place);
+        static_cast<void>(expander->SetContent<DxUi::Label>(L"Text"));
+        expander->SetExpanded(false);
+        settle(view);
+        expander->SetExpanded(true);
+        countsSome(view, "Expander", 4u); // both in two of the three
+    }
+    {
+        // The angle is held at the ends of its turn: a spring past one draws the chevron at rest.
+        class Chevron final : public DxUi::Control
+        {
+        public:
+            Chevron()                          = default;
+            Chevron(const Chevron&)            = delete;
+            Chevron& operator=(const Chevron&) = delete;
+            Chevron(Chevron&&)                 = delete;
+            Chevron& operator=(Chevron&&)      = delete;
+            ~Chevron() override                = default;
+            float progress                     = 0.0f;
+            void Paint(DxUi::ControlHost& host) const override
+            {
+                DxUi::DrawDisclosureChevron(
+                    host, GetBounds(), D2D1::SizeF(16.0f, 16.0f), progress, D2D1::ColorF(D2D1::ColorF::White), DxUi::ChevronDirection::Right);
+            }
+        };
+        PageView view(gpu, bounds);
+        auto* const chevron = view.root->AddChild<Chevron>();
+        chevron->SetBounds(D2D1::RectF(10.0f, 120.0f, 42.0f, 152.0f));
+        settle(view);
+        for (const auto& [progress, expected] : {std::pair{0.0f, 0u}, std::pair{0.5f, 1u}, std::pair{1.0f, 0u}, std::pair{1.02f, 0u}, std::pair{-0.02f, 0u}})
+        {
+            chevron->progress = progress;
+            Check(painted(view, 16u) == expected, ("W5.14 a chevron at " + std::to_string(progress) + " counts by the angle it is drawn at").c_str());
+        }
+    }
+    {
+        // A connected element that flies to another place counts beside the pages; one whose two places are the same does not. A page
+        // counts only while it shows.
+        const auto flight = [&](size_t to, bool connected)
+        {
+            PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+            settle(view);
+            view.Change(to, connected);
+            const std::array<uint64_t, 4u> paints{painted(view, 0u), painted(view, 16u), painted(view, 16u), painted(view, 16u)};
+            settle(view);
+            Check(painted(view, 16u) == 0u, "W5.14 a page change counts nothing at rest");
+            std::cout << "W5.14 page change to " << to << (connected ? " connected: " : ": ") << paints[0] << " " << paints[1] << " " << paints[2] << " "
+                      << paints[3] << "\n";
+            return paints;
+        };
+        const auto plain = flight(1u, false), flies = flight(1u, true), stays = flight(0u, true);
+        Check(plain[0] == 0u, "W5.14 the first frame of a page change shows the page that leaves at its place, and no other page");
+        for (size_t frame = 1u; frame < plain.size(); ++frame)
+        {
+            Check(plain[frame] >= 1u && stays[frame] == plain[frame], "W5.14 a connected element that stays at its place does not count");
+            Check(flies[frame] == plain[frame] + 1u, "W5.14 a connected element that flies counts");
+        }
+    }
+    std::cout << "PASS W5.14 moving things count in flight only\n";
+}
+
 // W5.14 over FX11 on the embedded host (Embedded.Tests.ReducedMotionFx11.h).
 static void TestReducedMotionOverFx11()
 {
@@ -2717,6 +2868,7 @@ __declspec(noinline) static int RunFunctionalTests()
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reduced-motion")
     {
         TestWashedSizesCountOnlyInFlight();
+        TestMovingThingsCountOnlyInFlight();
         TestReducedMotionOverFx11();
         return 0;
     }
@@ -3211,6 +3363,7 @@ __declspec(noinline) static int RunFunctionalTests()
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
     TestWashedSizesCountOnlyInFlight();
+    TestMovingThingsCountOnlyInFlight();
     TestReducedMotionOverFx11();
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();

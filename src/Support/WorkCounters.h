@@ -606,7 +606,10 @@ inline void NotePaintDispatch() noexcept
 }
 
 // One paint of one moving thing (W5.14): counted when `away`, drawn at a place, a size or a transform that is not its own because a
-// motion is in flight. A color or an opacity in flight is not counted, nor what follows the pointer.
+// motion is in flight. A color or an opacity in flight is not counted, nor what follows the pointer, nor what is not seen (not
+// drawn, or fully transparent). A thing's own place is where it rests: a loop's traveling band (the ProgressBar's segment, the
+// Grid's marquee) rests at its still phase and counts away from it. What steps through pictures in place (the Grid's spinner and
+// busy glyphs) draws each at its own place, size and angle: not counted.
 inline void NoteMotionOffsetPaint(bool away) noexcept
 {
     Work().frame.motionOffsetPaints += away ? 1u : 0u;

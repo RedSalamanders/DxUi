@@ -1490,7 +1490,7 @@ void DrawDisclosureChevronBox(ControlHost& host,
     }
 
     const DisclosureChevronVisualState visual = ResolveDisclosureChevronVisualState(expandedProgress, collapsedDirection);
-    Detail::NoteMotionOffsetPaint(expandedProgress != 0.0f && expandedProgress != 1.0f); // the Button's, the Expander's and the Tree's
+    Detail::NoteMotionOffsetPaint(visual.rotationDegrees != 0.0f); // drawn turned: the Button's, the Expander's and the Tree's
     if (visual.rotationDegrees == 0.0f)
     {
         DrawChevronGlyphWithOptions(host, rect, visual.direction, color, kTextDrawOptions, glyphBox);
@@ -4852,9 +4852,9 @@ void Button::Paint(ControlHost& host) const
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     const float focusRingOpacity   = Detail::ClampProgress(focusProgress);
     const float disclosureProgress = MotionProgress(host, MotionField::Disclosure);
-    // Only a style that offsets its text pays the second resolution, while a wash is in flight.
-    if ((style.textOffsetXDip != 0.0f || style.textOffsetYDip != 0.0f) &&
-        (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)))
+    // Only a press carries the text's offset: the style at its end is resolved while one is in flight and the policy lets it move.
+    // Where the policy refuses movements the block above has set the offset to that end already.
+    if (pressProgress != MotionRestProgress(MotionField::Press) && Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
     {
         const ButtonVisualStyle ended = resolveWith(hoverRest, focusRest)(MotionRestProgress(MotionField::Press) >= 0.5f, false);
         Detail::NoteMotionOffsetPaint(style.textOffsetXDip != ended.textOffsetXDip || style.textOffsetYDip != ended.textOffsetYDip);
@@ -6705,11 +6705,11 @@ void ProgressBar::Paint(ControlHost& host) const
 
     if (_indeterminate)
     {
-        Detail::NoteMotionOffsetPaint(_motion && ! _motion->sweep.IsAtRest() && Detail::HostMotionPolicy(host).Allows(MotionClass::Loop));
-        const D2D1_RECT_F seg =
-            oriented(ComputeIndeterminateSegmentRect(track, ResolveIndeterminatePhase(Detail::HostMotionPolicy(host), GetShownSweepPhase())));
+        const float phase     = ResolveIndeterminatePhase(Detail::HostMotionPolicy(host), GetShownSweepPhase());
+        const D2D1_RECT_F seg = oriented(ComputeIndeterminateSegmentRect(track, phase));
         if (seg.right > seg.left)
         {
+            Detail::NoteMotionOffsetPaint(_motion && ! _motion->sweep.IsAtRest() && phase != kReducedMotionIndeterminatePhase);
             DrawRoundedRect(host, seg, style.progressFill, style.progressFill, radius);
         }
     }
@@ -7135,6 +7135,9 @@ void PageIndicator::Paint(ControlHost& host) const
             Detail::MixMotionColor(theme.subduedText, theme.accent, Detail::PaintedColorProgress(theme, emphasis, index == _selectedIndex ? 1.0f : 0.0f));
         FillEllipseWithColor(host, ellipse, fill);
     }
+    // The dots' sizes and the focus ring travel with the position, away from the selected dot until it lands.
+    const bool traveling = position != static_cast<float>((std::min)(_selectedIndex, _pageCount - 1u));
+    Detail::NoteMotionOffsetPaint(traveling);
 
     // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
     if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
@@ -7143,6 +7146,7 @@ void PageIndicator::Paint(ControlHost& host) const
         const D2D1_POINT_2F first  = DotCenter(0u);
         const D2D1_POINT_2F center = D2D1::Point2F(first.x + kDotGapDip * position, first.y);
         const float pad            = kSelectedDotRadiusDip + 3.0f;
+        Detail::NoteMotionOffsetPaint(traveling);
         PaintFocusRing(host, D2D1::RectF(center.x - pad, center.y - pad, center.x + pad, center.y + pad), pad, focus);
     }
 }
@@ -7827,7 +7831,6 @@ ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
 
 void ThroughputGraph::Paint(ControlHost& host) const
 {
-    Detail::NoteMotionOffsetPaint(_motion && (! _motion->latest.IsAtRest() || ! _motion->current.IsAtRest()));
     const ThemePalette& palette = host.GetTheme();
     _lastReducedMotion          = ! Detail::ThemeMotionPolicy(palette).ShouldAnimate(); // reported: whether any class of motion is reduced
     _lastHighContrast           = palette.highContrast;
@@ -7877,6 +7880,9 @@ void ThroughputGraph::Paint(ControlHost& host) const
     const bool currentValueMarkerVisible = displayedCurrentValue > 0.0 || _targetCurrentValue > 0.0;
     const double graphMaximum            = currentValueMarkerVisible ? observedMaximum * 1.10 : observedMaximum;
     const double maximum                 = std::max({1.0, _limit, graphMaximum});
+    // A moving value moves the scale of everything drawn by it: counted once, where a line, the bands or the marker are drawn.
+    const bool valuesDrawn = _samples.size() > 1u || _secondarySamples.size() > 1u || currentValueMarkerVisible;
+    Detail::NoteMotionOffsetPaint(valuesDrawn && (displayedLatestValue != _targetLatestValue || displayedCurrentValue != _targetCurrentValue));
 
     if (_limit > 0.0 && _limit <= maximum)
     {
@@ -13249,7 +13255,7 @@ void TabControl::Paint(ControlHost& host) const
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
     // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
     // prepares nothing (a preparation repaints the whole control, the page under the strip included).
-    Detail::NoteMotionOffsetPaint(indicatorMoving && indicator && shownPosition.value() != std::floor(shownPosition.value()));
+    Detail::NoteMotionOffsetPaint(indicatorMoving && indicator && shownPosition.value() != static_cast<float>(_selectedIndex.value()));
     const bool dragChrome = ! indicatorMoving && indicator && IsTabReorderPreviewShown();
     // While tabs glide past it, the selected tab is painted last: its card covers the titles it passes, in either direction.
     const bool selectedLast = indicator && IsReorderGlideInFlight();

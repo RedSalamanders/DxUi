@@ -640,20 +640,20 @@ struct PageTransitionAccess::Impl final
                 D2D1_RECT_F dest  = frame.outgoingShot.rectDip;
                 dest.left += shift;
                 dest.right += shift;
-                Detail::NoteMotionOffsetPaint(sample.outgoingOffset != 0.0f);
+                Detail::NoteMotionOffsetPaint(sample.outgoingOffset != 0.0f && sample.outgoingOpacity > 0.0f);
                 DrawSnapshot(dc, *frame.outgoingShot.bitmap, dest, sample.outgoingOpacity, bounds);
             }
         }
         else if (outgoingLive)
         {
-            Detail::NoteMotionOffsetPaint(! overlay && sample.outgoingOffset != 0.0f);
+            Detail::NoteMotionOffsetPaint(! overlay && sample.outgoingOffset != 0.0f && sample.outgoingOpacity > 0.0f);
             PaintLive(host, dc, bounds, *outgoingLive, sample.outgoingOffset, sample.outgoingOpacity, source, overlay);
             if (! alive())
                 return false;
         }
         if (incoming)
         {
-            Detail::NoteMotionOffsetPaint(! overlay && sample.incomingOffset != 0.0f);
+            Detail::NoteMotionOffsetPaint(! overlay && sample.incomingOffset != 0.0f && sample.incomingOpacity > 0.0f);
             PaintLive(host, dc, bounds, *incoming, sample.incomingOffset, sample.incomingOpacity, target, overlay);
             if (! alive())
                 return false;
@@ -664,7 +664,9 @@ struct PageTransitionAccess::Impl final
         Debug::Perf::Scope connectedPaintPerf(L"dxui.animation.connected_overlay.paint");
         connectedPaintPerf.SetValue0(static_cast<uint64_t>((std::clamp)(sample.flightProgress, 0.0f, 2.0f) * 1000.0f));
         const D2D1_RECT_F rect = sample.rect;
-        Detail::NoteMotionOffsetPaint(sample.flightProgress != 1.0f);
+        const D2D1_RECT_F& own = frame.targetRect; // where the element rests: away from it only where its two places differ
+        Detail::NoteMotionOffsetPaint(sample.flightProgress != 1.0f &&
+                                      (rect.left != own.left || rect.top != own.top || rect.right != own.right || rect.bottom != own.bottom));
         if (sourceShown && sample.fade < 1.0f)
         {
             // The snapshot's pixels (whole device pixels around the source) mapped as the source rectangle is, then moved onto

@@ -2841,6 +2841,45 @@ void TestGridTickReturnsTrueForIndeterminateMarquee()
     host.SetRoot(std::move(owned));
 
     Require(grid.Tick(host, 0u), "indeterminate marquee grid requests animation ticks");
+
+    // W5.14: on a window that paints, the band counts as away from its place while the loop moves it, not where it rests.
+    {
+        AttachedHostWindow window;
+        window.Host().DebugSetAnimationClockForTest(1'000u);
+        window.Host().SetTheme(theme);
+        auto root     = std::make_unique<Panel>();
+        Grid& painted = *root->AddChild<Grid>();
+        painted.SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 180.0f));
+        painted.SetModel(&model);
+        window.Host().SetRoot(std::move(root));
+        ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+        const auto paints = [&window]
+        {
+            Require(window.Host().RenderInitialFrameForShow(), "prepare the marquee grid");
+            WindowHostBitmapCapture picture{};
+            const DxUi::Detail::WorkCounterScope scope;
+            Require(window.Host().DebugCaptureBitmap(picture), "paint the marquee grid");
+            return scope.Delta().frame.motionOffsetPaints;
+        };
+        static_cast<void>(paints());
+        static_cast<void>(window.Host().DebugAnimationTickForTest(1'000u)); // the loop begins here: 2,000 ms, still at its middle
+        for (const uint64_t elapsed : {300u, 700u, 1'300u, 1'700u})
+        {
+            window.Host().DebugSetAnimationClockForTest(1'000u + elapsed);
+            static_cast<void>(window.Host().DebugAnimationTickForTest(1'000u + elapsed));
+            Require(paints() == 1u, "a marquee cell's traveling band counts once per paint");
+        }
+        ThemePalette still  = theme;
+        still.reducedMotion = true;
+        for (const MotionMode form : {MotionMode::Reduce, MotionMode::Remove})
+        {
+            still.reducedMotionForm = form;
+            window.Host().SetTheme(still);
+            static_cast<void>(paints());
+            Require(paints() == 0u, "a still marquee cell counts nothing");
+        }
+        window.Host().SetRoot(nullptr);
+    }
     host.SetRoot(nullptr); // before the model it reads goes
 }
 

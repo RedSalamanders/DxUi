@@ -6453,6 +6453,7 @@ void Grid::Paint(ControlHost& host) const
                         }
                         if (fillRect.right > fillRect.left)
                         {
+                            Detail::NoteMotionOffsetPaint(cellAnimates && loopPhase != kStillMarqueePhase);
                             const D2D1_ROUNDED_RECT fillRounded = D2D1::RoundedRect(fillRect, 4.0f, 4.0f);
                             if (auto* brush = host.GetSolidBrush(progressStyle.fill))
                             {
