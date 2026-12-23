@@ -3624,12 +3624,13 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 reads. The caret is given back by the fourth worker and a test reaches the branch; the rich title
                 tooltip is not given back (its text and its owner are erased by then); the override that swallows the
                 detach is not made.
-              - [ ] Low, OLDER: `ControlHost::SetRoot` is not protected when the host is destroyed while the new root
+              - [x] Low, OLDER: `ControlHost::SetRoot` is not protected when the host is destroyed while the new root
                 joins; the library overrides that read the control after their base call (the earlier review's point,
                 now verified by reading: `ColorPicker`, `ProgressBar`, and the sites of `TagPicker`, `MenuBar`,
                 `ComboBox`, `TextField`, `Grid` and `Tree` that release a motion at the next tick);
                 `ScrollPanel::ApplyScrollMotion` reads its extent after a repaint request and before its lifetime
-                check. Not made by the fourth worker.
+                check. Not made by the fourth worker. Moved to the plan of older faults (`F2` of
+                `OlderFaultsFollowUp_2026-12-23.md`) on the developer's decision of 23 December 2026.
               - Suspected only: a scroller released from a host's end stops its fling against another clock (after an
                 embedded host's detach). Reached by no test: the "stays" branch, the release of a walk whose container
                 stands on another live host, a native window host (every test is on the embedded host), a retired page
@@ -3667,7 +3668,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 on a native window host; the second pass of `AttachPagesWhole`. Not read: the retired root of the
                 active paint tree, the popups' and the menus' contents. Branches no test reaches: a held child
                 destroyed by its own detach; a move whose control is gone; a leaving page that starts another
-                transition or destroys the `PageHost`; the caret's second lifetime check.
+                transition or destroys the `PageHost`; the caret's second lifetime check. Of these, the ones older than
+                this work (`SetRoot`, the overrides, `ScrollPanel::ApplyScrollMotion`, what was not read, a test on a
+                native window host) are logged in the plan of older faults (`F2`); the others stay here.
             - [ ] A third independent review by reading (23 December 2026, nothing built or run) said "integrate with
               follow-up": the walk, the held children and the transition's order hold in the ordinary cases (no child
               attached twice, none leaked or destroyed twice); no regression in an add, a removal, a clear, a page
@@ -4380,7 +4383,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               to say in the text); the releases of the `Toggle`, `Checkbox` and `RadioButton` press rows; the token of
               the travel a release starts. Made by the third worker: the `TagPicker`'s inner hover. Not made: the three
               others, and the temporary faults asked above (its fourth commit, tests only, was not started).
-            - [ ] Low to medium, OLDER (since the first import, on `main` too), the cause verified by the review: a
+            - [x] Low to medium, OLDER (since the first import, on `main` too), the cause verified by the review: a
               control loses its hover after a click on a window. The host releases its own capture at the button's
               release and its handler of the capture change ends the hover whatever took the capture; nothing hovers
               the control again before the next pointer move. A user sees a button stop looking hovered right after a
@@ -4392,7 +4395,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               has not moved", on its branch `pm2/high-contrast-colors-land-3`) and HELD by the conductor: it is NOT on
               this branch. An independent review of it (below) found three medium points, and it changes the window
               host's hover for every application. Whether it is finished here or in a later plan waits for the
-              developer's answer on older faults.
+              developer's answer on older faults. Decided by the developer on 23 December 2026 ("Yes, follow-up plan"):
+              it is finished after the merge. Moved, with its branch and its review, to the plan of older faults (`F1`
+              of `OlderFaultsFollowUp_2026-12-23.md`).
             - [ ] Older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered `TextField`
               or `ComboBox` mixes its border and its fill a little toward the focus and hover colours). The rule was
               decided for fades, and the follow-up words its text for changes.
@@ -4426,32 +4431,32 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - The new `TagPicker` test checks the first frame, the ticks and the starts, not the count of landings (the
               review). A sentence of the new texts rests on reading only: a theme turn away from High Contrast in
               mid-travel gives the travel its in-between colours back.
-          - [ ] The hover kept after a click, HELD (see above). An independent review by reading (23 December 2026,
+          - [x] The hover kept after a click, HELD (see above). An independent review by reading (23 December 2026,
             nothing built or run) said "integrate with follow-up": the flag that marks the host's own capture release
             cannot go stale, no real input state is read (the last message's state is used), the host, the window and
             the controls are tested again after each call that can run the application, and the motion catalog is not
             weaker (a release expects exactly its landings on both hosts). Its points, none checked by the conductor in
-            the code yet:
-            - [ ] Medium, new: a hover change that the leaving control's own callback interrupts counts as done. Press
-              on A, release over B; A's hover callback changes a visibility, bounds or the tree; the hover update
-              returns early with A still recorded as hovered, and the handler skips its cleanup: A gets no mouse-leave,
-              B is not hovered, and the next move tells A that its hover ended a second time. Before, the hover ended
+            the code yet: Moved with these points to the plan of older faults (`F1`), which carries their boxes.
+            - Medium, new: a hover change that the leaving control's own callback interrupts counts as done. Press on
+              A, release over B; A's hover callback changes a visibility, bounds or the tree; the hover update returns
+              early with A still recorded as hovered, and the handler skips its cleanup: A gets no mouse-leave, B is
+              not hovered, and the next move tells A that its hover ended a second time. Before, the hover ended
               completely.
-            - [ ] Medium, new effect, read and not reproduced: a touch tap that reaches the host as promoted mouse
-              messages (an application whose window procedure does not forward the pointer messages) can leave the
-              control hovered after the finger lifts. Contacts the host routes itself are safe.
-            - [ ] Medium, new, a test: the test of a capture taken by another window keeps the button down in its three
+            - Medium, new effect, read and not reproduced: a touch tap that reaches the host as promoted mouse messages
+              (an application whose window procedure does not forward the pointer messages) can leave the control
+              hovered after the finger lifts. Contacts the host routes itself are safe.
+            - Medium, new, a test: the test of a capture taken by another window keeps the button down in its three
               cases, so the conditions "the host's own release" and "no other window" could be dropped and it would
               still pass.
-            - [ ] Low, new on a window: the `Tree`'s hovered row stays where a reorder drag began, away from the
-              pointer, until a move (the leave at the release used to clear it); the same for the `Grid`'s hovered
-              column after a header reorder or a column resize. A `TabControl` close button: the release no longer
-              clears the hovered tab and a removal does not adjust it, so the tab that takes the index looks hovered. A
-              `Button` that its click moves stays hovered away from the pointer; one whose click opens a drop-down or a
-              modal dialog keeps its hover until Windows reports the leave. Suspected: a release over a child window
-              that covers the client area.
-            - [ ] Low, texts of the held commit: the hover ends "on `WM_CANCELMODE`" is false without a capture; "when
-              a touch or pen contact lifts" is false for the promoted tap; the fragment's "hovered at once, without
+            - Low, new on a window: the `Tree`'s hovered row stays where a reorder drag began, away from the pointer,
+              until a move (the leave at the release used to clear it); the same for the `Grid`'s hovered column after
+              a header reorder or a column resize. A `TabControl` close button: the release no longer clears the
+              hovered tab and a removal does not adjust it, so the tab that takes the index looks hovered. A `Button`
+              that its click moves stays hovered away from the pointer; one whose click opens a drop-down or a modal
+              dialog keeps its hover until Windows reports the leave. Suspected: a release over a child window that
+              covers the client area.
+            - Low, texts of the held commit: the hover ends "on `WM_CANCELMODE`" is false without a capture; "when a
+              touch or pen contact lifts" is false for the promoted tap; the fragment's "hovered at once, without
               waiting for a move" is false for a `ScrollPanel`'s child, a row or a tab, and "stays hovered while the
               pointer is still on it" is too strong.
             - In the worker's log on the code before, the line of a third failing test ("a pressed finger hovers its
@@ -5153,14 +5158,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 gives the whole result; `Grid::OnMouseUp` answers false, not true, for a right release during a drag; a
                 right click no longer clears a left gesture whose own release never arrived (a lost capture still ends
                 it).
-              - [ ] Open, to put to the developer: a right PRESS over a row during a left drag still selects that row
+              - [x] Open, to put to the developer: a right PRESS over a row during a left drag still selects that row
                 and asks for its context menu, and a real menu takes the capture and so ends the drag. The `TabControl`
-                ignores that press. The decision named the release, so the press is left as it was.
+                ignores that press. The decision named the release, so the press is left as it was. Logged as a
+                decision in the plan of older faults (`F4` of `OlderFaultsFollowUp_2026-12-23.md`).
               - The worker's reading of every other control, nothing changed: the `Tree` cancels a row press, a reorder
                 drag and a single-click invoke at a right release, and already at the right press, as its specification
                 asks; the menu popup ends a scroll thumb drag at either button's release, and a right release over a
                 slider item invokes the stop under the pointer (read in the code, no menu suite run); every other
-                control leaves a left gesture alone.
+                control leaves a left gesture alone. Logged with it (`F4`).
         - [ ] Built by a fourth worker and picked onto this branch on 23 December 2026, five commits (`0246295e9`,
           `98c7ae684`, `648857e4f`, `d9eb86f4c`, `dd5294d9c`: "Start no tab gesture on a tab that is hidden or gone
           once the press has run the application", "Do nothing at a release whose own capture message disabled or hid

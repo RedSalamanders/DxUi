@@ -9,6 +9,8 @@ owner, and a `git show` recovery command.
 
 - **ACTIVE**: [Audit simplifications](AuditSimplifications_2026-12-22.md) — HIGH PRIORITY, the next plan to run once performance and motion part 2 is merged: the seven refactorings that the two red-team audits of 21 December 2026 proposed beside their findings (one set of keyed motion slots, one rows glide for the `Grid` and the `Tree`, one motion box in the public header, the Windows includes of the public headers, and three on the rich text page flow), none started.
 
+- **ACTIVE**: [Older faults found while reviewing part 2](OlderFaultsFollowUp_2026-12-23.md) — to run once performance and motion part 2 is merged, after the audit simplifications: the faults that the reviews of the part 2 branch found and that `main` has too (a hover lost after a click on a window, built and held on its own branch; host changes inside a callback; two decisions on the right button and on a host destroyed in its own dispatch)
+
 - **ACTIVE**: [Remaining work and qualification](RemainingWork_2026-11-04.md) — the general DxUi execution and qualification ledger, with a verified checkpoint, ordered tasks and deferred decisions.
 
 - **ACTIVE**: [Performance and motion, part 2: motion and scale](PerformanceAndMotionPart2_2026-12-13.md) — what remains of the performance and motion plan of 13 November 2026 (now under Done), closed on 13 December 2026 with what was built, apart from the compositor: the close-out of items built in part (`W5.4`, `W5.5`, `W5.6`, `W5.12`, `W5.13`, `W10.1`, `W10.3`) and the `W0.10` judged scroll run, with the checks owed across them; and the items not started (`W5.14`, `W5.15`, the conditional `W10.4`) with the `TabControl` tab drag picture. Item numbers are kept from the first plan.

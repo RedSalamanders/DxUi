@@ -1,0 +1,165 @@
+# Older faults found while reviewing performance and motion part 2, 23 December 2026
+
+Status: ACTIVE — **to run after performance and motion part 2 is merged, after the audit simplifications.** Created
+on 23 December 2026 on the developer's decision ("Yes, follow-up plan", in answer to "Should older faults that reviews
+find, present on main too, go to a follow-up plan?"). The independent reviews of the part 2 branch found faults that
+this branch did not introduce: they are on `main` too. Correcting each on the branch kept moving its close, and each
+correction changed behaviour for every application. They are logged here instead, with what is known of each, so that
+none is lost. None is started, except `F1`, which is built on a branch of its own and held. A ticked item is
+implemented; an unticked item is not.
+
+- **What stays on the part 2 branch**: every fault that branch introduced, and everything the developer decided for
+  it. A review finding marked "new" in the part 2 plan is not moved here.
+- **Priority and start**: medium, below the [audit simplifications](AuditSimplifications_2026-12-22.md), which the
+  developer named the next plan to run; the order between the two is the conductor's proposal and the developer's to
+  change. This plan is committed on the part 2 branch so that it merges with that code. No item starts on a `main` that
+  lacks that branch: `F1` and `F2` are written against its code.
+- **Rule for every item**: a fault is first shown by a test that fails on the unchanged code (kept as a log), then
+  corrected; a correction that changes what an application sees gets an independent review before it is called done;
+  the suites it touches pass in Debug, in Release and under the sanitizer.
+- **Owning contracts**: [input and accessibility](../../UI/UI_InputAndAccessibility.md),
+  [controls and layout](../../UI/UI_ControlsAndLayout.md) and [validation](../../Testing/Testing_Validation.md).
+- **Coordinated plans**: [performance and motion, part 2](PerformanceAndMotionPart2_2026-12-13.md), which records
+  where each item was found and what was read; [audit simplifications](AuditSimplifications_2026-12-22.md);
+  [remaining work](RemainingWork_2026-11-04.md), the general ledger.
+- **Where the text comes from**: the reviews by reading of 23 December 2026 and the workers' reports of that day, as
+  the part 2 plan records them. A point said "read" was read in the code by a reviewer and not reproduced; the
+  conductor has not verified the points of `F1` in the code. Line numbers have moved since: this plan names files,
+  types and functions only.
+
+## Order of work
+
+`F1` first: it is the one a user sees, and it is already built. `F2` next (reads of freed memory, each reached only
+when an application destroys a host or moves a control inside a callback). `F3`, `F4` and `F7` wait for a decision.
+`F5` and `F8` are verified before anything is changed. `F6` is a test.
+
+## Items
+
+- [ ] **F1 A control keeps its hover when a click ends under a pointer that has not moved.** Medium.
+  - **Today, on `main` too, since the first import**: after a click on a window, the clicked control stops looking
+    hovered until the pointer next moves. The window host releases its own mouse capture at the button's release, and
+    its handler of the capture change ends the hover whatever took the capture; nothing hovers the control again
+    before the next move. In High Contrast the look now drops in one frame instead of fading. An embedded host gets no
+    such message and keeps the hover. No text says it is intended.
+  - **Built and held**: one commit, "Keep a control hovered when a click ends under a pointer that has not moved", on
+    the local branch `pm2/high-contrast-colors-land-3` (`0147bc453`; eight files; fragment
+    `Changes/2026-12-23-hover-kept-after-click.md`). It is NOT on the part 2 branch. `ReleaseMouseCapture` marks the
+    capture message it causes itself; the handler then resolves the hover again at the pointer's place when no mouse
+    button is down, the mouse was last inside the client area, no contact is pressed or hovering and no reset runs.
+    The motion catalog's press rows then expect exactly their landings at a release on both hosts. By the worker's
+    logs its two new window tests fail by name on the code before, and ten suites pass in Debug with it.
+  - **Its independent review (by reading, nothing built or run) said "integrate with follow-up"**: the mark cannot
+    go stale, no real input state is read, the host, the window and the controls are tested again after each call
+    that can run the application, and the catalog is not weaker. To do before it lands:
+    - [ ] Medium: a hover change that the leaving control's own callback interrupts counts as done. Press on A,
+      release over B; A's hover callback changes a visibility, bounds or the tree; the hover update returns early with
+      A still recorded as hovered and the handler skips its cleanup: A gets no mouse-leave, B is not hovered, and the
+      next move tells A a second time that its hover ended. Before the commit the hover ended completely. To build:
+      the hover update reports whether it completed; on an interruption with the same live host, resolve once more
+      or finish the leave.
+    - [ ] Medium, read and not reproduced: a touch tap that reaches the host as promoted mouse messages (an
+      application whose window procedure does not forward the pointer messages) can leave the control hovered after
+      the finger lifts. To build: a mouse message whose extra information names touch or pen counts as away.
+    - [ ] Medium, a test: the test of a capture taken by another window keeps the button down in its three cases, so
+      the conditions "the host's own release" and "no other window" could be dropped and it would still pass. To add:
+      a capture lost to another window after the button is up.
+    - [ ] Low: the `Tree`'s hovered row stays where a reorder drag began until a move, and the `Grid`'s hovered
+      column after a header reorder or a column resize (the leave at the release used to clear them): clear the row
+      or column hover when the drag starts, as the `TabControl` does. A `TabControl` close button: a removal does
+      not adjust the hovered tab, so the tab that takes the index looks hovered: resolve the hover again after the
+      removal. A `Button` that its click moves stays hovered away from the pointer; one whose click opens a
+      drop-down or a modal dialog keeps its hover until Windows reports the leave. Suspected only: a release over a
+      child window that covers the client area.
+    - [ ] Low, its texts: the hover ends "on `WM_CANCELMODE`" is false without a capture; "when a touch or pen
+      contact lifts" is false for the promoted tap; the fragment's "hovered at once, without waiting for a move" is
+      false for a `ScrollPanel`'s child, a row or a tab, and "stays hovered while the pointer is still on it" is too
+      strong.
+    - [ ] Tests: in the worker's log on the code before, a third failing line comes from a check that the final test
+      no longer holds, so no log shows the added touch check passing before the change; two of the new tests pass on
+      the code before (guards). Not tested: the window destroyed in a callback, the leave tracking armed again, the
+      right button, a `ScrollPanel`'s children.
+  - **Gate**: the review's three medium points corrected and seen failing first; `WindowHost`, `Animation`, `Control`,
+    `NewControls`, `Accessibility`, `Grid`, `Tree` and the control motion catalog pass in the three configurations; a
+    second review of the finished change.
+
+- [ ] **F2 Host changes: the exposures older than part 2.** Medium to low.
+  - **Context**: part 2 made a control's change of host survive an application that destroys a host, or moves the
+    control again, while the change runs (`Detail::HostChange`, `Detail::ReleaseHostChanges`). Before it these
+    sequences read freed memory. The reviews named places of the same kind that part 2 did not reach; each needs a
+    host destroyed, or a control moved, inside a callback, which the hosting guide tells an application not to do.
+  - [ ] `ControlHost::SetRoot` is not protected when the host is destroyed while the new root joins.
+  - [ ] The library's overrides of the host change that read the control after their base call: `ColorPicker`,
+    `ProgressBar`, and the sites of `TagPicker`, `MenuBar`, `ComboBox`, `TextField`, `Grid` and `Tree` that release a
+    motion at the next tick (verified by reading by a review).
+  - [ ] `ScrollPanel::ApplyScrollMotion` reads its extent after a repaint request and before its lifetime check.
+  - [ ] `Panel::ClearChildren`: a child it holds that the detach callback of ANOTHER child deletes is read
+    afterwards, with or without a destroyed host (read by the last worker of the host changes; a child deleted by
+    its own detach is covered by part 2).
+  - [ ] Not read at all for the same exposure: the retired root of the active paint tree, the popups' and the menus'
+    contents.
+  - [ ] Every test of a host change is on the embedded host: one on a native window host.
+  - **Gate**: each point shown by a test under the sanitizer before its correction, or reported as read only with
+    the reason no test can show it; no cost added to a paint, a tick, a layout pass or an ordinary add or removal.
+
+- [ ] **F3 A host destroyed inside the callback of an input it is dispatching.** Low. DECISION.
+  - **Today**: the host reads itself after the control returns (the window host after the control's release handler;
+    the embedded host's release path). The input specification says so as a rule since part 2: the application MUST
+    keep a dispatching host alive until its dispatch has returned, also when the control has moved to another host
+    meanwhile.
+  - **To decide**: keep the rule (nothing to build), or make each host test its own life after every callback of a
+    dispatch. The second touches every input path of both hosts and needs its own design.
+
+- [ ] **F4 The right button during a left-button gesture, outside the `TabControl` and the `Grid`'s release.** Low.
+  DECISION.
+  - **Today**: the developer decided on 23 December 2026 that a `Grid` gesture ignores a right-button release, as the
+    `TabControl` does. Read by that work, nothing changed: a right PRESS over a `Grid` row during a left drag still
+    selects that row and asks for its context menu, and a real menu takes the capture and so ends the drag (the
+    `TabControl` ignores that press); the `Tree` cancels a row press, a reorder drag and a single-click invoke at a
+    right press and at a right release, as its specification asks; the menu popup ends a scroll thumb drag at either
+    button's release, and a right release over a slider item invokes the stop under the pointer (read in the code, no
+    menu suite run).
+  - **To decide**: one rule for every control (a left gesture ends at the left release only, and a right press
+    during it does nothing), or each control as it is.
+
+- [ ] **F5 The `Grid`'s indeterminate marquee in right-to-left.** Low. To verify first.
+  - **Seen by reading, not tested**: the marquee's fill is pinned to the right edge of its track in right-to-left, so
+    its band may change width instead of travelling.
+  - **First step**: a capture of the marquee at three phases in right-to-left; only then a correction.
+
+- [ ] **F6 A second touch contact during a tab press.** Low. A test.
+  - No test presses a tab with one finger and lands a second contact before the release; the reviews of the tab
+    gestures named it as not reached.
+
+- [ ] **F7 Colours of a High Contrast theme that are not system colours.** Medium. DECISION.
+  - **Today**: the developer decided on 23 December 2026 that a hovered `TextField` or `ComboBox` in High Contrast
+    takes whole colours only, and part 2 builds that for the field's own fill and outlines. The worker that built it
+    listed, by reading `src/Controls/DxUi.Theme.cpp` and not in pictures, what else a High Contrast theme shows that
+    is a mix; nothing of it was changed:
+    - the palette `MakeThemePalette` builds: the surface, the header, `border`, `gridLine`, `borderDefault`,
+      `borderStrong`, `subduedText`, `disabledText`, `buttonFill`, `inputFill`, `inputBorder`, `buttonBorder`,
+      `buttonHotFill`, `buttonPressedFill`, `headerHovered`, `headerPressed`, the tooltip background and
+      `focusStroke` are derived (in the gallery's black theme `inputFill` is about (0.06, 0.07, 0.08), not black);
+      `hoverFill` and `pressedFill` are the focus stroke at 30% and 38% opacity;
+    - every disabled look (`TextField`, `ComboBox`, `Button`, `Toggle`, `Checkbox`, `RadioButton`, `ColorSwatch`):
+      the window colour mixed with the part's own, from 42% to 78%;
+    - hover and press outside the two fields: the `Button`'s border (16 to 24%), the `Toggle`'s row fill, the
+      `Checkbox`'s and the `RadioButton`'s backplate, the `ColorSwatch`'s fill and border; inside a `TextField`, the
+      clear and the reveal buttons under the pointer (the translucent hover and press fills over the field's fill,
+      found by the review of the hovered fields);
+    - looks at rest: the `Toggle`'s track, its border and its knob border, the checked `Checkbox`'s and
+      `RadioButton`'s border, the `ColorSwatch`'s sample border, the `ProgressBar`'s track, the toolbar separator,
+      the tooltip border, the `Grid`'s group fill, progress track and swatch border, the list icon, a `ComboBox`
+      Window button's border while its list is open;
+    - seen by a text search and not followed: the button chevron, the `Slider`'s thumb chrome and disabled fill, the
+      `TagPicker`'s remove mark, two places of the editor controls, the `Grid`'s alternate and hovered rows, the
+      menu and popup materials.
+  - **To decide**: whether a High Contrast palette holds system colours only (it changes the look of every control in
+    High Contrast, and each state then needs a whole colour that still tells it from the others), or only named
+    states are made pure, or the derived colours stay.
+  - **First step, whatever is decided**: the gallery's High Contrast sheets read colour by colour, so that the list
+    above is checked in pictures.
+
+- [ ] **F8 A disabled Modern `ComboBox` under the pointer shows its hover backplate.** Low. To verify first.
+  - **Read by the review of the hovered fields, not reproduced**: `ResolveComboBoxVisualStyle` gives a disabled
+    Modern box the hot fill of its drop button while the pointer is over it, in every theme.
+  - **First step**: a test on the resolved style, then a capture; only then a correction.
