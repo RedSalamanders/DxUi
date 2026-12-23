@@ -379,17 +379,16 @@ and the tab drag picture. Two items that edit the same source file do not run at
           and 54 frames at 30, 60, 144 and 240 Hz); every suite but `Embedded` whole in Debug (that one
           stopped at the paste test, which `main` has corrected since); `Rendering` whole and the named
           tests of `Animation` and `WindowHost` in Release.
-        - [ ] The conductor's runs (`a199d4e30`, 20 December 2026), in Debug: the suites `TextField`,
-          `ReadOnly`, `ComboBox`, `NewControls`, `MultilineText`, `Accessibility`, `Animation`, `Control`,
-          `Theme` and `Rendering` pass whole. `Embedded` FAILS at `TestTickDirtying`, which the failing
-          paste test had hidden from the worker's runs: it focuses a `TextField` with motion on and asks
-          that a tick inside the caret's blink phase repaints nothing, and the focus look now moves
-          during its first frames. That is the change, not a fault of it. Corrected in the test the same
-          day: it runs in High Contrast, where the focus look lands at once, and asks the same of the
-          caret. Not run yet with the correction.
-          In Release, the same round: the suites `TextField`, `EditorControls`, `Tree`, `Animation` and
-          `Rendering` pass whole (the catalog: 57 rows in three themes, 169 runs, 0 failed); `Embedded`
-          stops at the same test.
+        - [x] The conductor's runs (`a199d4e30`, 20 December 2026), in Debug: the suites `TextField`, `ReadOnly`,
+          `ComboBox`, `NewControls`, `MultilineText`, `Accessibility`, `Animation`, `Control`, `Theme` and `Rendering`
+          pass whole. `Embedded` FAILS at `TestTickDirtying`, which the failing paste test had hidden from the worker's
+          runs: it focuses a `TextField` with motion on and asks that a tick inside the caret's blink phase repaints
+          nothing, and the focus look now moves during its first frames. That is the change, not a fault of it.
+          Corrected in the test the same day: it runs in High Contrast, where the focus look lands at once, and asks
+          the same of the caret. Not run yet with the correction. In Release, the same round: the suites `TextField`,
+          `EditorControls`, `Tree`, `Animation` and `Rendering` pass whole (the catalog: 57 rows in three themes, 169
+          runs, 0 failed); `Embedded` stops at the same test. Reconciled on 23 December 2026: the `Embedded` program
+          passes with the corrected test (`e25224f22`), as the bullet below says.
         - [x] With the corrected test (`e25224f22`, the conductor's next round the same day): `Embedded`
           passes whole in Debug and in Release.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
@@ -517,9 +516,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           77,559), which need the popup's shadow and backdrop extents not to depend on the clip inside
           the pane, or the popup on a surface of its own (`W5.9`); it would also lift the limit under
           Mica and Acrylic.
-        - [ ] Noted: this highlight lands at once in High Contrast (two system colours, no colour in
-          between), where the `Tree`'s and the `Grid`'s row hover fade: one more difference for the
-          High Contrast decision of `W5.14`.
+        - [x] Noted: this highlight lands at once in High Contrast (two system colours, no colour in between), where
+          the `Tree`'s and the `Grid`'s row hover fade: one more difference for the High Contrast decision of `W5.14`.
+          Reconciled on 23 December 2026: no longer a difference: every state colour lands at once in High Contrast
+          since `e6656614a`.
       - [x] The `TagPicker` frame: on this branch since 21 December 2026, in five commits by five workers
         (`df4449df6` to `ae3ea818b`), after the `ColorSwatch` correction its last test needed (`240c62633`).
         A first worker wrote it and stopped at its budget: one hover progress of the
@@ -549,20 +549,19 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - [ ] Not corrected: at a reset of the interaction state with the inner box hovered or focused,
           the box's own fields move (the `ComboBox` has no landing for a reset) and the frame follows.
           No model and no callback is involved. To decide with the `ComboBox`: land or leave.
-        - [ ] Its landings test FAILS at one case, in the frame verifier: after a picker is removed from
-          a `StackPanel` whose layout transition is on, one row stays on screen in frames whose region
-          does not cover it (472 pixels, row 67). The conductor first read it as the panel's picture of
-          a removed child: WRONG. A third worker found the cause the same day, with runs kept as logs
-          (the conductor read the code: it is as said): neither the panel nor the picker, but the
-          scene's second child, a `ColorSwatch` given no extent. The panel lays it out with a height of
-          0, and `ColorSwatch::Paint` draws its inner swatch at its bounds shrunk by 4 DIP with no
-          guard: under 8 DIP the rectangle turns inside out and is drawn up to 4 DIP outside the
-          bounds, one DIP beyond the 3 DIP a region frame grants a control. The row is there before
-          the removal; nothing repaints it once the swatch glides away. The same scene fails with a
-          `Button` or a `TextField` in place of the picker, passes with a swatch of 40 DIP and passes
-          with no swatch (the removed child's picture alone repaints as it must). `main` has the
-          same line. Corrected on this branch the same day (`240c62633`; the entry and the measure of
-          the other controls are under "Checks owed across items"). The landing case kept its scene.
+        - [x] Its landings test FAILS at one case, in the frame verifier: after a picker is removed from a `StackPanel`
+          whose layout transition is on, one row stays on screen in frames whose region does not cover it (472 pixels,
+          row 67). The conductor first read it as the panel's picture of a removed child: WRONG. A third worker found
+          the cause the same day, with runs kept as logs (the conductor read the code: it is as said): neither the
+          panel nor the picker, but the scene's second child, a `ColorSwatch` given no extent. The panel lays it out
+          with a height of 0, and `ColorSwatch::Paint` draws its inner swatch at its bounds shrunk by 4 DIP with no
+          guard: under 8 DIP the rectangle turns inside out and is drawn up to 4 DIP outside the bounds, one DIP beyond
+          the 3 DIP a region frame grants a control. The row is there before the removal; nothing repaints it once the
+          swatch glides away. The same scene fails with a `Button` or a `TextField` in place of the picker, passes with
+          a swatch of 40 DIP and passes with no swatch (the removed child's picture alone repaints as it must). `main`
+          has the same line. Corrected on this branch the same day (`240c62633`; the entry and the measure of the other
+          controls are under "Checks owed across items"). The landing case kept its scene. Reconciled on 23 December
+          2026: corrected (`240c62633`); the test and the suites pass, as the bullets below say.
         - [x] A fourth worker (runs and figures only, no library change) took what was missing, the same
           day, as one more commit on its own branch (its logs read by the conductor for the failing
           line; the rest by its report): the code is formatted; the pixels at rest are equal to the
@@ -963,14 +962,14 @@ and the tab drag picture. Two items that edit the same source file do not run at
             publications), the same in Debug, in Release and under the sanitizer. Both repaints are
             declared, and each is made last, after the block is written or released. Its runs: the
             suites `Tree` and `Accessibility` in Debug; the glide's tests in the three configurations.
-          - [ ] Open, read and not tested: six callers of the landing (`SetModel`, `OnEnabledChanged`,
-            `NotifyDataChanged`, the expand or collapse, `OnMouseLeave`, `OnCaptureLost`) go on using the
-            `Tree` after the landing's repaint request. The embedded host's callback says that "direct
-            setters may notify immediately" and that it "may retire or replace retained controls"
-            (`include/DxUi/Embedded.h`). Whether a control can be destroyed inside its own setter that
-            way is not established; the `Grid`'s landings have the same shape. No test runs the
-            application's code inside a glide's repaint request (the worker found no seam for it). An
-            independent review of both glides has the question since 21 December 2026.
+          - [x] Open, read and not tested: six callers of the landing (`SetModel`, `OnEnabledChanged`,
+            `NotifyDataChanged`, the expand or collapse, `OnMouseLeave`, `OnCaptureLost`) go on using the `Tree` after
+            the landing's repaint request. The embedded host's callback says that "direct setters may notify
+            immediately" and that it "may retire or replace retained controls" (`include/DxUi/Embedded.h`). Whether a
+            control can be destroyed inside its own setter that way is not established; the `Grid`'s landings have the
+            same shape. No test runs the application's code inside a glide's repaint request (the worker found no seam
+            for it). An independent review of both glides has the question since 21 December 2026. Reconciled on 23
+            December 2026: answered and corrected by `e528797b4`, as recorded below.
         - [x] Independent review of both rows glides (21 December 2026, read only, on `1d4da35f3`; its main
           findings checked by the conductor in the code). Its verdict: neither glide is safe to ship as
           it is. For the `Tree`:
@@ -1236,8 +1235,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
               in Debug at a timing test (under "Checks owed across items").
             - [ ] Not done: a hardware adapter and the composition swap chain for the new tests; the
               whole suites under the sanitizer.
-            - [ ] Open: a window hidden only through an ancestor gets no message and keeps its
-              pictures until it is shown.
+            - [x] Open: a window hidden only through an ancestor gets no message and keeps its pictures until it is
+              shown. Reconciled on 23 December 2026: stated as a limit in the controls specification; whether every
+              state change under a hidden or minimised parent window should land at once is the open question under
+              `W5.14`.
           - [ ] To put to the developer: the wider way, not taken: the native host calling `OnHidden`
             on its root, as the embedded host does. It would also free, while the window is hidden
             or minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s
@@ -1245,8 +1246,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
             laid out again at each restore). It also calls an application's own `OnHidden` override
             at a time it is not called today. Memory while hidden against the time of a restore:
             to measure before the question is put.
-        - [ ] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity
-          during the fade.
+        - [x] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity during the fade.
+          Reconciled on 23 December 2026: stated as a limit in the controls specification; no fade of that overlay is
+          planned.
         - [x] The conductor's own build and runs (`cc8a3d46a`, 21 December 2026, the RTX 5080): the suites
           `NewControls`, `Control`, `Animation`, `Accessibility`, `Rendering` and `Embedded` pass in
           Debug and Release; the catalog passes in both (80 rows, 232 runs, 0 failed; on the window
@@ -1433,9 +1435,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
               the suites `Grid` and `Accessibility` in Debug. The conductor's quick checks pass.
             - [ ] Not done: the conductor's own build and runs (the next round). Not tested: the early returns
               of a group toggle after the landing (read as repainted by whatever changed the `Grid`).
-          - [ ] The same shape in part 1's code, on `main` too: the panels' `LandLayoutGlide` asks for its
-            frame and then writes the glide and may release it (`src/Controls/DxUi.PanelLayoutGlide.cpp`
-            near line 514), and its callers go on. Not assigned yet; after the two workers.
+          - [x] The same shape in part 1's code, on `main` too: the panels' `LandLayoutGlide` asks for its frame and
+            then writes the glide and may release it (`src/Controls/DxUi.PanelLayoutGlide.cpp` near line 514), and its
+            callers go on. Not assigned yet; after the two workers. Reconciled on 23 December 2026: corrected
+            (`46fb99c70`, `e560d2ee0`): the landing asks for its frame last.
         - [x] Decided by the developer on 21 December 2026 ("Yes, keep it"): the `Grid` keeps its opt-in
           rows glide. The setter stays, off by default; with it on, the model is asked for every row in
           view at each glide frame (the same kind of cost as the hover fade's, accepted on 20 December
@@ -1477,7 +1480,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
     one-frame lead was left out of part 1 on purpose (13 December 2026): a pixel comparison finds it, an eye does not.
   - **Needs**: `W5.6` (the snapshot). **Size**: M.
 
-- [ ] **W5.6 Connected transitions (rest).**
+- [x] **W5.6 Connected transitions (rest).**
+  - **Closed** at the reconciliation of 23 December 2026: every clause of its gate is ticked, and the one on the bytes
+    of the snapshots moved to the compositor plan.
   - **Part 1**: `PageHost` (`PageHost::SetPage` (`src/Controls/DxUi.Controls.cpp:1979`)) transitions drawn from the
     pages' content, with the connected element's flight
     ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-connected-transitions.md)).
@@ -2036,13 +2041,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
 
 ### Checks owed across items
 
-- [ ] `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` failed once, in the conductor's Debug run of the suite
+- [x] `TestAccessibilityIncrementalNoFrameHoldsNoDeferral` failed once, in the conductor's Debug run of the suite
   `Accessibility` on 21 December 2026 (`81e23a405`): "the second move within 100 ms on a presenting window is
-  deferred", with 0 deferred. The test depends on real time (two moves with a message pump between them must
-  fall within 100 ms) and three other folders were building; the count is taken before the test reaches the
-  code that commit changed. The suite stops at its first failure, so the rest of it did not run in Debug on
-  that commit. To run again in the next round; if it fails again, to look at. The suite passed in Release in
-  the same round.
+  deferred", with 0 deferred. The test depends on real time (two moves with a message pump between them must fall
+  within 100 ms) and three other folders were building; the count is taken before the test reaches the code that commit
+  changed. The suite stops at its first failure, so the rest of it did not run in Debug on that commit. To run again in
+  the next round; if it fails again, to look at. The suite passed in Release in the same round. Reconciled on 23
+  December 2026: it passed in the next Debug round, and `Accessibility` has passed in every round since.
 - [x] `TestWindowHostKeyboardMessageKeepsActivationCharactersWithTheirOwner` (suite `WindowHost`) failed once in
   Release in a worker's run of the whole suite on 21 December 2026 ("the current text owner inserts its own
   Return/Space once at the retained selection"), the second test of the suite, before any layer test. It passed
@@ -2134,18 +2139,18 @@ and the tab drag picture. Two items that edit the same source file do not run at
   3440 moves; it passed alone on the same commit). Two window parity seeds of the script `render-effects`, `0x5EED102F`
   (2 pixels of one level) and `0x5EED1070` (985 pixels), failed once on 18 December 2026 while four seed runners ran
   at once and pass alone: a pixel difference that depends on load is not explained.
-- [ ] `TestRoundTrips` (suite `Embedded`, `Tests/Embedded/Embedded.Tests.BorrowedScheduler.h`) fails since `main`
-  was merged into this branch on 19 December 2026: the largest paste an editor takes (243,423 characters) makes
-  one scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the
-  rest of the build"). It fails on `main` itself (`c1235ddbb`): a worker ran it alone on 20 December 2026, five
-  times in Debug and five in Release on `main` and five in Debug on this branch (`9df66893f`), 15 failures of 15
-  with the same figures. The `main` commit `73f4a9d27` (18 December 2026) raised the document's limit from
-  65,536 to 262,144 units and left the test as it was; the test derives its paste from the limit, so the paste
-  grew from 46,815 characters (2 round trips and 2 items in every run of the conductor and of two workers up to
-  19 December, read in their logs) to 243,423. Read in the code by that worker: the owner's first slice is
-  bounded by a count (4,096 work units), not by the clock, so the machine's speed does not decide the result.
-  Not established: why no second item follows (its guess: the Markdown parse of that text is refused for
-  capacity, 32,768 node records, so no build is needed).
+- [x] `TestRoundTrips` (suite `Embedded`, `Tests/Embedded/Embedded.Tests.BorrowedScheduler.h`) fails since `main` was
+  merged into this branch on 19 December 2026: the largest paste an editor takes (243,423 characters) makes one
+  scheduler item and one round trip, where the test asks for two and two ("the rest of the parse, then the rest of the
+  build"). It fails on `main` itself (`c1235ddbb`): a worker ran it alone on 20 December 2026, five times in Debug and
+  five in Release on `main` and five in Debug on this branch (`9df66893f`), 15 failures of 15 with the same figures.
+  The `main` commit `73f4a9d27` (18 December 2026) raised the document's limit from 65,536 to 262,144 units and left
+  the test as it was; the test derives its paste from the limit, so the paste grew from 46,815 characters (2 round
+  trips and 2 items in every run of the conductor and of two workers up to 19 December, read in their logs) to 243,423.
+  Read in the code by that worker: the owner's first slice is bounded by a count (4,096 work units), not by the clock,
+  so the machine's speed does not decide the result. Not established: why no second item follows (its guess: the
+  Markdown parse of that text is refused for capacity, 32,768 node records, so no build is needed). Reconciled on 23
+  December 2026: `main` corrected it and the `Embedded` program passes whole (`e25224f22`).
   - Corrected on 20 December 2026: this entry first said that two workers had seen the suite pass whole on the
     merged code and that the result might depend on load. Their logs show the paste of 46,815 characters: their
     runs were on code from before the merge.
@@ -2426,19 +2431,19 @@ and the tab drag picture. Two items that edit the same source file do not run at
         returned while unseen, the 2,883,584 B above on a rich scene (bounded in principle by the 32 MiB
         texture cap): the two numbers the developer was given. The specification, the hosting guide and the
         fragment say so.
-        - [ ] The conductor's runs on this branch (`9df66893f`, 20 December 2026) FAIL in one test, and for a
-          reason that is not the branch's code: since the reboot of that day the tests' default hardware
-          adapter is the NVIDIA RTX 5080 (the AMD Radeon until 19 December; nothing in the repository chose
-          it). `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware` fails there in Debug (suite
-          `WindowHost`) and in Release (by name) with the same figures: a minimized `HwndSwapChain` window at
-          1920x1080 holds 9,478,144 B where its closed window leaves 9,216,000 B, 262,144 B more than the
-          test allows (64 KiB). On the AMD Radeon the two were equal (9,428,992 B, 19 December). The test's
-          reference is trimmed WITH the Direct2D clear and the minimized window without it, so the conductor
-          reads the 262,144 B as Direct2D's cache, which the decision keeps: not verified. One run supports
-          it: a worker's `WindowHost` run in Debug on the RTX 5080 that day, on a base that still made the
-          clear (`c120b0d2f`), prints 9,216,000 B for the minimized and for the hidden window. The test program
-          stops at its first failure: the video memory tests registered after this one have never run on
-          the RTX 5080.
+        - [x] The conductor's runs on this branch (`9df66893f`, 20 December 2026) FAIL in one test, and for a reason
+          that is not the branch's code: since the reboot of that day the tests' default hardware adapter is the NVIDIA
+          RTX 5080 (the AMD Radeon until 19 December; nothing in the repository chose it).
+          `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware` fails there in Debug (suite `WindowHost`) and in
+          Release (by name) with the same figures: a minimized `HwndSwapChain` window at 1920x1080 holds 9,478,144 B
+          where its closed window leaves 9,216,000 B, 262,144 B more than the test allows (64 KiB). On the AMD Radeon
+          the two were equal (9,428,992 B, 19 December). The test's reference is trimmed WITH the Direct2D clear and
+          the minimized window without it, so the conductor reads the 262,144 B as Direct2D's cache, which the decision
+          keeps: not verified. One run supports it: a worker's `WindowHost` run in Debug on the RTX 5080 that day, on a
+          base that still made the clear (`c120b0d2f`), prints 9,216,000 B for the minimized and for the hidden window.
+          The test program stops at its first failure: the video memory tests registered after this one have never run
+          on the RTX 5080. Reconciled on 23 December 2026: corrected in the tests (`c0955c82e`); the conductor's runs
+          pass since.
         - [x] Measured and corrected in the tests by a worker, on this branch since 20 December 2026
           (`c0955c82e`; tests and texts only, the library is not changed). All on the NVIDIA GeForce RTX
           5080, the FX13 window at 1920x1080:
@@ -2976,8 +2981,10 @@ the corrections.
     4; the `ComboBox`'s accent is inverted in height (its width is the open small-bounds point above).
     - [x] The `TextField`'s bar and the height of the `ComboBox`'s accent. Corrected (`69818a690`): nothing is drawn
       where there is no room.
-    - [ ] Still open, on purpose: the width of the `ComboBox`'s accent, still right of the bounds at widths of 0 to 3
-      DIP. It belongs to the open small-bounds point of this plan ("To cost, then to put to the developer").
+    - [x] Still open, on purpose: the width of the `ComboBox`'s accent, still right of the bounds at widths of 0 to 3
+      DIP. It belongs to the open small-bounds point of this plan ("To cost, then to put to the developer"). Reconciled
+      on 23 December 2026: carried by the bullet on small bounds under the checks owed, which holds the question for
+      the developer.
   - [x] Does not hold: the snapshot's byte count (a wrapped count cannot pass the size check) and the menu
     slider's thumb at its first move (a dead branch: the thumb is always set first).
 - The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows glide for the
@@ -3495,28 +3502,32 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             on the merged tip.
           - [ ] The review's other points, with a third worker since 22 December 2026 (its base is the four commits;
             four commits of its own, picked onto this branch when it hands back):
-            - [ ] High, OLDER than these commits, while their comments and the specification say it is closed: the
+            - [x] High, OLDER than these commits, while their comments and the specification say it is closed: the
               chain skips a page that is partly detached. A panel clears its own host before it visits its children, so
               when a CHILD of the leaving page takes the `PageHost` out and destroys the host (at a landing, in
               `PageHost::FinishTransition`), its next sibling is still on the destroyed host when the walk reaches it.
               The same hole in `PageHost::ReleaseRetiredPage`, whose page is not on the chain, and in the refusal's own
-              detach. The tests' acting page acts after the panel's walk has finished, so none sees it.
-            - [ ] Medium, NEW consequence of the refusal: in a change that lands at once, a child of the current page
+              detach. The tests' acting page acts after the panel's walk has finished, so none sees it. Reconciled on
+              23 December 2026: reproduced and corrected (`c135035c1`), as the bullet below records.
+            - [x] Medium, NEW consequence of the refusal: in a change that lands at once, a child of the current page
               that takes the `PageHost` out and puts it back before it returns leaves the page the `PageHost` keeps
               half detached (the `PageHost`'s walk attaches the page and its children again, the outer detach then goes
               on with the next sibling, and the new page is refused): that sibling's invalidations and tick requests do
-              nothing until the `PageHost` changes host again. Before, the old page was replaced there.
-            - [ ] Medium, older, its consequence only suspected: `SetPage(nullptr)` asks nothing about the host, so
+              nothing until the `PageHost` changes host again. Before, the old page was replaced there. Reconciled on
+              23 December 2026: corrected (`f4aeca2e8`), as the bullet below records.
+            - [x] Medium, older, its consequence only suspected: `SetPage(nullptr)` asks nothing about the host, so
               after "out and back" inside the current page's detach the page is destroyed while attached to a live
-              host, without the rest of its detach.
-            - [ ] Low: the `PageHost` can end with no page at all (a page never painted is replaced, its destructor
+              host, without the rest of its detach. Reconciled on 23 December 2026: corrected (`db2e4dec5`), as the
+              bullet below records.
+            - [x] Low: the `PageHost` can end with no page at all (a page never painted is replaced, its destructor
               takes the `PageHost` out, the `PageHost`'s own detach destroys the page that was leaving, the new page is
               refused), which the sentence "keeps the page its own detach left it" hides; a page class whose
               `PropagateHost` does not call the base is now refused, and only after the leaving pages were detached;
               the texts name a page's detach, destructor and tick while the code also refuses when a focus, capture,
               tooltip or invalidation callback takes the `PageHost` out (one real change: a focus or capture callback
               that takes it out and puts it back with no transition running used to end with the page installed); the
-              guide does not say that a page can be refused nor that `GetPage()` tells.
+              guide does not say that a page can be refused nor that `GetPage()` tells. Reconciled on 23 December 2026:
+              the texts were written by `02f797b79`: the specification and the guide name the refusals and `GetPage()`.
             - [ ] Picked onto this branch on 23 December 2026 (`c135035c1`, `f4aeca2e8`, `db2e4dec5`, `02f797b79`:
               "Detach every page a running PageHost call holds, whatever part of it has already left", "Keep the page a
               PageHost shows whole when the page change is refused", "Refuse to clear a PageHost that left its host and
@@ -3547,7 +3558,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 from that host's invalidation callback, and goes on to write to it. And a child of the incoming page
                 that destroys the host at its own attach leaves the page on it: the page is held "in hand" only after
                 its attach. Built on 23 December 2026 (below).
-              - [ ] Medium, new, the texts: the refusal is applied only between the end of the incoming page's attach
+              - [x] Medium, new, the texts: the refusal is applied only between the end of the incoming page's attach
                 and the installation of the page. A `PageHost` moved during the attach takes the page with it and the
                 change goes on; so do a move in the destructor of the page shown on a change that lands at once (with
                 `SetPage(nullptr)` the page is gone), and a move in the callbacks after installation. The guide, the
@@ -3555,7 +3566,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 callback" with no such limit. The conductor's choice, to tell the developer: the behaviour stays as
                 built (during its attach the page follows the `PageHost`) and the texts are corrected to say exactly
                 that. Rewritten by the third worker on 23 December 2026; the second review found the new sentences
-                false while a transition is running (below).
+                false while a transition is running (below). Reconciled on 23 December 2026: the texts were rewritten
+                (`6f9206423`, then `06e194f1d` and `4d9bb3aad`).
               - [x] Medium, a new function over an older gap: `PageHost::AttachPagesWhole` returns at once when the
                 `PageHost` has no host, on a reason that is false. With a page of three children, the second child's
                 detach takes the `PageHost` out and back, the nested attach reaches the first child, whose attach takes
@@ -3617,23 +3629,25 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 view. The same cancels a move to no host (`TakeChild` then returns a child still on its host). Before
                 these commits the sequence read freed memory, so it is better, but the fragment's "ends where it was
                 told last" is false there. Corrected by the fourth worker (below).
-              - [ ] Medium, OLDER: a `PageHost` that goes directly from one host to another keeps its retired page, and
+              - [x] Medium, OLDER: a `PageHost` that goes directly from one host to another keeps its retired page, and
                 its snapshots, on the first: its walk moves the current and the outgoing page and ends the transition
                 only when it leaves to no host. The first host, destroyed later, is read at the release of the retired
                 page. Corrected in part by the fourth worker: the transition now ends at a direct change. The third
                 review found the retired page still left on the first host when that host dies during the join (below).
+                Reconciled on 23 December 2026: corrected (`4427c0109`), ticked under the third review.
               - [x] Medium, OLDER, seen by the worker too: `Panel::ClearChildren` holds every child out of the tree in
                 a local list; if the first child's detach destroys the host, the next child's detach reads it. A
                 certain read of freed memory on a public, common call (`FlexPanel`, `ScrollPanel` and `TabControl` go
                 through it). Corrected by the fourth worker (below).
-              - [ ] Medium, NEW, the texts: "the new page follows it" is false while a transition is running (the
+              - [x] Medium, NEW, the texts: "the new page follows it" is false while a transition is running (the
                 `PageHost`'s own detach ends the transition and the page is then refused and destroyed), in the
                 specification, the guide and the upgrade notes; "None of the pages the `PageHost` holds ... is then
                 left on that host" is false for the retired page; the fragment's "This holds for every panel" and "is
                 not read again" are too strong (`ClearChildren`, `ControlHost::SetRoot`), and it describes what the
                 hosting guide forbids, a callback that destroys its own host: to be said as hardening, not as a
                 permission. Reworded by the fourth worker, in two commits; two sentences are still false or too strong
-                (the third review, below).
+                (the third review, below). Reconciled on 23 December 2026: the two sentences left were corrected
+                (`4d9bb3aad`).
               - [ ] Low, NEW: a control can end ON the host it joins without the rest of its join (the count of
                 controls whose hit testing the host cannot see, the preparation marks, the measure invalidation) when
                 its pending tick request runs application code that takes its container out and back. The count and the
@@ -3810,9 +3824,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           which passes alone (three workers were building: the next round runs it again). The conductor's run of the
           two gallery tests in Debug passes on the tip. The tiles after it move by one place in the sheets (the
           republished gallery will show it).
-        - [ ] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
+        - [x] For the normative texts of this item: the theme specification's sentence on `MotionPolicy` ("under
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
-          forms, and the guide does not present `reducedMotionForm` yet.
+          forms, and the guide does not present `reducedMotionForm` yet. Reconciled on 23 December 2026: done
+          (`b8edf6863`, `fb4f6a983`): the theme specification and the guide say it.
       - [ ] Slice 5 with the rest of slice 6 (the controls, the `Grid` and the `Tree` keep their colour and opacity
         fades under `Reduce`, movements land, loops rest): on the branch since 22 December 2026 in a first form
         (`0256f2b09`, `12c23a8f6`), which an independent review found incomplete (below). Slice 6 no longer waits: the
@@ -3975,14 +3990,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             `PropertyMotion` but `Immediate`; the design system's sentence and the comment on
             `ThemePalette::reducedMotionForm` name the sizes that land beside a fade, the checked colours and what a
             panel's children do.
-          - [ ] Low, corrected as the review asked (`0a78d3f08`), which the review of that commit found worse: one
+          - [x] Low, corrected as the review asked (`0a78d3f08`), which the review of that commit found worse: one
             frame differed under `Remove` (after a turn from full motion to `Remove` in mid-wash, a paint before the
             next tick drew the three sizes at their end with the colours part way). The corrections were narrowed to
             `Reduce`; now, after a turn from `Reduce` to `Remove` in mid-wash, that frame draws the sizes BACK part way
             (a hovered `Toggle`'s knob 14, part way, 14; the `Slider`'s thumb 20, part way, 20) and the tick lands
             them. Decided by the conductor: a size one frame ahead of its colour is a landing one frame early, a size
             that leaves its end is a step back; the rule becomes "wherever the policy refuses movements, a size carried
-            by a wash is at its end", under `Reduce` and under `Remove`. To build (the follow-up below).
+            by a wash is at its end", under `Reduce` and under `Remove`. To build (the follow-up below). Reconciled on
+            23 December 2026: built (`c70f830b6`), ticked below.
           - [ ] Low, tests, done in part (`0a78d3f08`, `9d52b8c3c`): the painted sizes are read
             (`TestWashSizesLandWhileColorsFadeUnderReduce`: the knob, the dot, the text offset, the thumb), the
             `Remove` half of the removed test is back (`TestButtonHoverInFlightLandsWhenTheThemeTurnsToRemove`), and
@@ -4106,8 +4122,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           skips) and `NewControls` pass whole.
         - [ ] Not done: the sanitizer on the merged tip and the other suites in Release (the next round). The worker
           ran no focus-taking suite: the menus' motion under `Reduce` is covered by the catalog alone.
-      - [ ] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
-        own: it holds under every form, full motion included.
+      - [x] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
+        own: it holds under every form, full motion included. Reconciled on 23 December 2026: built and picked
+        (`e6656614a`, `f428b7ee5`, `b67a93faf`).
       - [ ] Slice 7, the gate: on this branch since 23 December 2026, with its review's follow-up (the fourth part,
         below). Left: two style resolutions made only for the counter, one term not shown able to fail, tests of the
         counted sites no test shows, one needless tick by a direct call.
@@ -4347,13 +4364,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           line of the `ColorSwatch` page: joined by the conductor, both kept. On `e4d569bbc` the conductor's quick
           checks pass (format, docs, plan anchors, changelog) and its Debug build compiles the header with the new
           comments; texts need no other run.
-          - [ ] An independent review by reading (23 December 2026) read every changed sentence against the code and
+          - [x] An independent review by reading (23 December 2026) read every changed sentence against the code and
             said "integrate with corrections": no sentence is wrongly narrowed to `Remove` (every such place asks the
             fade class), no condition was dropped, the five header comments are true, and the figures are right
             (`spring.micro` settles in about 220 ms from its response, damping and epsilon; `curve.fade` is 140 ms).
             False or too strong, corrected by a second worker in one commit picked onto this branch on 23 December 2026
             (`2918763a6`, "Correct what the texts say of the Reduce form"; eleven files, read whole by the conductor),
-            except where a line says otherwise:
+            except where a line says otherwise: Reconciled on 23 December 2026: every point of that review is ticked;
+            `dbbe524cd` corrected the last.
             - [x] The `Slider`: the touch halo fades in at a press only and is gone at once at the release (the page
               says it "still fades"); the thumb has no opacity (the two specifications say "the thumb's … opacity");
               the three texts must agree.
@@ -4381,7 +4399,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               (`dbbe524cd`, two comment lines, done before the picture since its branch does not touch them): the
               `Lands` case names the `Remove` form, and the block says that the fade takes `curve.fade` under `Reduce`.
               The format check passes; the next build compiles it.
-    - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
+    - [x] The conductor's choices, each to put to the developer (the design's recommendation in each case): Reconciled
+      on 23 December 2026: each choice is decided by the developer or was told, as its own lines say.
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
         host setter: seven readers have a theme and no host, four of them public. Example: one line where the
@@ -4797,9 +4816,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       `Control`, `NewControls` and `Rendering` whole before its last correction (one line: the header drew
       below the bounds it was given, which the frame verifier of `Animation` caught), and `Animation` whole
       after it.
-    - [ ] Not done by the worker, which stopped at its budget: the gallery tile and its captures at frozen
-      progress 0, 0.5 and 1 in three themes; any run in Release or with the sanitizer; `Embedded` whole;
-      `Test-Changes.ps1`; the allocations of a toggle on the window host and the control's size.
+    - [x] Not done by the worker, which stopped at its budget: the gallery tile and its captures at frozen progress 0,
+      0.5 and 1 in three themes; any run in Release or with the sanitizer; `Embedded` whole; `Test-Changes.ps1`; the
+      allocations of a toggle on the window host and the control's size. Reconciled on 23 December 2026: the tile is
+      built (`d0faa0d63`) and the suites ran since; the allocations on a window host stay open under their own bullet.
     - [ ] `./validate.ps1 -CompilerFree` FAILS on this branch since the control is in: "Gallery/catalog control
       count mismatch" (`docs/gallery/generation.json` says 35 controls, the catalog 36). Only a republished
       gallery with the new tile corrects it; it must be corrected before any push.
@@ -5319,7 +5339,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         the sanitizer. Its first three commits were each built in Debug with the glide group passing; the whole suites
         ran on the last. Not run by it: the whole `Embedded` suite (its paint change reaches a drag too), the glide
         group in Release. Not kept from the worker rules: no notes file, its budget passed (306,000 tokens).
-      - [ ] The conductor's own run on the tip with the follow-up, in Debug, on 22 December 2026, NOT complete:
+      - [x] The conductor's own run on the tip with the follow-up, in Debug, on 22 December 2026, NOT complete:
         `NewControls`, `Accessibility` and `Animation` pass; the groups of the embedded program for the tab reorder
         glide, the page transitions, the control motion catalog (86 rows in three themes, 246 runs, 0 failed), the
         unseen motion and the animation request exit 0; the quick checks pass. `Control` stopped once at
@@ -5336,6 +5356,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         in the proof round. Closed on 23 December 2026: with the correction of the gallery tests on the branch,
         `Rendering` passes whole in Debug on `685e55a13` and on `e9a243e83`; on the second the two gallery tests print
         that each sheet was painted twice before its capture, the last two paints equal, and take 23 s and 56 s.
+        Reconciled on 23 December 2026: closed in its own text; Release and the sanitizer ran in the round on
+        `b5c09d4fe`.
         - The cause, established, and not a fault of the library: the 20 pixels are ClearType edge pixels of the four
           `$` characters of the two `$$` lines in the gallery tile that shows a formula as source text in the monospace
           font (five pixels a character). Windows draws some glyphs of a face and size a little differently just after
@@ -5540,11 +5562,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - Two differences an application can see that the texts do not say: after a press that starts no gesture the
             window host may still hold the capture until the release (one more capture message); and only an ANCESTOR
             disabled inside the drop's last request still drops (read, not tested).
-        - [ ] A second independent review by reading (23 December 2026, nothing built or run) said "integrate with
+        - [x] A second independent review by reading (23 December 2026, nothing built or run) said "integrate with
           follow-up": the three source commits do what their subjects say on both hosts; no regression was found in
           ordinary use (a click, a close, a drag, a right or middle button, touch and pen, reordering on and off, the
           scroll buttons); no capture is released twice or by the wrong owner. Its points, the third confirmed by the
-          conductor in the code, with a fifth worker since 23 December 2026:
+          conductor in the code, with a fifth worker since 23 December 2026: Reconciled on 23 December 2026: every
+          point of that review is ticked.
           - [x] Medium, new, a test: the close-button half of `TestTabControlPressReadsTheTabsAfterItsCapture` cannot
             fail (every release is on the first tab's body, and the capture is read after the release, which always
             frees it), and two cases of its tab half are covered up by the release's own guard. To build: assert before
