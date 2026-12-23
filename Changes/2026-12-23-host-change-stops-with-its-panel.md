@@ -5,11 +5,17 @@
     destroyed all the same while a control joins or leaves it in `AddChild`, `TakeChild`, `SetPage` or
     `ClearChildren`, these calls no longer read its freed memory, and what outlives it is on no window or view.
     `ControlHost::SetRoot` is not covered: it still reads a window or view destroyed while its new root joins.
+  - A child that `ClearChildren` takes out, and that your code deletes as it leaves, is not read again when the same
+    code then destroys the window or view.
   - A `PageHost` taken out as it is hidden in the middle of an interrupted page transition, its view then destroyed,
     no longer has the page kept for that transition read the destroyed view. A `PageHost` that goes from one window
-    or view straight to another ends its transition there, before its page joins the next one.
+    or view straight to another ends its transition there, before its page joins the next one, also when the one it
+    left is destroyed during the move.
   - A control told of another window or view while it is still joining or leaving one ends where it was told last,
-    also when a third one, which it left before, is destroyed meanwhile.
-  - A focused text field that a request puts back on its window or view as it leaves keeps its blinking caret.
+    also when a third one, which it left before, is destroyed meanwhile. One that has reached its next window or view
+    when the one it left is destroyed joins it completely: its pending layout and preparation are requested there, and
+    a control type of your own is counted, so that no stale hit result is reused.
+  - A focused text field that a request puts back on its window or view as it leaves keeps its blinking caret. If the
+    focus has gone to another field meanwhile, the caret stays with that field.
   - Validation: the `Embedded` suite destroys the view at every request of these calls, and moves the panel from its
     first, middle and last child, under the address sanitizer.

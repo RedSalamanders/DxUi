@@ -957,10 +957,17 @@ the flight ends where the target is drawn at rest.
   focus, capture, tooltip and invalidation callbacks `SetPage` raises. None of the pages the `PageHost` holds, nor any
   child of them, is then left on that host, the page `SetPage` is attaching included. Any panel, `Expander` included, keeps
   the same rule for its children: when a child's attach or detach moves the panel, every child ends on the panel's own host,
-  and a host destroyed there leaves none of them on it, nor any of the children `ClearChildren` is taking out. A `PageHost`
-  that goes from one host to another ends its transition before a page of it joins the next host. A host that is destroyed
-  ends no change between two other places: a control on its way to another host still ends there. All this limits the harm;
-  it permits nothing: an embedded view's preparation callback must not destroy the view
+  and a host destroyed there leaves none of them on it, nor any of the children `ClearChildren` is taking out; one of those
+  that its own detach destroyed is not read again. A `PageHost` that goes from one host to another ends its transition before
+  a page of it joins the next host, also when the host it left is destroyed during that change. A focused text field put back
+  on the host it was leaving blinks its caret again only while it still has the focus.
+
+  A host that is neither the one a control leaves nor the one it joins ends no change of that control when it is destroyed.
+  When the host it leaves is destroyed, a control that has reached the next host stays there and its join is completed; one
+  that has not goes to no host first, and only the move of its container, or the attach that is running, then brings it to
+  the next host. When the host it joins is destroyed, a control that has reached it goes to no host, and one that has not
+  stays where it was. A child then follows its container, as above. All this limits the harm; it permits nothing: an
+  embedded view's preparation callback must not destroy the view
   ([hosting](../../docs/hosting.md)), and `ControlHost::SetRoot` still reads a host destroyed while its new root joins it.
 
   `SetPage` refuses the page change when such code takes the `PageHost` out of its host, puts it in another, or takes it out
