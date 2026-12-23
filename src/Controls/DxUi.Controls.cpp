@@ -13816,6 +13816,9 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
         OnCaptureLost(host);
         if (lifetime.expired() || GetHost() != &host)
             return true;
+        // Disabled or hidden there, itself or with a control that contains it: the press ends with the drag.
+        if (! IsControlEffectivelyInteractive(host.GetRoot(), this))
+            return true;
     }
 
     // Where the pressed tab is now, found by its identity: nowhere once it is gone or hidden, or once the control is disabled,
@@ -13930,15 +13933,21 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
         {
             _headerGesture.reorderActive = true;
             // A tooltip shown or pending starts its hide delay once, as the drag begins, and the hover highlight (a close
-            // button shown on hover included) drops until the drag ends.
+            // button shown on hover included) drops until the drag ends. Either can run the application's code (an embedded
+            // host asks for a frame), which may destroy the control, move it to another host or end this drag.
+            const uint32_t draggedId = _headerGesture.tabId;
+            const auto dragEnded     = [&]() noexcept
+            { return dragLifetime.expired() || GetHost() != &host || ! IsTabReorderPreviewShown() || _headerGesture.tabId != draggedId; };
             static_cast<void>(host.BeginTooltipHideDelay());
+            if (dragEnded())
+                return true;
             if (_hoveredTabIndex.has_value())
             {
                 _hoveredTabIndex.reset();
                 InvalidateHeaderBand(host);
+                if (dragEnded())
+                    return true;
             }
-            if (dragLifetime.expired())
-                return true;
             // W5.5: the reorder glide's fields, once per drag, so that no later move or frame allocates.
             ReserveReorderGlide();
             LiftDraggedTab(host);

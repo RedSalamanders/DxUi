@@ -2174,6 +2174,8 @@ inline void TestTabLiftedPictureSecondPressEndsTheDrag(GraphicsFixture& gpu, siz
     const bool pressed      = send(DxUi::PointerAction::Down, x);
     std::cout << "tab second press: a second left press handled " << pressed << ", selected " << view.tabs->GetSelectedIndex().value_or(99u) << '\n';
     Check(pressed && LiftedBytes(view) == 0u, "tab second press: the strip takes it and holds no picture");
+    // The drag ends first, so the press is on the tab that the unchanged order has there: Bravo where Alpha was previewed.
+    Check(view.tabs->GetSelectedIndex() == (again == 0u ? 1u : again), "tab second press: it selects the tab the order at rest has under the pointer");
     view.Frame();
     view.Settle();
     Check(! view.tabs->DebugHoldsReorderGlide() && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs),
@@ -2186,6 +2188,64 @@ inline void TestTabLiftedPictureSecondPressEndsTheDrag(GraphicsFixture& gpu)
 {
     TestTabLiftedPictureSecondPressEndsTheDrag(gpu, 3u); // another tab
     TestTabLiftedPictureSecondPressEndsTheDrag(gpu, 0u); // the dragged tab, at the slot the strip shows it in
+}
+
+// The application disables or hides the strip, or disables what contains it, in the request that the drag's end makes inside a
+// second press: the press ends there, and selects nothing.
+inline void TestTabLiftedPictureSecondPressReadsTheControlAgain(GraphicsFixture& gpu)
+{
+    using Change = void (*)(TabChanger&);
+    static constexpr std::pair<const char*, Change> kChanges[]{
+        {"disabled", [](TabChanger& c) { c.view->tabs->SetEnabled(false); }},
+        {"hidden", [](TabChanger& c) { c.view->tabs->SetVisible(false); }},
+        {"its container disabled", [](TabChanger& c) { c.view->Host().GetRoot()->SetEnabled(false); }},
+    };
+    std::string failed;
+    for (const auto& [what, change] : kChanges)
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        size_t selections = 0u;
+        view.tabs->SetOnSelectionChanged([&selections](size_t) { ++selections; });
+        const bool there = BringStripTo(view, StripState::Previewed);
+        changer.change   = change;
+        changer.armed    = true;
+        const bool taken = view.tabs->OnMouseDown(view.Host(), view.At(view.Mid(3u)), false, 0u);
+        changer.armed    = false;
+        std::cout << "tab second press (" << what << "): there " << there << ", changed " << changer.changed << ", taken " << taken << ", selected "
+                  << view.tabs->GetSelectedIndex().value_or(99u) << ", callbacks " << selections << '\n';
+        if (! there || ! changer.changed || ! taken || view.tabs->GetSelectedIndex() != 0u || selections != 0u || ! changer.moves.empty())
+            failed.append(failed.empty() ? "" : "; ").append(what);
+    }
+    Check(failed.empty(), ("tab second press: it selects nothing in a strip the application took from it: " + failed).c_str());
+}
+
+// The application destroys the strip in a request that a drag's start makes: the hide delay of a shown tooltip, or the repaint of
+// the hover that ends (what that proves is seen under the sanitizer).
+inline void TestTabReorderDragStartLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)
+{
+    for (const bool tooltip : {true, false})
+    {
+        TabDropper dropper;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, dropper.Callbacks());
+        dropper.view = &view;
+        if (tooltip)
+            view.tabs->SetTabTooltip(0u, L"A tip");
+        static_cast<void>(view.tabs->OnMouseMove(view.Host(), view.At(view.Mid(0u)), 0u));
+        for (size_t frame = 0u; frame < 200u; ++frame)
+            view.Advance(16u);
+        Check(view.tabs->OnMouseDown(view.Host(), view.At(view.Mid(0u)), false, 0u), "tab reorder drag start: a press");
+        for (size_t frame = 0u; frame < 60u; ++frame)
+            view.Advance(16u);
+        dropper.armed = true;
+        static_cast<void>(view.tabs->OnMouseMove(view.Host(), view.At(view.Mid(0u) + 8.0f), 0u));
+        dropper.armed = false;
+        std::cout << "tab reorder drag start (" << (tooltip ? "a tooltip shown" : "a hover") << "): retired " << dropper.dropped << std::endl;
+        Check(dropper.dropped, "tab reorder drag start: the application retires the TabControl in its request");
+        view.Frame();
+        view.Settle();
+    }
 }
 
 // ---- The page's paint ends the drag or drops its picture ------------------------------------------------------------------------
@@ -2536,6 +2596,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureEveryThemeColorMakesItAgain", &TestTabLiftedPictureEveryThemeColorMakesItAgain},
     {L"TestTabLiftedPictureAnotherTabSelected", &TestTabLiftedPictureAnotherTabSelected},
     {L"TestTabLiftedPictureSecondPressEndsTheDrag", &TestTabLiftedPictureSecondPressEndsTheDrag},
+    {L"TestTabLiftedPictureSecondPressReadsTheControlAgain", &TestTabLiftedPictureSecondPressReadsTheControlAgain},
+    {L"TestTabReorderDragStartLetsTheApplicationRetireTheTabs", &TestTabReorderDragStartLetsTheApplicationRetireTheTabs},
     {L"TestTabLiftedPicturePagePaintRetitles", &TestTabLiftedPicturePagePaintRetitles},
     {L"TestTabLiftedPicturePagePaintTurnsReorderingOff", &TestTabLiftedPicturePagePaintTurnsReorderingOff},
     {L"TestTabLiftedPicturePagePaintHidesTheView", &TestTabLiftedPicturePagePaintHidesTheView},
