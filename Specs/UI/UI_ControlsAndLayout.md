@@ -326,6 +326,14 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   moves its indicator fill toward "checked or indeterminate", its check mark toward "checked and not indeterminate" and
   its dash toward "indeterminate", so a toggle of an indeterminate box leaves the fill at rest and moves the dash and the
   mark, and clearing "checked and indeterminate" draws no mark on the way.
+- **No color between two system colors** (W5.14). In High Contrast every colour change in place (hover, press, focus,
+  selection, highlight, a scroll bar's hot colour) lands at once under every form of motion, full motion included, with
+  the small size its field carries: no start, no tick, one landing per field. A field that travels (the `Toggle`'s
+  knob, the `Checkbox`'s mark and dash, the `RadioButton`'s dot, the `PageIndicator`'s position) follows the form
+  of motion, and every colour it carries is painted at its end from the first frame; a `RadioButton`'s dot that shrinks
+  away, whose end look has no dot, is drawn in the text colour, as the `Checkbox`'s mark that leaves. A whole picture
+  that appears or goes (a page's cross-fade, the tooltip, an opacity, the `Grid`'s sort glyph) still fades. When High
+  Contrast arrives while a colour is in flight, the next frame paints its end and the next tick lands it.
 - In High Contrast the focus ring and the focus tint do not fade (W5.4, assumption A11): the Button family draws them
   opaque on the frame focus shows and removes them on the frame it leaves. Its focus field lands at once there, and a fade
   in flight when High Contrast arrives is drawn at its target from the next frame. The focus rings of the `Slider`,
@@ -450,9 +458,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   while it fades out continues from the highlight it shows. A highlight that leaves an item while another item still
   fades out replaces that one at once, so at most two items are drawn in between however fast the pointer sweeps the
   bar. An in-between fill is drawn through the paint's transition brushes; at rest the bar draws exactly what it drew
-  before. Its frames repaint the bar. Under reduced motion, before the first paint, without a host, disabled or hidden it
-  lands at once (one landing per progress) and asks for no tick; new items (`SetItems`) show their highlight at once. It
-  moves in High Contrast too: it is a hover and selection look, not a focus ring. The bar's keyboard and pointer
+  before. Its frames repaint the bar. Under reduced motion, before the first paint, without a host, disabled or hidden,
+  and in High Contrast ("No color between two system colors"), it lands at once (one landing per progress) and asks for no
+  tick; new items (`SetItems`) show their highlight at once. The bar's keyboard and pointer
   behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
   progress moves; at rest the bar keeps the block's pointer and a record of the look the last change left (the item and
   whether it shows pressed), 16 bytes more than before.
@@ -510,8 +518,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     space of their ends at rest; the accent bar at the bottom of a field whose focus shows its chrome fades by its opacity
     alone, its geometry unchanged (4 DIP in from each side and 2 DIP tall; a field of 8 DIP of width or less shows none, and
     one less than 2 DIP tall a bar as tall as itself). A change makes one start; the resting looks, and the text, caret, selection,
-    composition underline, mask, placeholder and the reveal and clear buttons, do not move. In High Contrast focus lands
-    at once, as the Button family's focus does. Under reduced motion, before the first paint, without a host, disabled or
+    composition underline, mask, placeholder and the reveal and clear buttons, do not move. In High Contrast hover and
+    focus land at once ("No color between two system colors"). Under reduced motion, before the first paint,
+    without a host, disabled or
     hidden, a change lands at once (one landing) and asks for no tick; a field disabled, hidden or leaving its host in
     flight lands. The caret keeps its own clock, and a focus change keeps its caret, mask and blur work in their order
     before the motion starts. A focus change from one field to another ticks both fields for about 220 ms (on `FX1`'s
@@ -533,7 +542,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     popup as well (W4.9): 33,558 pixels for that box and its two-item popup in a 320 by 240 view, where each such frame
     repainted the whole view's 76,800 before. The opening and the closing themselves, and the first frame of a hover change,
     repaint as any repaint of the box. The text, caret, selection, placeholder, chevron, the
-    text's inset and the popup do not move. In High Contrast focus lands at once; hover and open move. Under reduced motion,
+    text's inset and the popup do not move. In High Contrast focus, hover and open land at once. Under reduced motion,
     before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
     hidden or leaving its host in flight lands.
   - `TagPicker` frame: `spring.micro` ("TagPicker frame hover in", "TagPicker frame hover out", "TagPicker frame focus in",
@@ -556,7 +565,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     asks for no tick (a pending hover change too, drawn at once); hidden, disabled or leaving its host in flight it lands;
     hidden (itself or its `TabControl` page) it lands not hovered, since the host takes the hidden picker's and box's hover,
     so shown again its first frame shows the rest look and no stale hover moves away; in
-    High Contrast focus lands at once (the box's) and hover moves. While the host resets its interaction state the picker's
+    High Contrast focus (the box's) and hover land at once. While the host resets its interaction state the picker's
     own hover lands; the inner box's hover and focus are the box's, which move at a reset as the `ComboBox` field's do, and the
     frame follows them; a reset calls no callback. The hover's block is held only while it moves. The tags have no hover,
     press or selection look: nothing of them moves.
@@ -573,8 +582,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     otherwise lands unseen at one tick at its settle, with which the motion block goes. The highlight lands at once (one landing)
     under reduced motion, before the first paint, without a host, disabled or hidden (one landing per row the change
     moves), and, as one landing for the change, on a closed popup or one not painted since it opened, in High Contrast
-    (the fill and its text are two system colours with no colour between them; the `Tree`'s and the `Grid`'s row hover
-    fade there), in rainbow mode, and under a blurred popup material (Mica, MicaAlt or Acrylic with a backdrop, as the
+    ("No color between two system colors"), in rainbow mode, and under a blurred popup material (Mica, MicaAlt
+    or Acrylic with a backdrop, as the
     popup's paint resolves it), where a row's repaint grows to what the pane's backdrop reads, up to the whole view; a
     change that lands repaints the box as before (with the popup open, the whole view) and asks no frame. The
     popup opening, closing, its items or filter changing, its placement reset and a scrollbar drag land every highlight.
@@ -2033,7 +2042,8 @@ during the reveal lands on the new height (the reveal is a progress of the conte
 (clipped, fading) but is already out of navigation, input and UI Automation; once it lands the Expander hides the content
 (`SetVisible(false)`: the Expander owns its content's visibility), so collapsed content is not measured, arranged,
 ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion, a disabled or hidden
-Expander and one not yet painted land at once. The reveal moves in High Contrast too; the focus ring lands at once there.
+Expander and one not yet painted land at once. The reveal moves in High Contrast too; the hover and the focus ring
+land at once there.
 Leaving the logical tree does not cut the content off from its Expander: in every state the Expander gives its content
 the host it joins or leaves (a content set on a collapsed Expander before the tree is attached joins the host with it),
 and passes on flow direction, density, DPI and hiding changes, as a `PageHost` does for its pages. The Expander paints a
@@ -2177,8 +2187,8 @@ its velocity. Only the fill moves: the text, icon, badge, expander and focus rin
 focus ring of a row that is not selected does not follow the hover. A selected row shows its selection: a fade under it
 goes on unseen (seen through while the selection look itself moves, "Tree row selection"), and a row unselected while its
 fill moves shows the fill of that instant and goes on. In rainbow mode,
-where the hovered row's text follows its fill, the hover lands at once; in High Contrast the fill fades as elsewhere, a
-hover look and not the focus ring or the focus tint ("In High Contrast the focus ring and the focus tint do not fade").
+where the hovered row's text follows its fill, the hover lands at once, and so it does in High Contrast ("No color between two
+system colors").
 The change lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, and
 while the host resets its interaction state; it makes one landing per row whose hover changed and reads no row. The row
 left is known by the item whose fill fades in, else by one read of its identity. A scroll keeps each fade with its item
@@ -2219,8 +2229,7 @@ arrow key at the edge moves both rows' looks. Select all (Ctrl+A) lands at once 
 every change of a multiple selection in a view with more rows around it than the record holds (more than about 125 rows
 in view). A selection the application sets (`SetSelectedItemId`, `SetSelectedItemIds`) moves as the user's does. The change
 lands at once under reduced motion, before the first paint, without a host, on a tree disabled or hidden, in High Contrast
-(a selected row uses system colours, and a colour between two of them is none, as "In High Contrast the focus ring and the
-focus tint do not fade" states for focus) and in rainbow mode (the row's fill and text come from its own tint, as for its
+("No color between two system colors") and in rainbow mode (the row's fill and text come from its own tint, as for its
 hover); it makes one landing per row in view whose selection changed (one for a select all or a view the record does not
 hold). A look in flight when one of these arrives is drawn at its
 target from the next frame. A scroll keeps each look with its item; a change the model publishes (an expansion, a
@@ -2621,8 +2630,8 @@ so do the colours drawn from that fill on a row that is not selected: a marquee'
 translucent fill; the text, icons, badges, checkboxes, separators and focus ring keep their resting colours, as none of
 them follows the hover outside rainbow mode. A selected row shows its selection: a fade under it goes on unseen and lands
 at its time, and a row unselected while its fill moves shows the fill of that instant and goes on. In rainbow mode, where
-a rainbow row's text follows its fill, the hover lands at once; in High Contrast the fill fades as elsewhere, a hover look
-and not the focus ring or the focus tint ("In High Contrast the focus ring and the focus tint do not fade"). The change
+a rainbow row's text follows its fill, the hover lands at once, and so it does in High Contrast ("No color between two
+system colors"). The change
 lands at once under reduced motion, before the first paint, without a host, on a Grid disabled or hidden, and while the
 host resets its interaction state, with one landing per row whose hover changed. A row entered that is not Ready (pending
 or failed) or whose hovered cell does not resolve shows its hover at once, and so does a row left that is not Ready: no
