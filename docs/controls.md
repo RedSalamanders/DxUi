@@ -108,7 +108,8 @@ publish a new shared source when any of those change. Selection does not require
 and optional borrowed badge status must remain valid through retained foreign readers, and the consumer owns
 preparation, admission and final destruction. Badge status is exposed as the TreeItem `ItemStatus`; row `Name`
 remains its text. Prepared sources publish a changed status by publishing their normal new immutable source and
-calling `NotifyDataChanged`.
+calling `NotifyDataChanged`. A model whose rows load later writes their state into the source itself: see "Tree rows
+that load later".
 
 For a legacy mutable model, update a visible row's badge text/tone/dot and call
 `NotifyItemPresentationChanged(itemId)`. This narrow path refreshes badge/tooltip measurements, paint and UIA
@@ -341,6 +342,12 @@ or fails. Answer the tree's `RequestRows` with
 the generation of the tree's latest request, which `Tree::GetRowRequestGeneration()` gives. The tree sends one empty
 request when it is hidden and calls nothing on your model when it leaves its host, as the grid does. Its requests
 count visible rows, so the children of a collapsed node are never inside one.
+
+If your model also returns prepared accessibility rows (`CapturePreparedAccessibilityRows()`, see "Prepared Tree
+accessibility"), screen readers hear exactly what that source holds: the tree adds no "Loading" or "Unavailable" text to
+it and does not announce a row's change of state. Write the state into the prepared row yourself, as its text or as its
+badge text (read as the item's status), and publish a new source when a row's state changes, before you call
+`NotifyRowStatesChanged`.
 
 When the user expands a node whose children you do not have yet, publish one child row of your own, report it Pending,
 and replace it with the children (and `NotifyDataChanged`) when they arrive: the tree draws it as a placeholder and keeps

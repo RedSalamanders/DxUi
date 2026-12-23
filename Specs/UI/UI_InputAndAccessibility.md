@@ -1956,7 +1956,9 @@ visible item count or it is discarded in favor of that same fallback. `GetItem(v
 contains visible index, ID, borrowed text, depth, `hasChildren`, `expanded`, and optional borrowed `badgeText`.
 DxUi exposes `badgeText` as that TreeItem's UI Automation `ItemStatus`; an omitted or empty value is the empty
 status and does not change the stable row `Name`. Badge text storage follows the same retained source lifetime as
-row text.
+row text. The source is the only origin of an item's Name and ItemStatus, also when the model is an
+`ITreeRowAvailability`: DxUi adds no pending-state or failed-state text to a prepared row (see the Tree's row
+availability below).
 
 The source's shared identity is the semantic epoch used by accessibility snapshot comparison. Preserve identity only
 while the ordered visible-row sequence and each row's ID, text, depth, child presence, expanded state, and badge
@@ -2196,6 +2198,16 @@ state changed between two publications (not Ready in at least one of them) raise
 focused row, so a screen reader speaks once (its ItemStatus keeps its value for a client that reads it), and only when it
 is the focused item of a focused Tree; any other item raises nothing and does not count toward the item-change limit that
 turns many changes into a structure change.
+
+A Tree model that is an `ITreeRowAvailability` and also supplies prepared accessibility rows
+(`CapturePreparedAccessibilityRows()`, "Optional prepared Tree row source") is published from the prepared source alone.
+The snapshot asks the model for no row state and adds neither state text: a Pending or Failed item's Name is the source's
+row text and its ItemStatus the source's `badgeText`, as for any prepared row. Saying the state is the model's work. It
+writes into the source what a client must hear for a row that is not ready (the state as the row's text, or the row's name
+with the state as its `badgeText`), and when a row's state changes it replaces the source, since a row's text or status
+changed, before it notifies the Tree (`Tree::NotifyRowStatesChanged`, as for any arrival). The replacement is published
+as any replacement of a prepared source, the Tree's children changed; the focused item's Name change above is not raised.
+Paint, the tooltip, type-ahead and the other readers follow `ITreeRowAvailability` with or without a prepared source.
 
 For a native HWND host, a foreign-thread `GetItem` that needs an uncached row dispatches a bounded request
 to the window thread, which must pump messages. In an embedded host, snapshot-backed requests for rows

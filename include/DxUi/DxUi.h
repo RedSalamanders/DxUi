@@ -1712,7 +1712,9 @@ public:
 // and gives its ItemStatus, by the Tree's pending-state text (its failed-state text for a Failed row), and announces only the
 // focused row's changes of state, by its Name change alone. A node whose children are not there yet is the model's to
 // show: it publishes one child row of its own, reports it Pending, and replaces it when the children arrive; the Tree invents
-// no row.
+// no row. With prepared accessibility rows (ITreeModel::CapturePreparedAccessibilityRows) UI Automation reads that source
+// alone: the Tree adds no state text to it and raises no such Name change. Such a model writes each row's state into its
+// prepared rows (the row's text, or its badgeText, read as the ItemStatus) and replaces the source when a state changes.
 class ITreeRowAvailability
 {
 public:

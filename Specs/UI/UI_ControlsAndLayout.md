@@ -2788,7 +2788,9 @@ call per row.
   every visible row of its model, not the viewport's, so a row that changed state out of view is never left published
   with its old state. Only an arrival that meets the rows in view (laid from the scroll offset; during an expansion's
   glide, any arrival) repaints the Tree, with an invalidation declared for UI Automation; an arrival out of view repaints
-  nothing. The focused row of a focused Tree announces its change of state by its Name change alone.
+  nothing. The focused row of a focused Tree announces its change of state by its Name change alone. A model that also
+  supplies prepared accessibility rows is published from that source alone, state text included: the Tree adds none and
+  raises no such Name change (`UI_InputAndAccessibility.md`, the Tree's row availability).
 - **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
   and treat the row as any row. Hovering it shows no tooltip; a notice whose range holds the hovered row begins the
   tooltip's hide, and the row, ready again, shows its tooltip at the next pointer move. Type-ahead skips it without

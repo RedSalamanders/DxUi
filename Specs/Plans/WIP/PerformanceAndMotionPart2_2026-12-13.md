@@ -2888,12 +2888,26 @@ the corrections.
     Corrected (`1ff0a03a3`): both cut the count to the rows asked, and the paint of an expansion glide asks for the
     rows of all its bands. A model answering `SIZE_MAX` made 12 calls in one paint before, 1 after; a glide frame made
     up to 10 calls for 3 runs before, at most 3 after.
-  - [ ] Holds in part, to decide: prepared accessibility rows together with row availability is a combination
-    the contract does not define (a pending row's name comes from the prepared source). The audit's fix is
-    wrong: the snapshot must not touch the live model. Proposed: the documentation says that the model puts
-    the state text in its prepared source. To put to the developer; not started.
-    Still open: the developer's decision is owed; the remediation left the prepared rows and row availability as they
-    are.
+  - [ ] Holds in part, decided by the developer on 23 December 2026 ("Yes, document it"): prepared accessibility rows
+    together with row availability was a combination the contract did not define (a pending row's name comes from the
+    prepared source). The audit's fix is wrong: the snapshot must not touch the live model. The contract now says it,
+    with no change of behaviour: such a model is published from its prepared source alone, the `Tree` adds neither
+    state text and raises no Name change for a row's change of state, and the model writes the state into its prepared
+    rows (the row's text, or its badge text, read as the item's status) and replaces the source when it changes.
+    - [x] The texts, on 23 December 2026: the accessibility specification (the rule, beside the `Tree`'s row
+      availability, and a sentence in the prepared source's section), the controls specification (beside the focused
+      row's announcement), the guide (two places), the comment of `ITreeRowAvailability` in the public header, one
+      changelog fragment.
+    - Read by the conductor in the code: the record takes the prepared source and asks for no row state; a replaced
+      source is published as a change of the `Tree`'s children; `Tree::NotifyRowStatesChanged` marks the `Tree`'s
+      record, so the next publication takes the source again. A second reader does apply the state text with a prepared
+      source (`AccessibilityProvider::ResolveTreeItemData`): it serves the actions (focus, selection, expand and
+      collapse, scroll into view), which use the row's identity and structure and not its text, so no client reads two
+      different names.
+    - [ ] OWED: a test that pins the combination (with rows reported Pending, the Name and the ItemStatus come from the
+      source and the pending-state text appears nowhere; a replaced source is published after
+      `Tree::NotifyRowStatesChanged`; the focused item raises no Name change), each clause seen failing against a
+      temporary change of the library. Asked of a worker.
 - Kept when hidden or at a device change:
   - [x] Holds, new, the first to correct: a panel's pictures of removed children across a device change. It is
     worse than the audit says: remove a child, replace the device, remove another child before the first
