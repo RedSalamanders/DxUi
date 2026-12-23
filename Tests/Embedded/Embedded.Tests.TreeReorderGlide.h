@@ -50,7 +50,7 @@ struct Row
     bool expanded    = false;
 };
 
-class Model final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
+class Model : public DxUi::ITreeModel, public DxUi::ITreeDelegate
 {
 public:
     explicit Model(size_t roots = 40u)
@@ -1495,6 +1495,205 @@ inline void TestTreeChevronOutOfViewLandsAndFreesItsBlock(GraphicsFixture& gpu)
         landed = CheckChevronOutOfViewLands(gpu, scenario) && landed;
     Check(landed, "a Tree's turning chevron out of view lands at its settle, unseen, and its block goes");
 }
+// ---- 17. The glide in High Contrast -------------------------------------------------------------------------------------------
+// A movement mixes no color, so High Contrast keeps it: the drop's rows start where they were drawn, are on whole device pixels at
+// every frame, and the view at the end is that of a Tree that the same drop put in its final order at once. At 100 and 150%.
+inline void TestTreeReorderGlideInHighContrast(GraphicsFixture& gpu)
+{
+    using ControlMotionCatalog::CatalogTheme;
+    using ControlMotionCatalog::MakeCatalogTheme;
+    for (const float dpi : {96.0f, 144.0f})
+    {
+        const auto check  = [dpi](bool ok, const char* text) { Check(ok, std::format("Tree reorder glide in High Contrast ({} DPI): {}", dpi, text).c_str()); };
+        const float scale = dpi / 96.0f;
+        const UINT side   = static_cast<UINT>(std::lround(400.0f * scale));
+        const UINT tall   = static_cast<UINT>(std::lround(480.0f * scale));
+        Model model;
+        Model stillModel;
+        TreeView view(gpu, model, side, tall, 0.0f, dpi);
+        TreeView still(gpu, stillModel, side, tall, 0.0f, dpi);
+        view.view.Controls().SetTheme(MakeCatalogTheme(CatalogTheme::HighContrast, false));
+        still.view.Controls().SetTheme(MakeCatalogTheme(CatalogTheme::HighContrast, true));
+        for (TreeView* const each : {&view, &still})
+        {
+            each->Frame();
+            static_cast<void>(each->Settle());
+        }
+        const auto before = view.RestTops();
+        check(view.Drag(6u, 12u, 0.1f).has_value() && still.Drag(6u, 12u, 0.1f).has_value(), "the drag drops 104 before 110");
+        const auto after = view.RestTops();
+        view.Frame();
+        still.Frame();
+        size_t moved                          = 0u;
+        const std::vector<std::string> starts = CheckStartedGlide(view, before, after, moved, scale);
+        for (const std::string& failure : starts)
+            std::cerr << "  Tree reorder glide in High Contrast: " << failure << '\n';
+        check(moved != 0u && starts.empty() && view.Gliding() && view.TickRequested(), "it starts from where the rows were drawn");
+        check(! still.Gliding(), "the other Tree has its final order at once");
+        size_t frames = 0u, between = 0u, offPixel = 0u;
+        for (; frames < 300u && view.Gliding(); ++frames)
+        {
+            view.Advance(16u);
+            bool away = false;
+            for (const auto& [id, top] : after)
+            {
+                const float pixels = view.Offset(id) * scale;
+                offPixel += std::fabs(pixels - std::round(pixels)) > 0.01f ? 1u : 0u;
+                const std::optional<float> old = TopOf(before, id);
+                away                           = away || (old && std::fabs(view.Offset(id)) >= 1.0f && std::fabs(view.Offset(id) - (*old - top)) >= 1.0f);
+            }
+            between += away ? 1u : 0u;
+        }
+        static_cast<void>(view.Settle());
+        static_cast<void>(still.Settle());
+        const bool equal = view.Pixels() == still.Pixels();
+        std::cout << "Tree reorder glide in High Contrast (" << dpi << " DPI): " << moved << " rows, " << frames << " frames, " << between << " between, "
+                  << offPixel << " rows off the device pixels, end as at once " << equal << '\n';
+        check(between >= 3u, "it is seen on its way");
+        check(offPixel == 0u, "every frame is on whole device pixels");
+        check(frames < 300u && ! view.TickRequested() && view.Held() == 0u, "it lands and holds nothing");
+        check(equal, "its end is the Tree given the final order at once");
+    }
+}
+
+// ---- 18. A drop while a chevron turns, and while a row is loading -----------------------------------------------------------------
+// On a Tree smaller than half its view, whose glide frames are region paints: every frame from the drop to the landing equals a
+// whole paint (the frame verifier reports nothing), and the view at the end is that of a Tree the same drop did not glide.
+
+// A model that has not got one of its rows yet: the Tree draws that row's placeholder, whose bars pulse until the row arrives.
+class LoadingModel final : public Model, public DxUi::ITreeRowAvailability
+{
+public:
+    std::optional<uint64_t> loading;
+
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t firstVisibleIndex, size_t maxCount) const noexcept override
+    {
+        const auto stateOf = [this](size_t index) { return rows[index].id == loading ? DxUi::ModelRowState::Pending : DxUi::ModelRowState::Ready; };
+        const DxUi::ModelRowState state = stateOf(firstVisibleIndex);
+        size_t count                    = 1u;
+        while (count < maxCount && firstVisibleIndex + count < rows.size() && stateOf(firstVisibleIndex + count) == state)
+            ++count;
+        return DxUi::ModelRowRun{state, count};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
+// Drops 101 after 103 in `view` and paints until `done` says so (at most 100 frames).
+template <class Done> inline void DropAndPaint(TreeView& view, Done&& done)
+{
+    const std::optional<size_t> source = view.model.IndexOf(101u);
+    const std::optional<size_t> target = view.model.IndexOf(103u);
+    Check(source && target && view.Drag(*source, *target, 0.9f).has_value(), "the drag drops 101 after 103");
+    view.Frame();
+    for (size_t frame = 0u; frame < 100u && ! done(); ++frame)
+        view.Advance(16u);
+}
+
+// The frames `work` paints under the frame verifier: how many it compared, and how many reports it made.
+template <class Work> [[nodiscard]] inline std::pair<uint64_t, size_t> Verified(Work&& work)
+{
+    uint64_t before = 0u, after = 0u, mismatches = 0u;
+    DxUi::Detail::GetPaintRegionVerificationTotalsForTest(before, mismatches);
+    const FrameVerifier::Collecting collecting;
+    work();
+    DxUi::Detail::GetPaintRegionVerificationTotalsForTest(after, mismatches);
+    const size_t reports = FrameVerifier::Collecting::Reports().size() + FrameVerifier::Collecting::Transients().size();
+    for (const std::string& report : FrameVerifier::Collecting::Reports())
+        std::cerr << "  frame verifier: " << report << '\n';
+    return {after - before, reports};
+}
+
+inline void TestTreeReorderGlideWhileAChevronTurns(GraphicsFixture& gpu)
+{
+    Model model;
+    Model stillModel;
+    // The delegate applies the collapse later, so the chevron alone turns (rows that slide for a collapse would land the drop).
+    model.applyToggle      = false;
+    stillModel.applyToggle = false;
+    TreeView view(gpu, model, 400u, 480u, 220.0f);
+    TreeView still(gpu, stillModel, 400u, 480u, 220.0f);
+    still.SetReducedMotion(true);
+    still.Frame();
+    static_cast<void>(still.Settle());
+    size_t together  = 0u;
+    const auto turns = [&view]
+    {
+        const float progress = view.tree->DebugGetExpanderProgress(102u, true, view.view.Controls().GetAnimationTickMs());
+        return progress > 0.01f && progress < 0.99f;
+    };
+    const auto collapse = [](TreeView& each)
+    {
+        static_cast<void>(each.tree->RequestExpandedState(*each.model.IndexOf(102u), false));
+        each.Frame();
+    };
+    const auto [verified, reports] = Verified([&]
+    {
+        collapse(view);
+        DropAndPaint(view,
+                     [&]
+        {
+            together += view.Gliding() && turns() ? 1u : 0u;
+            return ! view.TickRequested();
+        });
+    });
+    collapse(still);
+    DropAndPaint(still, [&still] { return ! still.TickRequested(); });
+    const bool equal = view.Pixels() == still.Pixels();
+    std::cout << "Tree reorder glide with a turning chevron: " << together << " frames with both, " << verified << " region frames verified, " << reports
+              << " reports, end as never glided " << equal << '\n';
+    Check(together >= 3u, "Tree reorder glide with a turning chevron: the rows glide while the chevron turns");
+    Check(verified >= 8u && reports == 0u, "Tree reorder glide with a turning chevron: every region frame equals a whole paint");
+    Check(! view.Gliding() && ! view.TickRequested() && equal, "Tree reorder glide with a turning chevron: its end is the Tree that never glided");
+}
+
+inline void TestTreeReorderGlideWhileARowLoads(GraphicsFixture& gpu)
+{
+    LoadingModel model;
+    LoadingModel stillModel;
+    model.loading      = 103u;
+    stillModel.loading = 103u;
+    TreeView view(gpu, model, 400u, 480u, 220.0f);
+    TreeView still(gpu, stillModel, 400u, 480u, 220.0f);
+    still.SetReducedMotion(true);
+    still.Frame();
+    static_cast<void>(still.Settle());
+    // The placeholder's bars pulse: they ask frames and change with the clock.
+    const std::vector<uint8_t> bars = view.Pixels();
+    for (size_t frame = 0u; frame < 20u; ++frame)
+        view.Advance(16u);
+    Check(view.TickRequested() && view.Pixels() != bars, "Tree reorder glide with a loading row: its bars pulse before the drop");
+    size_t gliding                 = 0u;
+    const auto [verified, reports] = Verified([&]
+    {
+        DropAndPaint(view,
+                     [&]
+        {
+            gliding += view.Gliding() ? 1u : 0u;
+            return ! view.Gliding();
+        });
+        for (size_t frame = 0u; frame < 10u; ++frame)
+            view.Advance(16u);
+    });
+    Check(view.TickRequested(), "Tree reorder glide with a loading row: its bars go on after the landing");
+    DropAndPaint(still, [&still] { return ! still.TickRequested(); });
+    // The row arrives in both: nothing pulses any more, and the two can be compared.
+    for (const auto& [each, source] : {std::pair{&view, &model}, std::pair{&still, &stillModel}})
+    {
+        source->loading.reset();
+        static_cast<void>(each->tree->NotifyRowStatesChanged(0u, source->rows.size(), each->tree->GetRowRequestGeneration()));
+        each->Frame();
+        static_cast<void>(each->Settle());
+    }
+    const bool equal = view.Pixels() == still.Pixels();
+    std::cout << "Tree reorder glide with a loading row: " << gliding << " glide frames, " << verified << " region frames verified, " << reports
+              << " reports, end as never glided " << equal << '\n';
+    Check(gliding >= 8u, "Tree reorder glide with a loading row: the rows glide");
+    Check(verified >= 8u && reports == 0u, "Tree reorder glide with a loading row: every region frame equals a whole paint");
+    Check(! view.TickRequested() && equal, "Tree reorder glide with a loading row: its end is the Tree that never glided");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -1517,6 +1716,9 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock", &TestTreeHoverFadeOutOfViewLandsAndFreesItsBlock},
     {L"TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock", &TestTreeSelectionFadeOutOfViewLandsAndFreesItsBlock},
     {L"TestTreeChevronOutOfViewLandsAndFreesItsBlock", &TestTreeChevronOutOfViewLandsAndFreesItsBlock},
+    {L"TestTreeReorderGlideInHighContrast", &TestTreeReorderGlideInHighContrast},
+    {L"TestTreeReorderGlideWhileAChevronTurns", &TestTreeReorderGlideWhileAChevronTurns},
+    {L"TestTreeReorderGlideWhileARowLoads", &TestTreeReorderGlideWhileARowLoads},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
