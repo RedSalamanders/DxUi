@@ -884,11 +884,11 @@ TooltipVisualStyle ResolveTooltipVisualStyle(const ThemePalette& theme) noexcept
     return style;
 }
 
-// The outline of a hovered field in High Contrast: the selection colour where it reads on the window, else the accent or the text
-// colour, each whole. The focus stroke is not taken: MakeThemePalette mixes it from the selection colour and its text.
+// The outline of a hovered field in High Contrast: the text colour, whole. A focused field keeps the focus stroke, which
+// MakeThemePalette mixes from the selection colour and its text, so that the two do not look alike.
 [[nodiscard]] static D2D1_COLOR_F ResolveHighContrastFieldHoverBorder(const ThemePalette& theme) noexcept
 {
-    return ResolveHighContrastMark(theme, theme.selectionFill);
+    return theme.text;
 }
 
 TextFieldVisualStyle ResolveTextFieldVisualStyle(

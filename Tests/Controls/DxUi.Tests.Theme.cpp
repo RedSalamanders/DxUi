@@ -2353,6 +2353,7 @@ struct HoveredFieldPalette
     const char* name;
     DxUi::ThemePalette theme;
     D2D1_COLOR_F hoverBorder; // the palette colour the hovered outline takes whole
+    bool focusStrokeIsText;   // MakeThemePalette's focus stroke falls back to the text colour: hover and focus look alike
 };
 
 [[nodiscard]] DxUi::ThemePalette MakeHoveredFieldPalette(
@@ -2372,27 +2373,21 @@ struct HoveredFieldPalette
     return MakeThemePalette(colors);
 }
 
-// The selection colour is taken where it reads on the window, then the accent, then the text colour.
+// A hovered field's outline takes the text colour, whole. The palettes differ in what else could have marked it: the selection
+// colour or the accent too dark for the window, both readable, a dark or a light window.
 [[nodiscard]] std::array<HoveredFieldPalette, 4> HighContrastHoveredFieldPalettes()
 {
     using namespace DxUi;
 
-    const auto row = [](const char* name, const ThemePalette& theme, D2D1_COLOR_F ThemePalette::* hoverBorder)
-    { return HoveredFieldPalette{name, theme, theme.*hoverBorder}; };
-    return {row("a selection too dark for the window",
-                MakeHoveredFieldPalette(0xFF000000u, 0xFFFFFFFFu, 0xFF003B80u, 0xFFFFFFFFu, 0xFFFFFF00u, true, true),
-                &ThemePalette::accent),
+    const auto row = [](const char* name, const ThemePalette& theme, bool focusStrokeIsText = false)
+    { return HoveredFieldPalette{name, theme, theme.text, focusStrokeIsText}; };
+    return {row("a selection too dark for the window", MakeHoveredFieldPalette(0xFF000000u, 0xFFFFFFFFu, 0xFF003B80u, 0xFFFFFFFFu, 0xFFFFFF00u, true, true)),
             row("a selection and an accent too dark for the window",
                 MakeHoveredFieldPalette(0xFF000000u, 0xFFFFFFFFu, 0xFF003B80u, 0xFFFFFFFFu, 0xFF003B80u, true, true),
-                &ThemePalette::text),
-            row("a light selection on a dark window",
-                MakeHoveredFieldPalette(0xFF202020u, 0xFFFFFFFFu, 0xFF8EE3F0u, 0xFF263B50u, 0xFF0078D4u, true, true),
-                &ThemePalette::selectionFill),
-            row("a dark selection on a light window",
-                MakeHoveredFieldPalette(0xFFFFFAEFu, 0xFF3D3D3Du, 0xFF903909u, 0xFFFFF5E3u, 0xFF0078D4u, false, true),
-                &ThemePalette::selectionFill)};
+                true),
+            row("a light selection on a dark window", MakeHoveredFieldPalette(0xFF202020u, 0xFFFFFFFFu, 0xFF8EE3F0u, 0xFF263B50u, 0xFF0078D4u, true, true)),
+            row("a dark selection on a light window", MakeHoveredFieldPalette(0xFFFFFAEFu, 0xFF3D3D3Du, 0xFF903909u, 0xFFFFF5E3u, 0xFF0078D4u, false, true))};
 }
-
 [[nodiscard]] bool SameColor(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b) noexcept
 {
     return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
@@ -2430,6 +2425,8 @@ void TestHighContrastHoveredTextFieldTakesPaletteColorsWhole()
         const TextFieldVisualStyle rest    = ResolveTextFieldVisualStyle(theme, true, false, false, false);
         const TextFieldVisualStyle hovered = ResolveTextFieldVisualStyle(theme, true, true, false, false);
         RequireColorDifferent(hovered.border, rest.border, "a hovered high-contrast field differs from the field at rest");
+        Require(SameColor(hovered.border, theme.focusStroke) == palette.focusStrokeIsText,
+                std::format("{}: a hovered high-contrast field differs from a focused one unless the focus stroke is the text colour", palette.name).c_str());
         Require(WcagContrastRatioForTest(hovered.border, theme.windowBackground) >= 4.5, "a hovered high-contrast field's border reads on the window");
         Require(WcagContrastRatioForTest(hovered.border, hovered.fill) >= 3.0, "a hovered high-contrast field's border shows against its fill");
     }
@@ -2495,6 +2492,10 @@ void TestHighContrastHoveredComboBoxTakesPaletteColorsWhole()
             else
                 RequireColorDifferent(hovered.fieldBorder, rest.fieldBorder, "a hovered high-contrast box differs from the box at rest");
             Require(WcagContrastRatioForTest(hovered.buttonBorder, theme.windowBackground) >= 4.5, "a hovered high-contrast box's outline reads on the window");
+            Require(
+                SameColor(hovered.buttonBorder, theme.focusStroke) == palette.focusStrokeIsText,
+                std::format("{}: a hovered high-contrast box's outline differs from the focus stroke unless that is the text colour", palette.name).c_str());
+            RequireColorDifferent(hovered.buttonBorder, rest.buttonBorder, "a hovered high-contrast box's button outline differs from rest");
         }
     }
 }
