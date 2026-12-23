@@ -13784,9 +13784,10 @@ void TabControl::Paint(ControlHost& host) const
     if (! lifted || lifetime.expired())
         return;
 
-    // The lifted tab is above every tab, the ring and the lines, inside the strip's viewport: it covers no overflow button and no
-    // pixel of the page. The page's paint may have released the picture, or made another one: the one there now is drawn, when
-    // it matches the device, the scale and the theme as they are now and this paint's context is still the host's.
+    // The lifted tab is above every tab, inside the strip's viewport and row: it covers no overflow button, no pixel of the page
+    // and not the lines at the strip's bottom edge, where the clip ends (the ring is not drawn meanwhile).
+    // The page's paint may have released the picture, or made another one: the one there now is drawn, when it matches the
+    // device, the scale and the theme as they are now and this paint's context is still the host's.
     if (const LiftedTab* const shown = GetDrawableLiftedTab(host); shown && host.GetDeviceContext() == dc)
     {
         const PaintExtentAccess::HostScaleScope hostScale(host); // the picture is at the surface's DPI (W5.13)
@@ -13925,7 +13926,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
 bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
 {
     // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
-    // nothing; only a slot change repaints, the header band alone.
+    // nothing; a slot change, and a move of the dragged tab's picture by a device pixel, repaint the header band alone.
     if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
     {
         const std::weak_ptr<int> dragLifetime = GetLifetimeToken();

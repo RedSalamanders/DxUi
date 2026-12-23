@@ -156,7 +156,8 @@ struct EmbeddedStatistics
     uint64_t largestTextHistoryBytes = 0;
     // Pixel bytes of the snapshots PageHost transitions hold (the outgoing page and the connected source, W5.6), a Tree's
     // collapse (W5.5) and a TabControl's dragged tab (W5.9); also counted in retainedBitmaps and retainedBitmapBytes. 0 when
-    // none of them holds one. Last, so the fields before it keep their places.
+    // none of them holds one: a value above 0 does not say that a page transition runs. Last, so the fields before it keep
+    // their places.
     uint64_t pageSnapshotBytes = 0;
 };
 // Header capability: EmbeddedStatistics reports retained text layouts and bitmaps.

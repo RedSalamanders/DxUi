@@ -176,7 +176,8 @@ struct PageTransitionAccess final
     static void DrawSnapshot(ID2D1DeviceContext& dc, ID2D1Bitmap1& bitmap, const D2D1_RECT_F& destDip, float opacity, const D2D1_RECT_F& clip) noexcept;
     // W10.1 (Rendering_Win32Host.md, "Video memory"): a native window hidden or minimized lands every motion of `host`'s tree
     // that holds a picture made by RenderSnapshot (a PageHost transition, a TabControl page change, a panel's layout glide, a
-    // Tree collapse), each through the landing its control's own OnHidden makes, and nothing else. The holders are found first
+    // Tree collapse), each through the landing its control's own OnHidden makes, and nothing else; a TabControl's dragged tab
+    // loses its picture only, and the drag goes on. The holders are found first
     // by one walk that calls nothing; a landing can run application code (FinishTransition detaches the page that left), so
     // each holder is landed only while it lives and is still on `host`. Called by the native host's unseen release.
     static void LandUnseenPictures(ControlHost& host);
