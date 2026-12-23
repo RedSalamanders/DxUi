@@ -3519,12 +3519,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               against the base, every path it walked is as safe as before or safer, but the texts promise more than the
               code does. Its points, the first five confirmed by the conductor in the code, with a third worker since
               23 December 2026:
-              - [ ] High, OLDER, and the new texts say it is covered: a host destroyed while the INCOMING page is being
+              - [x] High, OLDER, and the new texts say it is covered: a host destroyed while the INCOMING page is being
                 attached is read after it is freed. The joining side of `Control::PropagateHost` asks only whether the
                 control still has its previous host, so it cannot see that the application destroyed the host it joins
                 from that host's invalidation callback, and goes on to write to it. And a child of the incoming page
                 that destroys the host at its own attach leaves the page on it: the page is held "in hand" only after
-                its attach.
+                its attach. Built on 23 December 2026 (below).
               - [ ] Medium, new, the texts: the refusal is applied only between the end of the incoming page's attach
                 and the installation of the page. A `PageHost` moved during the attach takes the page with it and the
                 change goes on; so do a move in the destructor of the page shown on a change that lands at once (with
@@ -3532,31 +3532,102 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 upgrade notes, the specification and the fragment name "a page's destructor" and an "invalidation
                 callback" with no such limit. The conductor's choice, to tell the developer: the behaviour stays as
                 built (during its attach the page follows the `PageHost`) and the texts are corrected to say exactly
-                that.
-              - [ ] Medium, a new function over an older gap: `PageHost::AttachPagesWhole` returns at once when the
+                that. Rewritten by the third worker on 23 December 2026; the second review found the new sentences
+                false while a transition is running (below).
+              - [x] Medium, a new function over an older gap: `PageHost::AttachPagesWhole` returns at once when the
                 `PageHost` has no host, on a reason that is false. With a page of three children, the second child's
                 detach takes the `PageHost` out and back, the nested attach reaches the first child, whose attach takes
                 it out for good, and that attach walk still puts the second and third children on the host: one child
                 stays on the host the `PageHost` left. The source is `Panel::PropagateHost`, which walks its children
-                with the host it was given and never asks whether the panel is still on it.
-              - [ ] Medium, the same walk: the repair's first pass can attach children to a host that a child's attach
-                destroyed.
-              - [ ] Low, new, undefined behaviour: the record of a retired page is declared `const`
-                (`DxUi.PageTransition.cpp`) and the chain's walker writes to it.
-              - [ ] Low, new: after the repair's second pass, children can stay on a host the `PageHost` has left; the
+                with the host it was given and never asks whether the panel is still on it. Built on 23 December 2026
+                (below).
+              - [x] Medium, the same walk: the repair's first pass can attach children to a host that a child's attach
+                destroyed. Built on 23 December 2026 (below).
+              - [x] Low, new, undefined behaviour: the record of a retired page is declared `const`
+                (`DxUi.PageTransition.cpp`) and the chain's walker writes to it. Built on 23 December 2026 (below).
+              - [x] Low, new: after the repair's second pass, children can stay on a host the `PageHost` has left; the
                 specification's "every control of that page is on the host the `PageHost` ends in" names no such case.
+                Built on 23 December 2026 (below): a walk stops when its container is no longer on the host it was
+                walking to, and the change that moved the container has walked every child.
               - [ ] Medium, older, NOT checked by the conductor: library overrides that use the control after their
                 base attach or detach ran application code, which can have destroyed it (`ColorPicker`, `MenuBar`,
                 `ProgressBar`, and the sites of `ComboBox`, `TextField`, `TagPicker`, `Grid`, `Tree` and `MenuBar` that
-                release a motion at the next tick in the form without a lifetime).
-              - [ ] Possible, older, NOT checked: the last request of `PageHost::FinishTransition` runs while the
+                release a motion at the next tick in the form without a lifetime). Verified by the second review by
+                reading (below); not started by the third worker.
+              - [x] Possible, older, NOT checked: the last request of `PageHost::FinishTransition` runs while the
                 retired page is still a member that the `PageHost`'s own detach does not reach; a callback that
-                destroys the host there would leave it on that host. To settle by a test.
+                destroys the host there would leave it on that host. To settle by a test. Settled by two tests that
+                read freed memory under the sanitizer on the code before, and built on 23 December 2026 (below).
               - Read by the review and found harmless in every library override: a second detach and a second attach of
                 a control (an application's own override does see one more call; no text says so yet). Not tested, by
                 its list: a capture, tooltip or invalidation callback that moves the `PageHost`; a move or a
                 destruction during the incoming page's attach; the destructor of the page shown on a change that lands
                 at once; the repair under a destroyed host or a second move; a `PageHost` with no host.
+            - [ ] Built by a third worker and picked onto this branch on 23 December 2026 (`9cf318d92`, `0e5f28606`,
+              `06d1e604a`, `796b1f3ca`, `6f9206423`: "Stop a host change's walk when its panel is no longer on that
+              host", "Know that the host a control joins has died before touching it again", "Keep the record of a
+              retired page writable", "End a transition's last request with both pages in hand", "Say exactly when a
+              PageHost refuses a page"), with one line of its fragment wrapped again by the conductor (`685e55a13`);
+              the five apply with no conflict. How it is built: every host change that is running is recorded on the
+              owner thread's stack (the walks of `Panel`, `PageHost` and `Expander` over their children, and each
+              control's own move); a walk stops when its container is no longer on the host it was walking to; the last
+              change asked of a control wins; a host that is destroyed takes off itself what the running changes name.
+              No report reached the conductor from that worker and its final runs did not happen: the conductor read
+              its branch and its logs. In them the new tests, on the code before, read freed memory under the sanitizer
+              (in `Control::PropagateHost` and in the host's tick requests) or fail a check by name, and three pass
+              (guards); the embedded groups passed in Debug and under the sanitizer on its fourth commit; no suite ran
+              after its base. The conductor's own run on `685e55a13` in Debug on 23 December 2026 passes: the suites
+              `Animation`, `WindowHost`, `NewControls`, `Control`, `Accessibility` and `Rendering` whole, and the
+              embedded groups for page transitions, a parent destroyed during an attach, the reduced-motion gates, the
+              control motion catalog, unseen motion, animation requests, render effects, the panel glide, the
+              `Expander` and the High Contrast colours, each with exit 0 and no failed line. Release and the sanitizer
+              are owed to the proof round. OWED: Release and the sanitizer in the proof round. Not started: the
+              lifetime checks in the library's other overrides.
+            - [ ] A second independent review by reading (23 December 2026) said "integrate with follow-up": no
+              regression in ordinary use, the failures of the logs really corrected, the records' lifetimes and nesting
+              right, and the cost small (one thread-local read at each host change of a control, a push and a pop for
+              each real change and each walk, no allocation, nothing per paint, tick or pointer move). Its points, the
+              first two confirmed by the conductor in the code, with a fourth worker since 23 December 2026:
+              - [ ] Medium, NEW: destroying the host a panel has left can cancel the panel's running move to another
+                host. The panel leaves host A; a child's detach shows it in another view; while it joins that view, a
+                request of the view destroys A; A's end finds the panel's outer walk, sees it on no host yet and tells
+                it "no host", which ends the move in progress: the panel is the other view's root with no host, a dead
+                view. The same cancels a move to no host (`TakeChild` then returns a child still on its host). Before
+                these commits the sequence read freed memory, so it is better, but the fragment's "ends where it was
+                told last" is false there.
+              - [ ] Medium, OLDER: a `PageHost` that goes directly from one host to another keeps its retired page, and
+                its snapshots, on the first: its walk moves the current and the outgoing page and ends the transition
+                only when it leaves to no host. The first host, destroyed later, is read at the release of the retired
+                page.
+              - [ ] Medium, OLDER, seen by the worker too: `Panel::ClearChildren` holds every child out of the tree in
+                a local list; if the first child's detach destroys the host, the next child's detach reads it. A
+                certain read of freed memory on a public, common call (`FlexPanel`, `ScrollPanel` and `TabControl` go
+                through it).
+              - [ ] Medium, NEW, the texts: "the new page follows it" is false while a transition is running (the
+                `PageHost`'s own detach ends the transition and the page is then refused and destroyed), in the
+                specification, the guide and the upgrade notes; "None of the pages the `PageHost` holds ... is then
+                left on that host" is false for the retired page; the fragment's "This holds for every panel" and "is
+                not read again" are too strong (`ClearChildren`, `ControlHost::SetRoot`), and it describes what the
+                hosting guide forbids, a callback that destroys its own host: to be said as hardening, not as a
+                permission.
+              - [ ] Low, NEW: a control can end ON the host it joins without the rest of its join (the count of
+                controls whose hit testing the host cannot see, the preparation marks, the measure invalidation) when
+                its pending tick request runs application code that takes its container out and back. The count and the
+                marks are to come first, the tick request last.
+              - [ ] Low, NEW: the branch "it stays on the host it was leaving" gives back the visual preparation and
+                one tick, not the caret clock nor a rich title tooltip, and no test reaches it. An override that
+                swallows the re-entrant "no host" call keeps a pointer to the destroyed host, which that branch then
+                reads.
+              - [ ] Low, OLDER: `ControlHost::SetRoot` is not protected when the host is destroyed while the new root
+                joins; the library overrides that read the control after their base call (the earlier review's point,
+                now verified by reading: `ColorPicker`, `ProgressBar`, and the sites of `TagPicker`, `MenuBar`,
+                `ComboBox`, `TextField`, `Grid` and `Tree` that release a motion at the next tick);
+                `ScrollPanel::ApplyScrollMotion` reads its extent after a repaint request and before its lifetime
+                check.
+              - Suspected only: a scroller released from a host's end stops its fling against another clock (after an
+                embedded host's detach). Reached by no test: the "stays" branch, the release of a walk whose container
+                stands on another live host, a native window host (every test is on the embedded host), a retired page
+                moved between two hosts; the second pass of `AttachPagesWhole` probably has no test left.
             - Left by that worker, stated: the general case in `Panel::PropagateHost` outside `PageHost` (a control
               that destroys the host while its siblings are being attached or detached; the new repair walks an attach
               and has the same exposure); a `PageHost` moved once more during the repair's second pass can still leave
@@ -3899,8 +3970,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           ran no focus-taking suite: the menus' motion under `Reduce` is covered by the catalog alone.
       - [ ] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
         own: it holds under every form, full motion included.
-      - [ ] Slice 7, the gate: begun on 22 December 2026, NOT on this branch yet (below).
-        - [ ] Slice 7, first part, built by a worker and kept on its branch (`pm2/w514-gate`, one commit, "Count the
+      - [ ] Slice 7, the gate: on this branch since 23 December 2026; its review's follow-up is with a fourth worker
+        (below).
+        - [x] Slice 7, first part, built by a worker and kept on its branch (`pm2/w514-gate`, one commit, "Count the
           paints that draw content away from its place"): a frame counter `motionOffsetPaints` in
           `src/Support/WorkCounters.h`, counted once per paint of one thing drawn at a place, a size or a transform
           that is not its own because a motion is in flight (never a colour or an opacity, never what follows the
@@ -3914,8 +3986,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           (`TestReducedMotionGatesOnWindowFx11`, suite `Rendering`): every moving transition counts above 0 at 30, 60,
           144 and 240 Hz (for example the page slide 16, 30, 72 and 120 on the embedded host, the toggle 13, 26, 61 and
           101), the popup 0 at its window's last frame. Debug only; no mutant was run; the worker stopped at its budget
-          (252,000 tokens).
-        - [ ] Slice 7, second part, built by a second worker on 23 December 2026 and kept on its branch
+          (252,000 tokens). On this branch since 23 December 2026, with the third part (below).
+        - [x] Slice 7, second part, built by a second worker on 23 December 2026 and kept on its branch
           (`pm2/w514-gate-2`, NOT on this branch): the first part's commit carried onto the tip with no conflict, and
           "Run the motion fixture under the Reduce and Remove forms" (tests only). The fixture now has the variants
           `reduce` and `remove` beside `default`, on the embedded host and on a window, at 30, 60, 144 and 240 Hz, with
@@ -3924,7 +3996,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           runs, the bound taken from the tokens' own settle times (140 ms for a page fade, 220 ms for the others), with
           one sample more on the embedded host, where a timeline started from idle runs from the next advance (the
           embedded rendering specification's rule). The committed gate is RED on the library as it is, because of the
-          fault below and of nothing else; it is to be picked only together with that fault's correction.
+          fault below and of nothing else; it is to be picked only together with that fault's correction. On this
+          branch since 23 December 2026, with the third part (below).
           - With the worker's one-line candidate correction applied (not committed) the whole gate passes on both hosts
             in Debug, in Release and under the sanitizer, by its logs: under `Remove` 0 ticks, 0 frames asked and 0
             counted paints in all 46 phases; under `Reduce` 0 counted paints and no movement or loop started in all 46,
@@ -3940,7 +4013,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             worker: the suites on the gate's tip (the catalog's determinism tests now also play the two variants; the
             added time is not measured), the texts, and the fixture receipts' `reducedMotion` label, which says `false`
             for both variants.
-        - [ ] FOUND by the gate, confirmed by the conductor in the code: a `PageHost` asks for one tick after its page
+        - [x] FOUND by the gate, confirmed by the conductor in the code: a `PageHost` asks for one tick after its page
           change has landed. `PageHost::Tick` finishes the transition and still answers that it wants another tick;
           that tick finds no transition and asks for no frame. One idle tick per page change, under every form of
           motion by the code's reading; measured under `Reduce` only (the page slide: 7 ticks against a bound of 6 at
@@ -3948,8 +4021,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           against 21 and 35 against 34 on a window; the progress slide, which holds two page changes, 22 against 20 and
           20 against 18). The branch that ends a transition under the theme has the same shape, and the worker's
           candidate does not cover it. With a third worker since 23 December 2026: both returns, a test of each, the
-          older tests that may state the old count, then the gate green in the three configurations.
-        - [ ] To correct with it, read by the conductor in the commit: `RadioButton::Paint` resolves the control's
+          older tests that may state the old count, then the gate green in the three configurations. Corrected on 23
+          December 2026 (below), at both returns.
+        - [x] To correct with it, read by the conductor in the commit: `RadioButton::Paint` resolves the control's
           style once more at every paint with the dot shown, at rest too, only to feed the counter; `Toggle::Paint`
           repeats the knob's size formula with its numbers. Both go against this plan's rule on work in a paint at
           rest; the count is to be made only while a field is in flight, with no copy of a number. Not counted and to
@@ -3958,6 +4032,66 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           worker, which read the sites: no counter of style resolutions exists, so the proof is to be a temporary fault
           (the count still counts in flight and is 0 at rest); the menu slider's thumb and the `RichTextEditor`'s
           scroll glide each have one place to count; the five highlights are still not read. With the third worker.
+          Built on 23 December 2026 (below): a size is counted with no second style resolution at rest, shown by two
+          temporary faults that fail by name; the menu slider's thumb and the `RichTextEditor`'s scroll glide count.
+          The highlights were read by the review: colour or opacity only, nothing to count.
+        - [ ] Slice 7, third part, built by a third worker and picked onto this branch on 23 December 2026 with the two
+          first parts, five commits (`6d4a34a07`, `914b465de`, `a7b5878a5`, `0c50b901e`, `fda35df32`: "Count the paints
+          that draw content away from its place", "Ask for no tick once a page change has landed", "Run the motion
+          fixture under the Reduce and Remove forms", "Count a size a wash carries without resolving a style again at
+          rest", "Say what the reduced forms cost on the motion fixture"); the conductor put the tick's correction
+          before the fixture that needs it, so each commit passes alone; no conflict. `PageHost::Tick` now answers, at
+          both of its landings, what its pages ask or the transition of a page change made in that tick, and still asks
+          for the repaint. Three older tests only stated the idle tick and were brought to the new count (the
+          completion tick answers "no", the cross-fade under `Reduce` takes exactly 14 ticks at 100 Hz on a window
+          where it took at most 15, the fixture's progress slide is settled one step sooner); none needed the tick.
+          Read by the conductor in the worker's logs: its ten new or changed tests fail by name on the code before; the
+          gate ends with no failure in Debug, in Release and under the sanitizer on both hosts (under `Reduce` the page
+          change ticks 6, 10, 22 and 35 times at the four rates on the embedded host and 5, 9, 21 and 34 on a window,
+          its bound each time, and paints nothing away from its place; under `Remove` 0 ticks and 0 frames asked in all
+          46 phases); `Animation`, `WindowHost`, `Control`, `NewControls` and `Rendering` pass whole in Debug. Every
+          figure is on the software adapter. Not done by that worker: a test of the two new counting sites (the menu
+          slider's thumb, the `RichTextEditor`'s glide), the three changed `Animation` tests in Release and under the
+          sanitizer, the receipts' label, the added run time, a figure on a hardware adapter. The conductor's own run
+          on `685e55a13` in Debug on 23 December 2026 passes: the suites `Animation`, `WindowHost`, `NewControls`,
+          `Control`, `Accessibility` and `Rendering` whole, and the embedded groups for page transitions, a parent
+          destroyed during an attach, the reduced-motion gates, the control motion catalog, unseen motion, animation
+          requests, render effects, the panel glide, the `Expander` and the High Contrast colours, each with exit 0 and
+          no failed line. Release and the sanitizer are owed to the proof round. OWED: Release and the sanitizer in the
+          proof round, and the whole `Embedded` program.
+        - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the tick's
+          correction is right on every path it read (no tick that is needed is lost; nothing of the control is read
+          after the repaint request). Its points, the three first confirmed by the conductor in the code (for the
+          third, the `PageIndicator` alone), with a fourth worker since 23 December 2026:
+          - [ ] Medium: most phases of the gate can pass while nothing happens. Every clause is an upper bound or a
+            zero (the ticks are "at most" their bound); nothing checks that a phase's change happened or that its fade
+            ran. To require: the ticks equal to their bound under `Reduce` (they are, in every phase read in the logs),
+            a paint or a preparation at each change, the state reached at each phase's end; each shown able to fail.
+          - [ ] Medium, the movement OLDER: the `RichTextEditor`'s mark of a copied code block is still drawn
+            progressively over 160 ms under `Reduce`, where the `Checkbox`'s mark lands: its only test asks whether
+            fades are allowed. It runs on its own timer, outside the motion probe, so the gate cannot see it. With the
+            follow-up it lands at once where movements are refused, inside the developer's rule for a movement with no
+            picture; to tell the developer.
+          - [ ] Medium: not counted: the `PageIndicator`'s travelling dots and ring; the `Grid`'s indeterminate marquee
+            band (its spinner cells and busy header change in place: the rule is to be written); the `TabControl`'s
+            indicator on its first frame and on a frame exactly over a tab. None is in the fixture, so the gate's zeros
+            say nothing of them.
+          - [ ] Low to medium: the new term of the tick's answer (a page change made by the leaving page inside the
+            landing tick) has no test in the landing under the theme, and no temporary fault removed it.
+          - [ ] Low: counted while nothing is seen to move: a chevron whose spring is past its end, the
+            `ThroughputGraph` before its early returns, a connected element whose two rectangles are equal, a fully
+            transparent outgoing page. Style work done only for the counter while a wash is in flight: `Button::Paint`
+            resolves a whole style, `RadioButton::Paint` one more, `Toggle::Paint` samples its place twice.
+          - [ ] Low, the texts: the performance specification's "the tests fail on any other figure" is false while the
+            count is checked as "at most"; the fragment's "an application that counts ticks sees one fewer per animated
+            page change" holds only when nothing else moves, and it does not say that the call that lands a page change
+            can answer "no tick" while a frame is still to be prepared and rendered; the fixture's receipts still say
+            `"reducedMotion": false` for both variants.
+          - By a direct call of the tick only: the pages' answer is read before the landing, so a leaving page painted
+            live that asked for ticks costs one needless tick. Shown to count by a test: the fixture's controls and the
+            two sizes; no test shows a count for the `Button`'s offset, the `ThroughputGraph`, the `TabControl`, the
+            `ScrollPanel`'s glide, the `Grid`, the `Expander`, the menu slider, the panel glide, the render effects,
+            the `RichTextEditor` or the connected flight.
         - Found by the worker: the fixture's 400 ms windows are shorter than some motions under full motion (the `Tree`
           and the `Toggle` at 30 Hz still move at their window's last step, and the tail runs into the next window),
           though the fixture's comment says a window outlasts the longest transition. The reduced forms are not
@@ -4093,10 +4227,21 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               says it is intended. The conductor's choice, to tell the developer: corrected with the follow-up as a
               commit of its own (the hover is resolved again at the pointer's place when the host's own release ends
               the capture), with the catalog's count of landings at a release brought to what is then true.
-            - [ ] Possible, older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered
-              `TextField` or `ComboBox` mixes its border and its fill a little toward the focus and hover colours). The
-              rule was decided for fades; the new clause's words say more than the code. The text is to be worded for
-              changes, and whether a look at rest must be a pure system colour there is a question for the developer.
+            - [ ] Older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered `TextField`
+              or `ComboBox` mixes its border and its fill a little toward the focus and hover colours). The rule was
+              decided for fades, and the follow-up words its text for changes.
+              - [x] Decided by the developer on 23 December 2026 ("Yes, pure colours"): in High Contrast a hovered
+                `TextField` or `ComboBox` uses only pure system colours, with no mix.
+              - [ ] To build as a change of its own once the follow-up is on this branch (they rewrite the same
+                sentences): the two style functions of the theme get a High Contrast branch for the hovered field, each
+                colour a colour of the palette whole, chosen by what the other controls already do there; Light and
+                Dark unchanged to the bit; a test in the `Theme` suite; the texts. The High Contrast gallery pictures
+                of the two controls change (republished at the close).
+              - [ ] Not covered by the answer, read by the conductor in the theme's code: the same file mixes colours
+                in other places a High Contrast theme reaches (a disabled field's fill and border, a field's focus
+                halo, the `Checkbox`'s and the `RadioButton`'s indicator borders, the tooltip's border, and the
+                palette's own hover fills, which are the focus colour at an opacity). The worker lists them, changes
+                none, and the list becomes a question to the developer.
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
@@ -4740,6 +4885,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             repaint request (the code before called it with a stale index); one more repaint when the moved tab went
             earlier in the drop. Noted beside: the `Grid` ends a column resize or a thumb drag on a right release,
             where `Slider`, `Splitter`, `ColorPicker`, `Expander` and now `TabControl` ignore it.
+          - [x] Decided by the developer on 23 December 2026 ("Yes, ignore it"): while a `Grid` column edge or a scroll
+            thumb is dragged with the left button, the release of the right button no longer ends the drag; only the
+            left release ends it, as in the other controls.
+            - [ ] To build, by a small worker: today a right release cancels EVERY pointer gesture of the `Grid` (one
+              condition of `Grid::OnMouseUp`), whatever button began it. The conductor's reading, to tell the
+              developer: the rule is applied to the `Grid`'s other left-button gestures too (a header press, a header
+              reorder drag, a cell or row press), and a gesture that the right button began is still ended by the right
+              release. Tests on a window with sent messages; the texts. The worker also lists every other control whose
+              right release ends a left-button gesture, and changes none.
   - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
     repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
     main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
