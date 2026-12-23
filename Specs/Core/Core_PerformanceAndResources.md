@@ -2124,11 +2124,13 @@ lays out the new page's own title (a string new to the host's text table: its la
 allocations in Debug); the landing frame, which repaints the `Tree` beside the `PageHost`, allocates nothing.
 
 Under the reduced forms of motion (`Specs/UI/UI_ThemeAndTypography.md`, `ThemePalette::reducedMotionForm`), `FX11`'s
-variants `reduce` and `remove` play the same 46 phases on both hosts (plan item `W5.14`), and the tests fail on any other
-figure. Under `Remove` no phase ticks, asks for a frame after its change's own, or paints anything away from its place
-(`frame.motionOffsetPaints`). Under `Reduce` nothing is painted away from its place and no movement or loop starts; a
-sample ticks only while a fade runs, up to the one that lands it, the bound taken from each token's settle time (140 ms for
-a page change, 220 ms for the popup's fade). The page change ticks 5, 9, 21 and 34 times at 30, 60, 144 and 240 Hz on the
+variants `reduce` and `remove` play the same 46 phases on both hosts (plan item `W5.14`). The tests assert, for each phase:
+under both forms every change asks for a frame, paints in its own step and reaches the state it asks for, and nothing is
+painted away from its place (`frame.motionOffsetPaints`). Under `Remove` no phase ticks or asks for a frame after its
+change's own. Under `Reduce` no movement or loop starts, the longest fade is the one the phase owes (140 ms for a page
+change; 220 ms for the colors of the toggle and the checkbox and for the popup's opacity; none for the tree, the slider and
+the scroll), one tick runs at every sample of the fades, the one that lands them included, and no tick or later frame is
+asked outside them. The page change ticks 5, 9, 21 and 34 times at 30, 60, 144 and 240 Hz on the
 window host, and once more on the embedded host, whose timeline starts from idle at the next advance
 (`Specs/Rendering/Rendering_EmbeddedD3D11.md`). Counts read on WARP (Microsoft Basic Render Driver).
 

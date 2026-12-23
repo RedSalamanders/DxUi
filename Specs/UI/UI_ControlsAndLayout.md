@@ -3336,7 +3336,8 @@ name. In Subtle style a pointer over a fenced or indented code frame reveals Cop
 Ctrl+Shift+C invokes the block containing the source caret. UI Automation exposes a named button with
 its own Invoke action. All three inputs write the rendered code body, preserving indentation and
 normalizing line endings. On successful copy, the icon animates into a check on the host's clock and
-then stops requesting frames. With reduced motion it shows the check immediately. A refused write
+then stops requesting frames. Its stroke is a movement, with no color or opacity that fades: under both reduced forms of
+motion (`Reduce` and `Remove`) the first frame after the copy shows the whole check and no tick is asked for it. A refused write
 leaves confirmation inactive. Copy controls are editor chrome and are omitted from document replay.
 
 `SetOnCodeCopyRequested` remains available for applications that supply their own clipboard transport.

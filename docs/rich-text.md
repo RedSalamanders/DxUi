@@ -409,7 +409,8 @@ built once per distinct number and language and shared across fences and edits
 (a typed character builds none). Enable `TrySetNativeCodeCopy` with a localized
 accessible name for a hover button, Ctrl+Shift+C and an accessible Invoke action.
 The host copies the rendered code body as Unicode text and confirms a successful
-write with a check. Reduced-motion mode skips the transition. Use
+write with a check. Under reduced motion, in
+both forms (`MotionMode::Reduce` and `Remove`), the whole check shows at once. Use
 `SetOnCodeCopyRequested` to supply a transport callback for the counted code body.
 The tokenizer runs for visible blocks plus one viewport of overscan, at most once
 per owner turn. Do not rely on callbacks for offscreen blocks or use them to

@@ -2523,8 +2523,9 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         {
             return false;
         }
-        // Nothing is left for a tick once it landed: only the pages ask for one, or the transition of a page change that the page
-        // that left has just made here. Read before the repaint is asked, which may run application code.
+        // Nothing is left for a tick once it landed: only the pages ticked above ask for one (by a direct call also the page that
+        // left, whose answer costs one needless tick), or the transition of a page change that it has just made here. Read before the repaint is asked, which
+        // may run application code.
         const bool again = keepTicking || HasActiveTransition();
         Invalidate(host);
         return again;
