@@ -529,8 +529,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   presents no frame at the change and `Remove` land the fade at once (one landing, no start, no tick); a theme
   change does not (each frame draws the current theme). An embedded view that is hidden or of no size presents no
   frame: a tooltip that shows, takes new text or hides while the view is in that state lands at that change and leaves
-  no fade to play when the view is shown again. A hide that only waits for its delay runs once the view is shown, and
-  fades as any hide does.
+  no fade to play when the view is shown again. A fade that is moving when the view is hidden or loses its size lands
+  at that call; a tooltip still waiting to show is dropped by the hide, and kept, with the rest of its delay, by the
+  loss of size. A hide that only waits for its delay runs once the view is shown, and fades as any hide does.
   It fades in High Contrast too, as the removed child's fade of a layout transition does. The opacity is drawn through
   a layer, as the render effects' opacity is: no keyed brush per frame, so a fade frame allocates nothing once warm.
   Each frame of a fade repaints the tooltip's rectangle as a region;

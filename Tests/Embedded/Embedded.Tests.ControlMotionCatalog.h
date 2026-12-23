@@ -1768,8 +1768,7 @@ inline void TestTooltipFadeLandsWhenAViewLosesItsSize(GraphicsFixture& gpu)
     {
         size_t found = 0u;
         for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
-            found += probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed &&
-                             (probe.starts[index].field == nullptr) == released
+            found += probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed && (probe.starts[index].field == nullptr) == released
                          ? 1u
                          : 0u;
         return found;

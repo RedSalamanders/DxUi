@@ -347,8 +347,9 @@ else; `SetVisible(false)` drops a tooltip still waiting to show, and a change to
 show delay is the user's mouse hover time, read once and again at each `RefreshUserSettings`. DxUi never polls the
 setting. Its picture fades in and out under `curve.fade` (W5.4, the [tooltip's fade](Rendering_Win32Host.md#tooltip-deadlines)):
 while it moves the request is `Continuous` and each `AdvanceAnimation` advances it and repaints the tooltip's
-rectangle as a paint region; once it lands the request returns to the deadlines alone. `SetVisible(false)` and
-detach land it, and the layout a hidden tooltip keeps until its fade lands is counted in `retainedTextLayouts`.
+rectangle as a paint region; once it lands the request returns to the deadlines alone. `SetVisible(false)`, a
+`Prepare` that takes the view's size away and detach land it, and the layout a hidden tooltip keeps until its fade
+lands is counted in `retainedTextLayouts`.
 
 Prepare receives width/height in pixels and DPI (48..768), checks D3D dimension limits and a 64 MiB surface ceiling,
 then performs changed layout/raster work. A resize allocates the replacement surface before releasing the previous
