@@ -1924,6 +1924,16 @@ inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
     ends("hidden", true, [](TabView& v) { v.tabs->SetVisible(false); });
     ends("bounds", true, [](TabView& v) { v.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 390.0f, 120.0f)); });
     ends("direction", true, [](TabView& v) { v.tabs->SetFlowDirection(DxUi::FlowDirection::RightToLeft); });
+    ends("density", true, [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); });
+    ends("view hidden",
+         true,
+         [](TabView& v)
+    {
+        v.view.SetVisible(false);
+        Check(LiftedBytes(v) == 0u && ! v.TickRequested(), "tab lifted picture ends: a hidden view holds no picture and asks no wake");
+        v.view.SetVisible(true);
+        v.Frame();
+    });
     ends("left its host",
          true,
          [](TabView& v)
@@ -2174,6 +2184,194 @@ inline void TestTabLiftedPictureSecondPressEndsTheDrag(GraphicsFixture& gpu)
     TestTabLiftedPictureSecondPressEndsTheDrag(gpu, 0u); // the dragged tab, at the slot the strip shows it in
 }
 
+// What a move repaints: nothing where the picture stays at the same device pixel, or at the strip's edge that already holds it;
+// without a picture (over the snapshot budget) nothing within the slot, and the drag previews and drops as before pictures.
+inline void TestTabLiftedPictureRepaintsOnlyWhatMoves(GraphicsFixture& gpu)
+{
+    const auto paints = [](TabView& view, float x)
+    {
+        PagePaints count{view.tabs, 0u};
+        DxUi::Detail::SetPaintObserverForTest(&PagePaints::Observe, &count);
+        view.Move(x);
+        view.Frame();
+        DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+        return count.paints;
+    };
+    {
+        TabView view(gpu);
+        view.Start(0u);
+        const size_t moved     = paints(view, view.Mid(0u) + 20.0f);
+        const size_t samePixel = paints(view, view.Mid(0u) + 20.2f);
+        const size_t toEdge    = paints(view, -500.0f);
+        const size_t pastEdge  = paints(view, -600.0f);
+        std::cout << "tab lifted picture repaints: a move " << moved << ", within a pixel " << samePixel << ", to the edge " << toEdge << ", past it "
+                  << pastEdge << '\n';
+        Check(LiftedBytes(view) != 0u && moved == 1u && toEdge == 1u, "tab lifted picture repaints: a move that shifts it repaints the strip once");
+        Check(samePixel == 0u, "tab lifted picture repaints: a move smaller than a device pixel repaints nothing");
+        Check(pastEdge == 0u, "tab lifted picture repaints: a move the strip's edge clamps repaints nothing");
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(-600.0f), false, 0u));
+    }
+    DxUi::Detail::SetPageSnapshotBudgetForTest(uint64_t{1u});
+    {
+        TabView view(gpu);
+        TabChanger watcher;
+        watcher.Watch(view);
+        view.Start(0u);
+        const size_t within = paints(view, view.Mid(0u) + 12.0f);
+        const size_t slot   = paints(view, view.Past(1u));
+        std::cout << "tab lifted picture repaints: without a picture, within the slot " << within << ", to another slot " << slot << '\n';
+        const uint64_t bytes = LiftedBytes(view);
+        view.Settle();
+        const bool previewed = view.Rest(0u) > view.Rest(1u);
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+        view.Settle();
+        DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+        Check(bytes == 0u, "tab lifted picture repaints: over the budget there is no picture");
+        Check(within == 0u && slot == 1u, "tab lifted picture repaints: without a picture only a slot change repaints");
+        Check(previewed && watcher.moves.size() == 1u && view.Model() == L"Bravo,Alpha,Charlie,Delta" &&
+                  ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs),
+              "tab lifted picture repaints: without a picture the drag previews and drops once");
+    }
+}
+
+// A TabControl that is pressed but never dragged holds nothing of a drag; one destroyed in mid-drag, with its view or taken by
+// its parent, leaves nothing behind (what that proves is seen under the sanitizer).
+inline void TestTabLiftedPictureNeverDraggedAndDestroyed(GraphicsFixture& gpu)
+{
+    {
+        TabView view(gpu);
+        Check(! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs) && LiftedBytes(view) == 0u, "tab lifted picture: a new strip holds no motion block");
+        Check(view.tabs->OnMouseDown(view.Host(), view.At(view.Mid(0u)), false, 0u), "tab lifted picture: a press");
+        Check(view.tabs->OnMouseMove(view.Host(), view.At(view.Mid(0u) + 3.0f), 0u) && LiftedBytes(view) == 0u,
+              "tab lifted picture: a move under the threshold makes no picture");
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(0u) + 3.0f), false, 0u));
+        view.Settle();
+        Check(! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs), "tab lifted picture: a strip never dragged holds no motion block at rest");
+    }
+    for (const bool removed : {false, true})
+    {
+        TabView view(gpu);
+        view.Start(0u);
+        view.Move(view.Past(1u));
+        view.Advance(16u);
+        Check(LiftedBytes(view) != 0u, "tab lifted picture: destroyed in mid-drag, a picture before");
+        if (removed)
+        {
+            auto* const root = static_cast<DxUi::Panel*>(view.Host().GetRoot());
+            view.tabs        = nullptr;
+            root->ClearChildren();
+            view.Frame();
+            Check(view.Settle() < 300u, "tab lifted picture: the view goes on without the strip");
+        } // else the view goes with the drag in progress
+    }
+}
+
+// High Contrast: a border around the picture and no shadow beside it; elsewhere the shadow falls beside it.
+inline void TestTabLiftedPictureHighContrast(GraphicsFixture& gpu)
+{
+    for (const bool highContrast : {false, true})
+    {
+        TabView view(gpu);
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.highContrast       = highContrast;
+        theme.border             = D2D1::ColorF(0.0f, 1.0f, 0.0f);
+        view.Host().SetTheme(theme);
+        view.Frame();
+        view.Settle();
+        view.Start(3u);
+        view.Move(view.Mid(3u) + 40.0f);
+        view.Settle();
+        view.Frame();
+        const std::vector<uint8_t> pixels = view.Pixels();
+        const auto pixel                  = [&](float x)
+        {
+            const size_t offset = (static_cast<size_t>(view.y) * view.width + static_cast<size_t>(x)) * 4u;
+            return std::array<int, 3u>{pixels[offset + 2u], pixels[offset + 1u], pixels[offset]};
+        };
+        const float left  = LiftedLeft(view);
+        const auto strip  = pixel(396.0f);
+        const auto beside = pixel(left - 2.0f);
+        const auto edge   = pixel(left);
+        std::cout << "tab lifted picture (high contrast " << highContrast << "): strip " << strip[1] << ", beside " << beside[1] << ", edge " << edge[0] << ' '
+                  << edge[1] << ' ' << edge[2] << '\n';
+        Check(LiftedBytes(view) != 0u && left > view.rest[3].left + 30.0f, "tab lifted picture high contrast: a picture away from the slot");
+        Check((beside == strip) == highContrast, "tab lifted picture high contrast: no shadow falls beside it there, one does elsewhere");
+        Check(! highContrast || edge == std::array<int, 3u>{0, 255, 0}, "tab lifted picture high contrast: its edge is the border");
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(3u)), false, 0u));
+    }
+}
+
+// Under both forms of reduced motion the picture follows the pointer, asks no tick for it, and goes at the drop.
+inline void TestTabLiftedPictureReducedMotionFollowsThePointer(GraphicsFixture& gpu)
+{
+    for (const DxUi::MotionMode form : {DxUi::MotionMode::Reduce, DxUi::MotionMode::Remove})
+    {
+        TabView view(gpu);
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = true;
+        theme.reducedMotionForm  = form;
+        view.Host().SetTheme(theme);
+        view.Frame();
+        view.Settle();
+        view.Start(0u);
+        const float grab = view.Mid(0u) - view.rest[0].left;
+        for (const float x : {view.Mid(0u) + 20.0f, view.Past(1u), view.Past(2u), view.Mid(1u)})
+        {
+            view.Move(x);
+            Check(LiftedBytes(view) != 0u && std::fabs(x - LiftedLeft(view) - grab) <= 0.501f && ! view.TickRequested(),
+                  "tab lifted picture reduced motion: it follows the pointer at once and asks no tick");
+            view.Frame();
+        }
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(1u)), false, 0u));
+        Check(LiftedBytes(view) == 0u, "tab lifted picture reduced motion: the drop releases it at once");
+        view.Settle();
+        Check(! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs), "tab lifted picture reduced motion: nothing is held");
+    }
+}
+
+// An overflowing strip that scrolls under a pointer resting at its edge: the tabs move, the picture stays inside the viewport
+// where the pointer holds it, on whole device pixels, and covers no overflow button.
+inline void TestTabLiftedPictureStaysWhileTheStripScrolls(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 260.0f, 120.0f));
+    view.Frame();
+    view.Settle();
+    for (size_t index = 0u; index < view.rest.size(); ++index)
+        view.rest[index] = view.tabs->DebugGetTabRect(index);
+    view.Start(0u);
+    const auto picture = [&] { return DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs); };
+    const auto buttons = [&]
+    {
+        const std::vector<uint8_t> pixels = view.Pixels();
+        std::vector<uint8_t> columns; // the 20 DIP at the strip's end, over the forward button
+        for (float y = view.rest[0].top; y < view.rest[0].bottom - 1.0f; y += 1.0f)
+        {
+            const auto from = pixels.begin() + static_cast<ptrdiff_t>((static_cast<size_t>(y) * view.width + 238u) * 4u);
+            columns.insert(columns.end(), from, from + 80);
+        }
+        return columns;
+    };
+    const std::vector<uint8_t> buttonBefore = buttons();
+    view.Move(258.0f);
+    view.Frame();
+    const float held   = picture().left;
+    const float before = view.Rest(3u);
+    size_t moved       = 0u;
+    for (size_t frame = 0u; frame < 200u && view.TickRequested(); ++frame)
+    {
+        const float was = view.Rest(3u);
+        view.Advance(16u);
+        moved += view.Rest(3u) != was ? 1u : 0u;
+        Check(LiftedBytes(view) != 0u && std::fabs(picture().left - held) < 0.01f, "tab lifted picture scroll: it stays where the pointer holds it");
+    }
+    std::cout << "tab lifted picture scroll: " << moved << " frames scrolled, the last tab from " << before << " to " << view.Rest(3u) << ", picture " << held
+              << " to " << picture().right << '\n';
+    Check(moved >= 3u && ! view.TickRequested(), "tab lifted picture scroll: the strip scrolled to its end and stopped");
+    Check(picture().right < 240.0f && buttons() == buttonBefore, "tab lifted picture scroll: it covers no overflow button");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(258.0f), false, 0u));
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -2215,6 +2413,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureEveryThemeColorMakesItAgain", &TestTabLiftedPictureEveryThemeColorMakesItAgain},
     {L"TestTabLiftedPictureAnotherTabSelected", &TestTabLiftedPictureAnotherTabSelected},
     {L"TestTabLiftedPictureSecondPressEndsTheDrag", &TestTabLiftedPictureSecondPressEndsTheDrag},
+    {L"TestTabLiftedPictureRepaintsOnlyWhatMoves", &TestTabLiftedPictureRepaintsOnlyWhatMoves},
+    {L"TestTabLiftedPictureNeverDraggedAndDestroyed", &TestTabLiftedPictureNeverDraggedAndDestroyed},
+    {L"TestTabLiftedPictureHighContrast", &TestTabLiftedPictureHighContrast},
+    {L"TestTabLiftedPictureReducedMotionFollowsThePointer", &TestTabLiftedPictureReducedMotionFollowsThePointer},
+    {L"TestTabLiftedPictureStaysWhileTheStripScrolls", &TestTabLiftedPictureStaysWhileTheStripScrolls},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

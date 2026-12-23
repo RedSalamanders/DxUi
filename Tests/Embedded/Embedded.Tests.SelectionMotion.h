@@ -935,11 +935,14 @@ inline bool TestTabControlDragRepaintsTheHeaderBandOnly(GraphicsFixture& gpu)
 
     // A move within the slot moves the dragged tab's picture, which repaints the strip and not the page; one that leaves the
     // picture where it is repaints nothing.
+    require(DxUi::PageTransitionAccess::TabLiftedPictureBytes(*tabs) != 0u, "the drag holds the tab's picture");
+    const uint64_t slotFullBefore = DxUi::Detail::Work().frame.paintRegionFull;
     PaintCount slotPagePaints{deep, 0u};
     DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &slotPagePaints);
     require(tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 10.0f, y), 0u), "a move within the slot is handled");
     TabsFrames(scene, 1u);
-    require(slotPagePaints.paints == 0u, "a drag move within the slot does not repaint the page");
+    require(slotPagePaints.paints == 0u && DxUi::Detail::Work().frame.paintRegionFull == slotFullBefore,
+            "a drag move within the slot repaints the header band only, never the page");
     PaintCount tabPaints{tabs, 0u};
     DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &tabPaints);
     require(tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 10.0f, y + 1.0f), 0u), "a move across the strip is handled");
