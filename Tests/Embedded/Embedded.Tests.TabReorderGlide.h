@@ -1482,7 +1482,8 @@ inline void TestTabReorderGlideKeyMoveRingStaysInTheStrip(GraphicsFixture& gpu)
     const D2D1_RECT_F cut = view.tabs->DebugGetTabRect(8u);
     Check(view.Host().IsKeyboardFocusVisible() && cut.left < button.left && cut.right > button.left,
           "tab reorder glide ring: the selected tab is cut by the strip's edge");
-    // The button's border and glyph without the strip: another tab selected, so no ring is near. The scroll offset is put back.
+    // The move by key scrolls nothing and takes the tab one place in: once it has landed there its ring is away from the button,
+    // and that last frame is what the button looks like with no ring over it.
     const float offset = view.tabs->DebugGetHeaderScrollOffsetDip();
     Check(view.tabs->OnKeyDown(view.Host(), VK_LEFT, kTabMoveKeys) && view.tabs->DebugGetHeaderScrollOffsetDip() == offset && view.Drawn(7u) != view.Rest(7u),
           "tab reorder glide ring: the tab glides back into the strip, which does not scroll");
@@ -2406,6 +2407,68 @@ inline void TestTabLiftedPicturePagePaintDropsThePictures(GraphicsFixture& gpu)
         gpu, "the pictures dropped", [](TabView& v) { DxUi::PageTransitionAccess::LandUnseenPictures(v.Host()); }, PagePaintLeaves::ItsPicture);
 }
 
+// The tab a pointer drag passes glides back under the picture: in each of those frames the picture's pixels where the two overlap
+// are those it has once the tab has landed away from it, and never the tab's, which are others there. Both flows, 100 and 150%.
+inline void TestTabLiftedPictureCoversTheTabsGlidingPast(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+        for (const float dpi : {96.0f, 144.0f})
+        {
+            const auto check = [&](bool ok, const char* text)
+            { Check(ok, std::format("tab lifted picture over a gliding tab ({} DPI, {}): {}", dpi, rtl ? "right to left" : "left to right", text).c_str()); };
+            TabView view(gpu, dpi, rtl);
+            const float scale = dpi / 96.0f;
+            const auto device = [scale](float dip) { return std::lround(dip * scale); };
+            const auto pixel  = [&view](const std::vector<uint8_t>& pixels, long x, long y)
+            {
+                const size_t offset = (static_cast<size_t>(y) * view.width + static_cast<size_t>(x)) * 4u;
+                return std::array<uint8_t, 3u>{pixels[offset], pixels[offset + 1u], pixels[offset + 2u]};
+            };
+            const std::vector<uint8_t> before = view.Pixels(); // Bravo at rest, nothing over it
+            view.Start(0u);
+            view.Move(view.Past(1u));
+            const D2D1_RECT_F at = DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs);
+            struct Sample
+            {
+                std::vector<uint8_t> pixels;
+                D2D1_RECT_F bravo;
+            };
+            std::vector<Sample> frames;
+            view.Frame();
+            for (size_t frame = 0u; frame < 300u && view.TickRequested(); ++frame)
+            {
+                if (std::fabs(view.Drawn(1u) - view.Rest(1u)) >= 1.0f)
+                    frames.push_back(Sample{view.Pixels(), view.tabs->DebugGetDrawnTabRect(1u)});
+                view.Advance(16u);
+            }
+            const std::vector<uint8_t> landed = view.Pixels();
+            check(LiftedBytes(view) != 0u && DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs).left == at.left, "the picture is held in one place");
+            // Inside the picture's edges, its rounded corners left out.
+            const long top = device(at.top + 5.0f), bottom = device(at.bottom - 5.0f);
+            size_t under = 0u, told = 0u, showing = 0u;
+            for (const Sample& sample : frames)
+            {
+                const long left  = device((std::max)(at.left + 9.0f, sample.bravo.left + 1.0f));
+                const long right = device((std::min)(at.right - 9.0f, sample.bravo.right - 1.0f));
+                const long shift = device(sample.bravo.left - view.rest[1].left);
+                under += right > left ? 1u : 0u;
+                for (long y = top; y < bottom; ++y)
+                    for (long x = left; x < right; ++x)
+                    {
+                        const auto picture = pixel(landed, x, y);
+                        told += pixel(before, x - shift, y) != picture ? 1u : 0u;
+                        showing += pixel(sample.pixels, x, y) != picture ? 1u : 0u;
+                    }
+            }
+            std::cout << "tab lifted picture over a gliding tab (" << dpi << " DPI, rtl " << rtl << "): " << frames.size() << " frames, " << under
+                      << " with the tab under the picture, " << told << " pixels tell the two apart, " << showing << " are not the picture's\n";
+            check(under >= 2u && told > 0u, "the tab passes under the picture and looks different there");
+            check(showing == 0u, "the picture is drawn above it");
+            static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+            view.Settle();
+        }
+}
+
 // What a move repaints: nothing where the picture stays at the same device pixel, or at the strip's edge that already holds it;
 // without a picture (over the snapshot budget) nothing within the slot, and the drag previews and drops as before pictures.
 inline void TestTabLiftedPictureRepaintsOnlyWhatMoves(GraphicsFixture& gpu)
@@ -2640,6 +2703,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideKeyMoveKeepsTheHover", &TestTabReorderGlideKeyMoveKeepsTheHover},
     {L"TestTabLiftedPictureFollowsThePointer", &TestTabLiftedPictureFollowsThePointer},
     {L"TestTabLiftedPictureLeavesAGap", &TestTabLiftedPictureLeavesAGap},
+    {L"TestTabLiftedPictureCoversTheTabsGlidingPast", &TestTabLiftedPictureCoversTheTabsGlidingPast},
     {L"TestTabLiftedPictureMovesCostNothing", &TestTabLiftedPictureMovesCostNothing},
     {L"TestTabPicturesAreCountedInTheStatistics", &TestTabPicturesAreCountedInTheStatistics},
     {L"TestTabLiftedPictureEveryEndReleasesIt", &TestTabLiftedPictureEveryEndReleasesIt},
