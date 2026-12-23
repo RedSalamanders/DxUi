@@ -1073,17 +1073,18 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
         {
             style.showButtonSplit = true;
             style.cornerRadiusDip = 4.0f;
-            if (popupOpen)
+            if (popupOpen && ! highContrastHover)
             {
                 style.buttonFill = theme.buttonPressedFill;
             }
-            else if (hovered)
+            else if (hovered && ! highContrastHover) // the hot and pressed fills are mixes: High Contrast keeps the button's own
             {
                 style.buttonFill = theme.buttonHotFill;
             }
             if (highContrastHover)
             {
                 style.buttonBorder = ResolveHighContrastFieldHoverBorder(theme);
+                style.splitStroke  = style.buttonBorder; // drawn over the button's left stroke
             }
             else if (enabled)
             {
@@ -1098,6 +1099,10 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
             style.cornerRadiusDip = 4.0f;
             style.buttonFill      = style.fieldFill;
             style.buttonBorder    = style.fieldBorder;
+            if (highContrastHover)
+            {
+                style.splitStroke = style.buttonBorder; // drawn over the button's left stroke
+            }
             break;
         }
         case ComboBoxVariant::Modern:
@@ -1108,11 +1113,11 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
             style.showLeftFocusAccent  = focused && (keyboardFocused || theme.highContrast);
             style.cornerRadiusDip      = 6.0f;
             style.fieldBorder          = focused ? BlendColor(theme.inputBorder, theme.focusStroke, theme.dark ? 0.60f : 0.72f) : theme.inputBorder;
-            if (popupOpen)
+            if (popupOpen && ! highContrastHover)
             {
                 style.buttonFill = theme.buttonPressedFill;
             }
-            else if (hovered)
+            else if (hovered && ! highContrastHover) // the hot and pressed fills are mixes: High Contrast keeps the button's own
             {
                 style.buttonFill = theme.buttonHotFill;
             }

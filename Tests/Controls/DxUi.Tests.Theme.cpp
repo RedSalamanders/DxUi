@@ -2455,14 +2455,15 @@ void TestHighContrastHoveredComboBoxTakesPaletteColorsWhole()
                     const std::string where = std::format("{}, {}, {}, {}", palette.name, name, focused ? "focused" : "not focused", open ? "open" : "closed");
                     const ComboBoxVisualStyle style  = ResolveComboBoxVisualStyle(theme, variant, true, true, open, focused, focused);
                     const D2D1_COLOR_F fieldBorder   = focused ? theme.focusStroke : modern ? theme.inputBorder : hoverBorder;
-                    const D2D1_COLOR_F buttonFill    = edit ? theme.inputFill : open ? theme.buttonPressedFill : theme.buttonHotFill;
+                    const D2D1_COLOR_F buttonFill    = edit ? theme.inputFill : theme.buttonFill;
                     const D2D1_COLOR_F buttonBorder  = edit ? fieldBorder : hoverBorder;
+                    const D2D1_COLOR_F splitStroke   = modern ? (focused ? theme.focusStroke : theme.inputBorder) : buttonBorder;
                     const D2D1_COLOR_F selectionFill = focused ? theme.selectionFill : theme.selectionInactiveFill;
                     const auto check                 = [&](const D2D1_COLOR_F& actual, const D2D1_COLOR_F& expected, const char* part)
                     { RequireSameColor(actual, expected, std::format("{}: the hovered box's {} is one palette colour", where, part)); };
                     check(style.fieldFill, theme.inputFill, "field fill");
                     check(style.fieldBorder, fieldBorder, "field border");
-                    check(style.splitStroke, focused ? theme.focusStroke : theme.inputBorder, "split line");
+                    check(style.splitStroke, splitStroke, "split line");
                     check(style.buttonFill, buttonFill, "button fill");
                     check(style.buttonBorder, buttonBorder, "button border");
                     check(style.focusAccent, theme.focusStroke, "focus accent");
@@ -2487,6 +2488,8 @@ void TestHighContrastHoveredComboBoxTakesPaletteColorsWhole()
             }
             const ComboBoxVisualStyle rest    = ResolveComboBoxVisualStyle(theme, variant, true, false, false, false, false);
             const ComboBoxVisualStyle hovered = ResolveComboBoxVisualStyle(theme, variant, true, true, false, false, false);
+            if (! edit) // the Edit box's button is filled with its field's fill
+                RequireSameColor(hovered.buttonFill, rest.buttonFill, "a hovered high-contrast box's drop button keeps its fill at rest");
             if (modern) // it has no outline: its drop button's backplate shows the hover
                 Require(hovered.showButtonBackground && ! rest.showButtonBackground, "a hovered high-contrast Modern box shows its drop button's backplate");
             else
