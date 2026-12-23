@@ -127,6 +127,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
     scroll rectangle is not built; if (a) already does, neither adds scroll-specific work. With the scroll rectangle,
     `W4.9`'s third gate clause: `FX9` at 120 Hz, 0 missed frames (`G6`).
   - **Needs**: the developer's agreement for each run; a quiet machine with a 120 Hz display. **Size**: M.
+  - **Attempt of 23 December 2026, nothing measured**: the developer agreed to one run that evening while away ("Yes,
+    run it"). The prototype branch was built as it is in the verification folder (x64 Release, clean tree, its own
+    engine pin), the start was held twenty minutes while two other agents built and tested on the machine, and at 20:20
+    the script refused by its own rule: input within the last 10 minutes (idle for 0 s). No window was shown and no
+    receipt exists. The conductor does not start it again without asking. The receipt of a later run goes under the
+    verification folder's `.build` and is copied to the measurement root, not into `Measurements/` (the script's
+    default), by the developer's decision of 22 December 2026.
 
 - [ ] **W5.4 Motion in every control (rest).**
   - **Part 1**: slice one ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
