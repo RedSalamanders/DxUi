@@ -291,6 +291,46 @@ inline void TestTabTravelFramesCostNothing(GraphicsFixture& gpu)
     view.Settle();
 }
 
+// A motion probe names the travel's field while the picture is held, and no longer once the picture is released, though the
+// motion block lives on to the control's next tick: at rest, by a press, with the hidden window's pictures and with the control.
+inline void TestTabTravelProbeForgetsTheField(GraphicsFixture& gpu)
+{
+    const std::pair<const char*, void (*)(TabView&)> releases[]{
+        {"at rest", [](TabView& v) { v.Settle(); }},
+        {"a press", [](TabView& v) { static_cast<void>(v.tabs->OnMouseDown(v.Host(), v.At(v.Mid(0u)), false, 0u)); }},
+        {"a hidden window", [](TabView& v) { DxUi::PageTransitionAccess::LandUnseenPictures(v.Host()); }},
+        {"the control destroyed",
+         [](TabView& v)
+    {
+        v.tabs = nullptr;
+        static_cast<DxUi::Panel*>(v.Host().GetRoot())->ClearChildren();
+    }},
+    };
+    size_t namedInFlight = 0u;
+    for (const auto& [what, release] : releases)
+    {
+        TabView view(gpu);
+        const float x = DragAway(view, false);
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
+        kTravelEnds[1].run(view, x);
+        const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(*view.tabs);
+        const bool one = probe.CountFor(*view.tabs) == 1u && started && started->token == DxUi::Detail::MotionToken::SpringSpatial;
+        Check(one, std::format("tab travel probe ({}): the travel is one spring.spatial start", what).c_str());
+        view.Advance(16u);
+        view.Advance(16u);
+        const bool named = started->scalar && started->field == started->scalar && ! started->scalar->IsAtRest() && started->scalar->Target() == 0.0f;
+        Check(LiftedBytes(view) != 0u, std::format("tab travel probe ({}): in flight before", what).c_str());
+        release(view);
+        Check(LiftedBytes(view) == 0u && ! started->field && ! started->scalar,
+              std::format("tab travel probe ({}): no pointer into the picture is kept after its release", what).c_str());
+        namedInFlight += named ? 1u : 0u;
+        view.Settle();
+    }
+    Check(namedInFlight == std::size(releases), "tab travel probe: in flight it names the travel's field");
+}
+
 // The application destroys the control in each request its end or a tick of the travel makes, or it goes with its parent or its
 // view in mid-travel (what that proves is seen under the sanitizer).
 inline void TestTabTravelLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu)

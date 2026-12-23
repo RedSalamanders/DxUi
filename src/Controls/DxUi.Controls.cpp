@@ -11015,6 +11015,18 @@ TabControl::TabControl()
 // after a drop or a cancel; the block is not released before.
 struct TabControl::LiftedTab final
 {
+    LiftedTab()                            = default;
+    LiftedTab(const LiftedTab&)            = delete;
+    LiftedTab& operator=(const LiftedTab&) = delete;
+    LiftedTab(LiftedTab&&)                 = delete;
+    LiftedTab& operator=(LiftedTab&&)      = delete;
+    // It can go long before the block, whose release alone tells a probe to forget its fields: an installed probe forgets the
+    // travel's here.
+    ~LiftedTab()
+    {
+        Detail::ForgetMotionField(&travel);
+    }
+
     uint32_t tabId = 0u;       // the tab, by the low 32 bits of its identity, as the gesture names it
     bool wanted    = true;     // a picture may be made; false once one could not be
     bool moved     = false;    // made since the last MoveLiftedTab
@@ -13241,9 +13253,10 @@ bool TabControl::TravelLiftedTab() noexcept
         return ReleaseLiftedTab();
     const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
     lifted.travel.Snap(from);
-    // A probe gets no field to read later: it goes with the picture, before the block that a probe is told to forget.
     lifted.travel.Retarget(0.0f, Detail::MotionToken::SpringSpatial, nowUs, Detail::HostMotionPolicy(*host));
-    Detail::NoteMotion(*this, &lifted.travel, nullptr, Detail::MotionToken::SpringSpatial, nowUs, lifted.travel.IsAtRest(), Detail::MotionFieldKind::Scalar);
+    // A probe names the field while the picture is held (~LiftedTab).
+    Detail::NoteMotion(
+        *this, &lifted.travel, &lifted.travel, Detail::MotionToken::SpringSpatial, nowUs, lifted.travel.IsAtRest(), Detail::MotionFieldKind::Scalar);
     if (lifted.travel.IsAtRest())
         return ReleaseLiftedTab();
     // Its frames, as the reorder glide asks its own: held while the control cannot be seen, and woken once at the settle instant

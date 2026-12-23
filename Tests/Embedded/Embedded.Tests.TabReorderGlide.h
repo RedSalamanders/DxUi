@@ -2601,6 +2601,7 @@ inline void TestTabTravelEveryOtherEndReleasesIt(GraphicsFixture& gpu);
 inline void TestTabTravelANewPressLandsIt(GraphicsFixture& gpu);
 inline void TestTabTravelReducedMotionLandsAtOnce(GraphicsFixture& gpu);
 inline void TestTabTravelFramesCostNothing(GraphicsFixture& gpu);
+inline void TestTabTravelProbeForgetsTheField(GraphicsFixture& gpu);
 inline void TestTabTravelLetsTheApplicationRetireTheTabs(GraphicsFixture& gpu);
 
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
@@ -2662,6 +2663,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabTravelANewPressLandsIt", &TestTabTravelANewPressLandsIt},
     {L"TestTabTravelReducedMotionLandsAtOnce", &TestTabTravelReducedMotionLandsAtOnce},
     {L"TestTabTravelFramesCostNothing", &TestTabTravelFramesCostNothing},
+    {L"TestTabTravelProbeForgetsTheField", &TestTabTravelProbeForgetsTheField},
     {L"TestTabTravelLetsTheApplicationRetireTheTabs", &TestTabTravelLetsTheApplicationRetireTheTabs},
 };
 

@@ -157,6 +157,16 @@ struct MotionProbe final
                 starts[index].scalar = nullptr;
             }
     }
+    // The same for one field that goes before its control's block (a TabControl's travelling tab picture holds its own).
+    void ForgetField(const void* field) noexcept
+    {
+        for (size_t index = 0u; index < (std::min)(count, kCapacity); ++index)
+            if (starts[index].field == field)
+            {
+                starts[index].field  = nullptr;
+                starts[index].scalar = nullptr;
+            }
+    }
 };
 // The probe installed on this thread, if any.
 inline thread_local MotionProbe* t_motionProbe = nullptr;
@@ -199,6 +209,14 @@ inline void ForgetMotion([[maybe_unused]] const Control& control) noexcept
 #if DXUI_ENABLE_DIAGNOSTICS
     if (MotionProbe* const probe = t_motionProbe)
         probe->Forget(control);
+#endif
+}
+// Tells it that one field is destroyed before the block of its control (MotionProbe::ForgetField).
+inline void ForgetMotionField([[maybe_unused]] const void* field) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (MotionProbe* const probe = t_motionProbe)
+        probe->ForgetField(field);
 #endif
 }
 
