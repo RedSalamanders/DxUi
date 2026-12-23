@@ -1419,8 +1419,8 @@ inline void TestTabReorderGlideRestingRingStaysInTheStrip(GraphicsFixture& gpu)
             view.tabs->SetSelectedIndex(cutAtEnd ? 8u : 4u);
             showRing(false);
             const bool gapHasRing = inGap() != wholeGap;
-            std::cout << "tab ring at rest (" << dpi << " dpi, cut at the " << (cutAtEnd ? "end" : "start") << "): over the button " << (cutButton != bareButton)
-                      << ", whole in the gap " << gapHasRing << '\n';
+            std::cout << "tab ring at rest (" << dpi << " dpi, cut at the " << (cutAtEnd ? "end" : "start") << "): over the button "
+                      << (cutButton != bareButton) << ", whole in the gap " << gapHasRing << '\n';
             Check(cutButton == bareButton && wholeButton == bareButton && gapHasRing,
                   "tab reorder glide: a resting selected tab's ring is cut at the strip's edge and whole inside it");
         }

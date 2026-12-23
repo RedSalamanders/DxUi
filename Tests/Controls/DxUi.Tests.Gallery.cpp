@@ -314,7 +314,7 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
         // `ContextMenu::Show` runs its own loop on the test's thread until its popup closes, so the driver closes the popup on
         // every way out, one that shows after a wait below gave up included: it asks again until the test's thread says the
         // menu ended. A capture that fails then fails by its name at once, where it used to hold the run until the watchdog.
-        const auto dismissPopup = wil::scope_exit([&]() noexcept
+        const auto dismissPopup  = wil::scope_exit([&]() noexcept
         {
             while (! menuEnded.load())
             {
