@@ -4538,11 +4538,30 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         prepared rows texts, failed at the same test with the SAME message (the same 20 pixels, the same rectangle, the
         same two colours), again with four workers building; `Control`, `Accessibility` and `Tree` pass whole there.
         Alone the test passes four times of four, and with the test that runs just before it two of two; the number of
-        frames the verifier checks varies from run to run. So it is not a one-off and its cause is not established: a
-        product fault (a pixel that changes without an invalidation) is not excluded. An investigation is with a worker
-        since 23 December 2026 (what the pixels are; product, host or test; a reproduction that does not depend on
-        load; since which commit). OWED until then: a whole `Rendering` pass in Debug; Release and the sanitizer in the
-        proof round.
+        frames the verifier checks varies from run to run. Its cause was found by a worker on 23 December 2026 (below);
+        OWED until the test is corrected: a whole `Rendering` pass in Debug by the conductor; Release and the sanitizer
+        in the proof round.
+        - The cause, established, and not a fault of the library: the 20 pixels are ClearType edge pixels of the four
+          `$` characters of the two `$$` lines in the gallery tile that shows a formula as source text in the monospace
+          font (five pixels a character). Windows draws some glyphs of a face and size a little differently just after
+          the machine first uses them, or first uses them again after its font cache dropped them, and switches once, a
+          fraction of a second later. The gallery's earlier frame drew the text in the first form, the next frame
+          repainted only two other rectangles, and the verifier's whole repaint drew the settled form: so the presented
+          frame shows "stale" pixels that no control changed. Read by the conductor in the worker's logs: two whole
+          paints of the 144 DPI sheet from two processes, one cold and one warm, differ in exactly these 20 pixels, in
+          the same rectangle, with the same two colours as both failures; and with Direct2D and DirectWrite alone, no
+          code of the library, 10 of 90 faces at a new size changed once within 700 ms of their first use. This is the
+          font effect the testing specification already names as an observation (`W7.5`); it had not been reproduced
+          before, and not in this lasting form.
+        - Not established: why it needs a whole suite or a busy machine (suspected by the worker: enough other fonts
+          are drawn to push the face out of the cache), and no run of the worker made the test itself fail on demand (0
+          of 22 tries; `Rendering` passed whole there twice). No commit of this branch is guilty; the check that can
+          see it dates from 30 November 2026. A failure with these exact pixels and colours is this effect; another
+          rectangle or colour is not covered by this finding.
+        - [ ] The correction is in the gallery test, the verifier untouched, as the testing specification's rule asks
+          ("a test that draws a face in verified frames soon after its first use paints it once first"): the sheet is
+          painted at its scale before the capture that is verified. With it, the specification's paragraph on the font
+          cause says what is now known. With a worker since 23 December 2026.
       - [x] Independent review of the follow-up's three code commits (22 December 2026, by reading, nothing run):
         "integrate with follow-up". No blocker and no fault found in the new code: the key move reads everything again
         after its two calls that can run the application; no path leaves fields held but neither glided nor landed (a
