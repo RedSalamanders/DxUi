@@ -5028,12 +5028,16 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       count above; other changes of this branch alter the sheets too). The suite `Gallery` takes the focus
       and is owed for the new tile (with the developer's agreement).
 
-- [ ] **W10.4 DxUi-owned GPU backend (conditional).**
-  - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes
-    at least half of dirty-frame CPU to `d2d1` and `dwrite`; otherwise the item is closed unbuilt. Since then `W4.1`
-    and `W4.2`, which it needs, were closed unbuilt after the `W4.0` no-go, so no retained command list exists for its
+- [x] **W10.4 DxUi-owned GPU backend (conditional).**
+  - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes at
+    least half of dirty-frame CPU to `d2d1` and `dwrite`; otherwise the item is closed unbuilt. Since then `W4.1` and
+    `W4.2`, which it needs, were closed unbuilt after the `W4.0` no-go, so no retained command list exists for its
     translating sink to read, and `W4` ended with `W4.10`. Whether the item is closed unbuilt, or restated with a new
-    condition and a new source of draw operations, is the developer's decision (to confirm).
+    condition and a new source of draw operations, is the developer's decision (to confirm). **Decided by the developer
+    on 23 December 2026 ("Yes, close it"): the item is CLOSED UNBUILT**, by its own rule and because nothing exists for
+    it to read; it is not restated and not moved to a plan of its own. What follows is kept as it was written, for the
+    record. The hardware attribution method of the performance specification still names the item as what its receipt
+    was the input to: left as written.
   - **Why**: Direct2D's per-primitive CPU submission remains after `W4`.
   - **Change** (as written in part 1): controls keep authoring with Direct2D; a translating `ID2D1CommandSink` turns
     retained command lists into instanced D3D11 draws: signed-distance quads for rectangles, rounded rectangles,
