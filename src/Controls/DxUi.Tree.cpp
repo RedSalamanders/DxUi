@@ -310,13 +310,12 @@ struct TreeResolvedRowVisuals final
 }
 
 // W5.4: a selection look lands at once (no fade), beyond any state change of a Tree that moves nothing (reduced motion, before
-// the first paint, no host, disabled or hidden), in High Contrast (a selected row uses system colours, and a colour between two
-// of them is none: "In High Contrast the focus ring and the focus tint do not fade") and in rainbow mode (the row's fill and
+// the first paint, no host, disabled or hidden), in High Contrast (Detail::ColorsNeverMix) and in rainbow mode (the row's fill and
 // text come from its own tint, as for its hover, which lands at once there). A look in flight when one of them arrives is drawn
 // at its target from the next frame.
 [[nodiscard]] bool TreeSelectionLooksLand(const ThemePalette& theme) noexcept
 {
-    return ! Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade) || theme.highContrast || theme.rainbowMode;
+    return Detail::ColorChangesLand(theme) || theme.rainbowMode;
 }
 
 // W5.4: a row's look while its selection moves (`selection` from 0, its unselected look, to 1, its selected look). Every colour
@@ -2396,7 +2395,7 @@ void Tree::Paint(ControlHost& host) const
     // fill in flight is drawn through the paint's transition brushes. This paint records the row it lays each moving fill on
     // (its frames repaint that row) and whether it drew it (a selected row draws its selection), and asks the ticks of a fill
     // it shows again (W3.4).
-    const bool hoverFillsMove   = policy.Allows(MotionClass::Fade) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
+    const bool hoverFillsMove   = ! Detail::ColorChangesLand(theme) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
                                   std::ranges::any_of(_motion->hover, [](const Detail::AnimatedFloat& fill) noexcept { return ! fill.IsAtRest(); });
     bool hoverFillPaintedBefore = false;
     if (_motion && ! verifierPaint)
@@ -2973,7 +2972,7 @@ void Tree::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
         _motion->ApplyScrollbar([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
     const MotionPolicy policy = Detail::HostMotionPolicy(host);
     // W5.4: the hover fills (spring.micro) the last paint drew moving, outside rainbow mode (where the hover lands at once).
-    if (_motion && policy.Allows(MotionClass::Fade) && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
+    if (_motion && ! Detail::ColorChangesLand(host.GetTheme()) && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
         for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
             if (_motion->hoverPainted[slot])
                 Detail::StateAnimatedMotion(loop, settleTickMs, _motion->hover[slot]);
@@ -3082,6 +3081,7 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
     if (_motion)
     {
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        _motion->ApplyScrollbar([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
         fieldsMoving = _motion->ApplyScrollbar([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
         if (lifetime.expired())
             return false;
@@ -3103,7 +3103,7 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
             }
             // W5.4: the hover fills advance the same way (they land at once under reduced motion or in rainbow mode). A fill the
             // last paint drew repaints its row alone on each frame it moves and once more at its landing, then asks nothing.
-            const bool hoverLands = ! policy.Allows(MotionClass::Fade) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
+            const bool hoverLands = Detail::ColorChangesLand(host.GetTheme()) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
             for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
             {
                 Detail::AnimatedFloat& fill = _motion->hover[slot];
@@ -3963,7 +3963,7 @@ void Tree::InvalidateHoverRows(ControlHost& host, std::optional<size_t> previous
 bool Tree::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();
-    return Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade) || (theme.rainbowMode && ! theme.highContrast) ||
+    return Detail::ColorChangeLandsAtOnce(&host, *this) || (theme.rainbowMode && ! theme.highContrast) ||
            ControlModelQueryAccess::IsResettingInteractionState(host);
 }
 
@@ -5361,7 +5361,7 @@ void Tree::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
     if (SameScrollbarTargets(from, targets))
         return;
     _verticalScrollbarHotRest = {targets.track, targets.thumb};
-    const bool land           = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade);
+    const bool land           = Detail::ColorChangeLandsAtOnce(GetHost(), *this);
     if (land && ! _motion)
     {
         NoteScrollbarHotLandings(*this, from, targets);

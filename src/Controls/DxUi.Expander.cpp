@@ -323,9 +323,11 @@ float Expander::MotionRestProgress(MotionField field) const noexcept
 
 float Expander::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    if (_motion)
-        return Detail::ShownValue(&host, _motion->fields[static_cast<size_t>(field)]);
-    return MotionRestProgress(field);
+    const float rest = MotionRestProgress(field);
+    if (! _motion)
+        return rest;
+    const float shown = Detail::ShownValue(&host, _motion->fields[static_cast<size_t>(field)]);
+    return field == MotionField::Reveal ? shown : Detail::PaintedColorProgress(host.GetTheme(), shown, rest);
 }
 
 // The one rule of a collapse's motion: a collapse moves only in a direct parent whose layout transition is on (a StackPanel,
@@ -352,11 +354,10 @@ void Expander::MoveMotion(MotionField field, bool on, bool landAtOnce) noexcept
     const auto bit                  = static_cast<uint8_t>(1u << index);
     const bool wasOn                = (_motionRest & bit) != 0u;
     ControlHost* const host         = GetHost();
-    // The focus ring lands in High Contrast, where it does not fade (Paint draws it at its target there). The reveal is a
-    // spatial motion: it moves in High Contrast too.
-    const bool land =
-        landAtOnce || Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(token)) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    // The hover and the focus ring are colors. The reveal is a spatial motion: it moves in High Contrast too.
+    const bool land = landAtOnce || (field == MotionField::Reveal ? Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(token))
+                                                                  : Detail::ColorChangeLandsAtOnce(host, *this));
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
         if (wasOn == on)
@@ -628,7 +629,7 @@ void Expander::Paint(ControlHost& host) const
         host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     const D2D1_RECT_F header = HeaderRect();
     const float hover        = MotionProgress(host, MotionField::Hover);
-    const float focus        = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const float focus        = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
     const bool focusShown    = HasFocus() || focus > 0.0f;
     const bool keyboardFocus = focusShown && host.IsKeyboardFocusVisible();
     // The header's looks follow the Button's rules (a Subtle button): a hover wash, a focus ring while the keyboard cue shows.
@@ -696,6 +697,9 @@ bool Expander::Tick(ControlHost& host, uint64_t nowTickMs)
     bool more                         = Panel::Tick(host, nowTickMs);
     if (lifetime.expired())
         return false;
+    if (_motion)
+        Detail::LandColorsThatNeverMix(
+            host.GetTheme(), _motion->fields[static_cast<size_t>(MotionField::Hover)], _motion->fields[static_cast<size_t>(MotionField::Focus)]);
     if (_motion && ! _expanded && ! _motion->fields[static_cast<size_t>(MotionField::Reveal)].IsAtRest() && ! CollapseMoves())
     {
         // The parent stopped gliding (its transition turned off, or the Expander moved to another parent) while the collapse

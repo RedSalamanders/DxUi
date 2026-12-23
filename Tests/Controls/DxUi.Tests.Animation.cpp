@@ -485,6 +485,10 @@ public:
     {
         SendMessageW(_window.Hwnd(), down ? WM_KEYDOWN : WM_KEYUP, virtualKey, down ? 1 : static_cast<LPARAM>(0xC0000001u));
     }
+    [[nodiscard]] bool ReleaseEndsHover() const noexcept override
+    {
+        return true;
+    }
     void Frame(uint64_t clockMs, const char* what) override
     {
         _window.Host().DebugSetAnimationClockForTest(clockMs);

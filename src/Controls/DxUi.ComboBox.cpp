@@ -744,9 +744,8 @@ float ComboBox::MotionRestProgress(MotionField field) const noexcept
 
 float ComboBox::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    if (_motion)
-        return _motion->fields[static_cast<size_t>(field)].Value(host);
-    return MotionRestProgress(field);
+    const float rest = MotionRestProgress(field);
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), _motion->fields[static_cast<size_t>(field)].Value(host), rest) : rest;
 }
 
 void ComboBox::MoveMotion(MotionField field, bool on) noexcept
@@ -756,10 +755,8 @@ void ComboBox::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
-    // Focus lands in High Contrast, where its border and accent do not fade (the paint draws them at its target there), and the
-    // Edit variant draws no open look.
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast) ||
-                      (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
+    // The Edit variant draws no open look.
+    const bool land = Detail::ColorChangeLandsAtOnce(host, *this) || (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
@@ -850,7 +847,7 @@ ComboBoxVisualStyle ComboBox::ResolveShownStyle(const ControlHost& host, ComboBo
     };
     const float hoverRest = MotionRestProgress(MotionField::Hover);
     const bool focusRest  = MotionRestProgress(MotionField::Focus) >= 0.5f;
-    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const float focus     = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
     // Hover then open at one end of focus; then focus between its two ends.
     const auto atFocus = [&](bool focusEnd)
     {
@@ -937,14 +934,12 @@ namespace
 
 // W5.4: a highlight change lands at once (no fade) as any state change of a box that moves nothing does (reduced motion, before
 // the first paint, no host, disabled or hidden), on a closed popup or one not yet painted since it opened (nothing fades on a list
-// not shown), in High Contrast (the highlight's fill and the text it turns are two system colours, with no colour in between)
-// and in rainbow mode (the text follows its fill), where the Tree's and the Grid's row hover lands too, and under a blurred popup
-// material (PopupMaterialBlurs: lifting that limit is removing its one term).
+// not shown), in High Contrast (Detail::ColorsNeverMix) and in rainbow mode (the text follows its fill), where the Tree's and the Grid's row hover lands too,
+// and under a blurred popup material (PopupMaterialBlurs: lifting that limit is removing its one term).
 bool ComboBox::HighlightLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();
-    return Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade) || ! _open || ! _popupPainted || theme.highContrast || theme.rainbowMode ||
-           PopupMaterialBlurs(theme);
+    return Detail::ColorChangeLandsAtOnce(&host, *this) || ! _open || ! _popupPainted || theme.rainbowMode || PopupMaterialBlurs(theme);
 }
 
 void ComboBox::LandHighlights() noexcept
@@ -1100,10 +1095,9 @@ ComboBoxMotionAccess::ShownFocus ComboBoxMotionAccess::Focus(const ComboBox& com
     if (! comboBox._motion)
         return focus;
     const Detail::AnimatedFloat& field = comboBox._motion->fields[static_cast<size_t>(ComboBox::MotionField::Focus)];
-    // As ResolveShownStyle reads it: in High Contrast focus is drawn at its target.
-    if (! host.GetTheme().highContrast)
-        focus.progress = Detail::ClampProgress(comboBox.MotionProgress(host, ComboBox::MotionField::Focus));
-    focus.moving = field.IsAtRest() ? nullptr : &field;
+    // As ResolveShownStyle reads it.
+    focus.progress = Detail::ClampProgress(comboBox.MotionProgress(host, ComboBox::MotionField::Focus));
+    focus.moving   = field.IsAtRest() ? nullptr : &field;
     return focus;
 }
 
@@ -1273,8 +1267,7 @@ void ComboBox::PaintOverlay(ControlHost& host) const
     // A highlight in flight mixes the row's fill and its text between their looks without and with the highlight (the text turns
     // with its fill), drawn through the paint's transition brushes. This paint records the row it lays each moving highlight on
     // (its frames repaint that row) and whether it drew it, and asks the frames of a highlight it shows again (W3.4).
-    const bool highlightsMove = Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade) && ! theme.highContrast && ! theme.rainbowMode &&
-                                ! PopupMaterialBlurs(theme) && _motion &&
+    const bool highlightsMove = ! Detail::ColorChangesLand(theme) && ! theme.rainbowMode && ! PopupMaterialBlurs(theme) && _motion &&
                                 std::ranges::any_of(_motion->highlight, [](const Detail::AnimatedFloat& highlight) noexcept { return ! highlight.IsAtRest(); });
     bool highlightPaintedBefore = false;
     if (_motion && ! verifierPaint)
@@ -2409,6 +2402,7 @@ bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
     // released (_motionRest holds each field's target). Each frame repaints the field alone (InvalidateFieldFrame).
     if (! _motion)
         return false;
+    _motion->ApplyFields([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
     const bool more = _motion->ApplyFields([&](auto&... fields) noexcept
     { return Detail::AnimatedAssignmentDetail::AdvanceAndRepaint(*this, host, nowTickMs, [&]() noexcept { InvalidateFieldFrame(host); }, fields...); });
     if (lifetime.expired())
@@ -2423,7 +2417,7 @@ bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         const ThemePalette& theme = host.GetTheme();
         const MotionPolicy policy = Detail::HostMotionPolicy(host);
-        const bool lands          = ! policy.Allows(MotionClass::Fade) || theme.highContrast || theme.rainbowMode || PopupMaterialBlurs(theme) || ! _open;
+        const bool lands          = Detail::ColorChangesLand(theme) || theme.rainbowMode || PopupMaterialBlurs(theme) || ! _open;
         const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
         for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
         {

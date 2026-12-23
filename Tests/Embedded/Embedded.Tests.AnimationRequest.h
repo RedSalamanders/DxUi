@@ -553,8 +553,7 @@ struct ClockScene
         host.DebugSetTooltipHoverTimeForTest(400u);
         host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
         // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): a focus asks
-        // for the caret's deadlines alone, from the instant of the focus, which the stamps are timed against. The Button's
-        // hover still moves.
+        // for the caret's deadlines alone, from the instant of the focus, which the stamps are timed against.
         DxUi::ThemePalette theme = host.GetTheme();
         theme.highContrast       = true;
         host.SetTheme(theme);
@@ -586,8 +585,8 @@ struct ClockScene
     }
     // Leaves the scene at application time `atMs` in the situation: the caret blinking and the application asleep until its
     // next flip; or shown again after an hour hidden, the application having advanced once at once; or idle for an hour with
-    // nothing requested.
-    void Arrive(StampSituation situation, uint64_t atMs)
+    // nothing requested. hoverMoves: the view then leaves High Contrast, where the Button's hover would land at once.
+    void Arrive(StampSituation situation, uint64_t atMs, bool hoverMoves = false)
     {
         DxUi::EmbeddedHost& view = scene.view;
         scene.clock.nowMs        = 10'000u;
@@ -614,6 +613,9 @@ struct ClockScene
                 Check(view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "with no focus nothing is requested");
                 break;
         }
+        DxUi::ThemePalette theme = view.Controls().GetTheme();
+        theme.highContrast       = ! hoverMoves;
+        view.Controls().SetTheme(theme);
         Hr(view.Prepare(320u, 200u), "prepare before the stamp");
         scene.clock.nowMs = atMs;
     }
@@ -663,7 +665,7 @@ inline void TestStampsTakeTheApplicationsTime()
         // A transition started from input runs from the input's time: the hover's first frame is one frame in.
         {
             ClockScene clock;
-            clock.Arrive(situation, at);
+            clock.Arrive(situation, at, true);
             DxUi::EmbeddedHost& view = clock.scene.view;
             static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 230.0f, 90.0f}));
             DxUi::EmbeddedAnimationRequest request = view.GetAnimationRequest();

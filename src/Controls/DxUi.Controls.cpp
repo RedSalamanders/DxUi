@@ -4073,10 +4073,14 @@ float Button::MotionRestProgress(MotionField field) const noexcept
 
 float Button::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    const auto index = static_cast<size_t>(field);
-    if (_motion)
-        return _motion->fields[index].Value(host);
-    return (_motionRest >> index) & 1u ? 1.0f : 0.0f;
+    const float rest = MotionRestProgress(field);
+    if (! _motion)
+        return rest;
+    // The washes are colors (with the small size each carries); the other fields travel.
+    const float shown = _motion->fields[static_cast<size_t>(field)].Value(host);
+    return field == MotionField::Hover || field == MotionField::Focus || field == MotionField::Press
+               ? Detail::PaintedColorProgress(host.GetTheme(), shown, rest)
+               : shown;
 }
 
 bool Button::CheckedFades() const noexcept
@@ -4107,12 +4111,12 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     const bool fadesChecked         = field == MotionField::Checked && (mode == MotionMode::Reduce || (mode == MotionMode::Full && CheckedFades()));
     const Detail::MotionToken token = fadesChecked ? Detail::MotionToken::SpringMicro : kButtonMotionTokens[index];
     // Lands at once: no host, a control not yet painted on it (a state set up before the first frame), a hidden or disabled
-    // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
-    // and tint do not fade (ResolveFocusAnimationProgress).
-    // (the shared rule, Detail::StateChangeLandsAtOnce).
-    const bool land    = Detail::StateChangeLandsAtOnce(host, *this, Detail::ClassOf(token)) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest        = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
-    const float target = on ? 1.0f : 0.0f;
+    // control (nothing ticks unseen), or the host's motion policy (reduced motion): the shared rule,
+    // Detail::StateChangeLandsAtOnce, and for a fade of colors Detail::ColorChangeLandsAtOnce.
+    const MotionClass moved = Detail::ClassOf(token);
+    const bool land         = moved == MotionClass::Fade ? Detail::ColorChangeLandsAtOnce(host, *this) : Detail::StateChangeLandsAtOnce(host, *this, moved);
+    _motionRest             = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const float target      = on ? 1.0f : 0.0f;
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it, each
@@ -5314,7 +5318,13 @@ bool Button::Tick(ControlHost& host, uint64_t nowTickMs)
     // Every animated field of the family (W5.4) advances in one call, which repaints while any moved and asks for its next wake.
     if (! _motion)
         return false;
-    _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
+    _motion->tickedUs    = Detail::AnimationClockUs(nowTickMs);
+    const auto landColor = [&](MotionField field) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->fields[static_cast<size_t>(field)]); };
+    landColor(MotionField::Hover);
+    landColor(MotionField::Focus);
+    landColor(MotionField::Press);
+    if (CheckedFades())
+        landColor(MotionField::Checked);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released (W5.4): _motionRest holds each field's target.
@@ -5543,10 +5553,6 @@ float Button::ResolveHoverAnimationProgress(const ControlHost& host) const noexc
 
 float Button::ResolveFocusAnimationProgress(const ControlHost& host) const noexcept
 {
-    // In High Contrast the focus ring and tint do not fade (W5.4, A11): drawn opaque as soon as focus shows and gone as soon
-    // as it leaves, also when High Contrast arrives while a fade is in flight.
-    if (host.GetTheme().highContrast)
-        return MotionRestProgress(MotionField::Focus);
     return Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
 }
 
@@ -6862,10 +6868,8 @@ void PageIndicator::LandSelectionPosition() noexcept
 
 float PageIndicator::GetShownFocusRing(const ControlHost& host) const noexcept
 {
-    // In High Contrast the ring does not fade: drawn at its target.
-    if (! _motion || host.GetTheme().highContrast)
-        return HasFocus() ? 1.0f : 0.0f;
-    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+    const float rest = HasFocus() ? 1.0f : 0.0f;
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus)), rest) : rest;
 }
 
 void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
@@ -6877,7 +6881,7 @@ void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
     if (was == focused)
         return;
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this, MotionClass::Fade) || current->GetTheme().highContrast;
+    const bool land            = Detail::ColorChangeLandsAtOnce(current, *this);
     if (! _motion)
     {
         if (land)
@@ -6899,6 +6903,7 @@ bool PageIndicator::Tick(ControlHost& host, uint64_t nowTickMs)
     // for its next wake; once it lands the block is released.
     if (! _motion)
         return false;
+    Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->focus);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     if (! lifetime.expired())
@@ -8317,10 +8322,10 @@ float Slider::ThumbSizeLevel() const noexcept
 void Slider::MoveMotion(MotionField field, float target) noexcept
 {
     // The Thumb level and the Focus ring move here; Position moves in SetValueInternal. Focus is moved before the control's focus
-    // changes (OnFocusChanged), so its rest is still the focus before the change. In High Contrast the ring does not fade.
+    // changes (OnFocusChanged), so its rest is still the focus before the change.
     ControlHost* const host = GetHost();
-    const MotionClass moved = field == MotionField::Thumb && host ? SliderThumbMotionClass(host->GetTheme()) : MotionClass::Fade;
-    const bool land         = Detail::StateChangeLandsAtOnce(host, *this, moved) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land         = field == MotionField::Thumb && host ? Detail::StateChangeLandsAtOnce(host, *this, SliderThumbMotionClass(host->GetTheme()))
+                                                                  : Detail::ColorChangeLandsAtOnce(host, *this);
     const float rest        = MotionRest(field);
     const float shown       = MotionValueOf(field);
     if (field == MotionField::Thumb)
@@ -8786,7 +8791,7 @@ void Slider::Paint(ControlHost& host) const
     FillEllipseWithColor(host, thumbEllipse, thumbFill);
     // The ring fades in and out with the Focus field (W5.4: spring.micro opacity) while the keyboard cue shows; in High
     // Contrast it is drawn at its target.
-    const float focus = theme.highContrast ? MotionRest(MotionField::Focus) : Detail::ClampProgress(MotionValueOf(MotionField::Focus));
+    const float focus = Detail::PaintedColorProgress(theme, Detail::ClampProgress(MotionValueOf(MotionField::Focus)), MotionRest(MotionField::Focus));
     if ((HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
         PaintFocusRing(host, chrome, chromeRadius, focus);
@@ -8810,6 +8815,7 @@ bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
     _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     auto& fields                      = _motion->fields;
+    Detail::LandColorsThatNeverMix(host.GetTheme(), fields[static_cast<size_t>(MotionField::Focus)]);
     Detail::MovedAs thumb(fields[static_cast<size_t>(MotionField::Thumb)], SliderThumbMotionClass(host.GetTheme()));
     const bool more = Detail::AdvanceAnimated(
         *this, host, nowTickMs, thumb, fields[static_cast<size_t>(MotionField::Position)], fields[static_cast<size_t>(MotionField::Focus)]);
@@ -9416,10 +9422,10 @@ void TagPicker::Paint(ControlHost& host) const
     }
     // A pending hover that would land (reduced motion, hidden, disabled, before the first paint) is drawn at once, as before; one
     // that moves is drawn from where it was until the tick starts it.
-    const bool hoverLands =
-        hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade));
+    const bool hoverLands = hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::ColorChangeLandsAtOnce(&host, *this));
     const float hoverRest = (hoverLands ? FrameHoverWanted() : _frameHovered) ? 1.0f : 0.0f;
-    const float hover     = _motion && ! hoverLands ? Detail::ClampProgress(_motion->hover.Value(host)) : hoverRest;
+    const float hover =
+        _motion && ! hoverLands ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(_motion->hover.Value(host)), hoverRest) : hoverRest;
     {
         const TransitionBrushScope transition(host, (_motion && ! _motion->hover.IsAtRest()) || focus.moving != nullptr, TransitionBrushScope::NotedColors{});
         const auto resolve = [&](bool hovered, bool focused) noexcept
@@ -9566,8 +9572,8 @@ void TagPicker::MoveFrameHover(bool hovered) noexcept
     // As the ComboBox field's: at once with no motion without a host, before the first paint on it, hidden, disabled or under
     // reduced motion, and while the host resets its interaction state. Also with the inner box's list open: the frame's region
     // meets the open list, so each frame of a motion would repaint the whole view (measured on a 480 x 240 view).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || ControlModelQueryAccess::IsResettingInteractionState(*host) ||
-                      (_combo && _combo->IsPopupOpen());
+    const bool land =
+        Detail::ColorChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host) || (_combo && _combo->IsPopupOpen());
     if (! _motion)
     {
         if (was == hovered)
@@ -9601,7 +9607,7 @@ void TagPicker::LandFrameMotion() noexcept
     // A hover change left to a tick (the check just cleared) lands on the union as it is now: nothing stays pending. No repaint
     // here: an embedded host's request calls the application at once, which may destroy the picker. SetEnabled repaints the whole
     // picker after this, and a hidden one needs none.
-    if (const bool hovered = FrameHoverWanted(); hovered != _frameHovered && Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade))
+    if (const bool hovered = FrameHoverWanted(); hovered != _frameHovered && Detail::ColorChangeLandsAtOnce(GetHost(), *this))
     {
         _frameHovered = hovered;
         if (_motion)
@@ -9644,7 +9650,7 @@ void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
     // gives it after this call: the next tick resolves it, so that move starts nothing. A change that lands is taken at once (while
     // the host resets, or the picker hidden, disabled or under reduced motion): it asks for no tick, which a hidden picker would
     // not get.
-    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade))
+    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::ColorChangeLandsAtOnce(&host, *this))
     {
         MoveFrameHover(FrameHoverWanted());
         return;
@@ -9708,7 +9714,9 @@ bool TagPicker::Tick(ControlHost& host, uint64_t nowTickMs)
     const Detail::AnimatedFloat* focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host).moving : nullptr;
     if (focus && focus->SettleUs() <= nowUs)
         focus = nullptr;
-    const bool following  = std::exchange(_frameFollowsFocus, focus != nullptr);
+    const bool following = std::exchange(_frameFollowsFocus, focus != nullptr);
+    if (_motion)
+        Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->hover);
     const bool hoverMoves = _motion && ! _motion->hover.IsAtRest();
     if (! hoverMoves && ! following && ! focus)
     {
@@ -10088,7 +10096,7 @@ void MenuBar::SyncHighlightMotion() noexcept
     _highlightRestIndex     = index;
     _highlightRestPressed   = pressed;
     ControlHost* const host = GetHost();
-    const bool land         = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade);
+    const bool land         = Detail::ColorChangeLandsAtOnce(host, *this);
     if (land && ! _motion)
     {
         if (index == fromIndex)
@@ -10169,6 +10177,7 @@ bool MenuBar::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (! _motion)
         return false;
+    _motion->Apply([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released: the rest record holds the highlight's look.
@@ -10415,12 +10424,12 @@ void MenuBar::Paint(ControlHost& host) const
         float press = pressed ? 1.0f : 0.0f;
         if (_motion && highlighted && _motion->currentIndex == index)
         {
-            shown = Detail::ShownValue(&host, _motion->shown);
-            press = Detail::ShownValue(&host, _motion->press);
+            shown = Detail::PaintedColorProgress(theme, Detail::ShownValue(&host, _motion->shown), shown);
+            press = Detail::PaintedColorProgress(theme, Detail::ShownValue(&host, _motion->press), press);
         }
         else if (_motion && ! highlighted && _motion->leavingIndex == index && item.enabled)
         {
-            shown = Detail::ShownValue(&host, _motion->leaving);
+            shown = Detail::PaintedColorProgress(theme, Detail::ShownValue(&host, _motion->leaving), 0.0f);
             press = _motion->leavingPress;
         }
         if (shown > 0.0f)
@@ -11345,6 +11354,7 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
                                (std::max)(was.right, is.right) + reach,
                                (std::max)(was.bottom, is.bottom) + kTabAttachFillExtensionDip + reach);
         };
+        Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->focus);
         more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus) || more;
         if (lifetime.expired())
             return false;
@@ -11413,10 +11423,8 @@ void PageTransitionAccess::LandTabPageFade(TabControl& tabs) noexcept
 
 float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
 {
-    // In High Contrast the ring does not fade: drawn at its target.
-    if (! _motion || host.GetTheme().highContrast)
-        return HasFocus() ? 1.0f : 0.0f;
-    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+    const float rest = HasFocus() ? 1.0f : 0.0f;
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus)), rest) : rest;
 }
 
 void TabControl::OnFocusChanged(ControlHost& host, bool focused)
@@ -11428,7 +11436,7 @@ void TabControl::OnFocusChanged(ControlHost& host, bool focused)
     if (was == focused)
         return;
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this, MotionClass::Fade) || current->GetTheme().highContrast;
+    const bool land            = Detail::ColorChangeLandsAtOnce(current, *this);
     if (! _motion)
     {
         if (land)
@@ -14314,9 +14322,8 @@ float ColorSwatch::MotionRestProgress(MotionField field) const noexcept
 
 float ColorSwatch::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    if (_motion)
-        return _motion->fields[static_cast<size_t>(field)].Value(host);
-    return MotionRestProgress(field);
+    const float rest = MotionRestProgress(field);
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), _motion->fields[static_cast<size_t>(field)].Value(host), rest) : rest;
 }
 
 void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
@@ -14326,9 +14333,8 @@ void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
-    // Focus lands in High Contrast, where its border and ring do not fade (Paint draws them at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const bool land                     = Detail::ColorChangeLandsAtOnce(host, *this);
+    _motionRest                         = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
@@ -14360,6 +14366,7 @@ bool ColorSwatch::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (! _motion)
         return false;
+    _motion->Apply([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released: _motionRest holds each field's target.
@@ -14417,11 +14424,10 @@ void ColorSwatch::Paint(ControlHost& host) const
     const bool keyboardFocus  = host.IsKeyboardFocusVisible();
     const auto resolve        = [&](bool hovered, bool pressed, bool focused) noexcept
     { return ResolveColorSwatchVisualStyle(theme, IsEnabled(), hovered, pressed, focused, focused && keyboardFocus, _swatchArgb); };
-    // Each field's progress mixes the style resolved at its two ends, each color in the space of its ends at rest (W5.4). In
-    // High Contrast focus does not fade: its border and ring are drawn at its target.
+    // Each field's progress mixes the style resolved at its two ends, each color in the space of its ends at rest (W5.4).
     const float hover     = MotionProgress(host, MotionField::Hover);
     const float press     = MotionProgress(host, MotionField::Press);
-    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const float focus     = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
     const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
     const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
     const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;

@@ -214,6 +214,7 @@
   "Tests/Embedded/Embedded.Tests.GridGlyphRuns.h",
   "Tests/Embedded/Embedded.Tests.GridSelectionBenchmark.h",
   "Tests/Embedded/Embedded.Tests.PerformanceHeapRetention.h",
+  "Tests/Embedded/Embedded.Tests.HighContrastColors.h",
   "Tests/Embedded/Embedded.Tests.ImeCopies.h",
   "Tests/Embedded/Embedded.Tests.IncrementalParity.h",
   "Tests/Embedded/Embedded.Tests.IncrementalPublication.h",

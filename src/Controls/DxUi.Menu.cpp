@@ -1717,12 +1717,12 @@ MenuLoopReplayQueue g_menuLoopReplay;
     return index.value();
 }
 
-// W5.4: the popup's own rule for a highlight that lands at once, beside the motion core's: High Contrast (the highlight's fill and
-// the text it turns are two system colours, with no colour in between) and rainbow mode (the text follows its fill), as the
+// W5.4: the popup's own rule for a highlight that lands at once, beside the motion core's: High Contrast
+// (Detail::ColorsNeverMix) and rainbow mode (the text follows its fill), as the
 // ComboBox list's, the Tree's and the Grid's row highlight land there.
 [[nodiscard]] bool MenuHighlightLandsByRule(const ThemePalette& theme) noexcept
 {
-    return theme.highContrast || theme.rainbowMode;
+    return Detail::ColorsNeverMix(theme) || theme.rainbowMode;
 }
 
 [[nodiscard]] const ThemePalette& MenuPopupTheme(const MenuPopup& popup, const ControlHost& host) noexcept

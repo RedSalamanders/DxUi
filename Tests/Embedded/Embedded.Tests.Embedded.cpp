@@ -115,6 +115,7 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.ControlMotionCatalog.h"
 #include "Embedded.Tests.CrispGeometry.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
+#include "Embedded.Tests.HighContrastColors.h"
 #include "Embedded.Tests.IncrementalPublication.h"
 #include "Embedded.Tests.MenuPopupHighlight.h"
 #include "Embedded.Tests.MotionValueFx11.h"
@@ -2656,6 +2657,13 @@ __declspec(noinline) static int RunFunctionalTests()
         return 0;
     }
     // Plan W5.4 alone: the control motion catalog (its rows over FX11's rates on a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-high-contrast-colors")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "High Contrast colors WARP device");
+        HighContrastColorTests::RunAll(gpu);
+        return 0;
+    }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-control-motion")
     {
         GraphicsFixture gpu;
@@ -3137,6 +3145,7 @@ __declspec(noinline) static int RunFunctionalTests()
     ControlMotionCatalog::TestControlMotionCatalog(gpu);
     ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
     ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
+    HighContrastColorTests::RunAll(gpu);
     SelectionMotionTests::RunAll(gpu);
     MenuPopupHighlightTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);

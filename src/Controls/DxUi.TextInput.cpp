@@ -2013,9 +2013,8 @@ float TextField::MotionRestProgress(MotionField field) const noexcept
 
 float TextField::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    if (_motion)
-        return _motion->fields[static_cast<size_t>(field)].Value(host);
-    return MotionRestProgress(field);
+    const float rest = MotionRestProgress(field);
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), _motion->fields[static_cast<size_t>(field)].Value(host), rest) : rest;
 }
 
 void TextField::MoveMotion(MotionField field, bool on) noexcept
@@ -2025,9 +2024,8 @@ void TextField::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
-    // Focus lands in High Contrast, where its border and accent bar do not fade (Paint draws them at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const bool land                     = Detail::ColorChangeLandsAtOnce(host, *this);
+    _motionRest                         = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
@@ -2113,7 +2111,7 @@ void TextField::Paint(ControlHost& host) const
             mixed.border               = Detail::MixMotionColor(from.border, to.border, t, restFrom.border, restTo.border);
             return mixed;
         };
-        const float focus = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+        const float focus = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
         const TextFieldVisualStyle frame =
             Detail::ResolveMixed(resolve, resolve, mix, MotionProgress(host, MotionField::Hover), MotionRestProgress(MotionField::Hover), focus);
         frameFill     = frame.fill;
@@ -2305,6 +2303,7 @@ bool TextField::Tick(ControlHost& host, uint64_t nowTickMs)
     // (_motionRest holds each field's target).
     if (! _motion)
         return false;
+    _motion->Apply([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
     const bool more = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     if (! lifetime.expired())
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));

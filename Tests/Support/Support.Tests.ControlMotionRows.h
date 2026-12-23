@@ -76,6 +76,12 @@ public:
     {
         return 0u;
     }
+    // Whether the release of a press ends the hover too: a window gives up its mouse capture then, and its WM_CAPTURECHANGED
+    // ends the hover until the next move. An embedded view has no capture of its own to lose.
+    [[nodiscard]] virtual bool ReleaseEndsHover() const noexcept
+    {
+        return false;
+    }
 };
 
 struct Scene final
@@ -136,11 +142,25 @@ struct Row final
     bool pageCrossFades = false;
     // One of the change's starts is a checked look's (the first), which under the Reduce form fades its colors on spring.micro.
     bool checkedColorsFade = false;
+    // The landings of a change that lands at once by rule (starts 0): one per field it moves, or one for the whole change.
+    size_t landings = 1u;
+    // The starts undoing such a change makes: releasing a press checks a Toggle, a Checkbox or a RadioButton, whose travel moves
+    // in High Contrast too (one start per field that travels).
+    size_t releaseStarts = 0u;
+    // Undoing such a change is a release that changes the control's hover as well where the host ends it
+    // (CatalogPort::ReleaseEndsHover): one more landing there.
+    bool releaseChangesHover = false;
 };
 // A row whose change also changes a checked look's colors.
 [[nodiscard]] constexpr Row WithCheckedFade(Row row) noexcept
 {
     row.checkedColorsFade = true;
+    return row;
+}
+// A row whose release checks the control, starting `starts` travels.
+[[nodiscard]] constexpr Row WithReleaseCheck(Row row, size_t starts) noexcept
+{
+    row.releaseStarts = starts;
     return row;
 }
 // A row whose change fades no color in High Contrast.
@@ -759,7 +779,7 @@ constexpr std::array kRows{
                         None,
                         [](Scene& scene, bool on) { As<DxUi::Toggle>(scene).SetChecked(on); }}),
     Row{"Toggle hover tint and knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, None, Hover},
-    Row{"Toggle press knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, FocusAndHover, Press},
+    WithReleaseCheck(Row{"Toggle press knob diameter", MotionToken::SpringMicro, Make<DxUi::Toggle>, FocusAndHover, Press}, 1u),
     Row{"Toggle focus ring", MotionToken::SpringMicro, Make<DxUi::Toggle>, KeyboardModality, Focus},
     WithCheckedFade(Row{"Checkbox mark and indicator fill",
                         MotionToken::SpringControl,
@@ -796,7 +816,7 @@ constexpr std::array kRows{
         2u},
     Row{"Checkbox hover tint", MotionToken::SpringMicro, Make<DxUi::Checkbox>, None, Hover},
     Row{"Checkbox focus ring", MotionToken::SpringMicro, Make<DxUi::Checkbox>, KeyboardModality, Focus},
-    Row{"Checkbox press", MotionToken::SpringMicro, Make<DxUi::Checkbox>, FocusAndHover, Press},
+    WithReleaseCheck(Row{"Checkbox press", MotionToken::SpringMicro, Make<DxUi::Checkbox>, FocusAndHover, Press}, 2u),
     WithCheckedFade(Row{"RadioButton selected dot",
                         MotionToken::SpringControl,
                         Make<DxUi::RadioButton>,
@@ -804,7 +824,7 @@ constexpr std::array kRows{
                         [](Scene& scene, bool on) { As<DxUi::RadioButton>(scene).SetChecked(on); }}),
     Row{"RadioButton hover tint", MotionToken::SpringMicro, Make<DxUi::RadioButton>, None, Hover},
     Row{"RadioButton focus ring", MotionToken::SpringMicro, Make<DxUi::RadioButton>, KeyboardModality, Focus},
-    Row{"RadioButton press", MotionToken::SpringMicro, Make<DxUi::RadioButton>, FocusAndHover, Press},
+    WithReleaseCheck(Row{"RadioButton press", MotionToken::SpringMicro, Make<DxUi::RadioButton>, FocusAndHover, Press}, 1u),
     kVariantRows[0],
     kVariantRows[1],
     kVariantRows[2],
@@ -1194,6 +1214,15 @@ constexpr uint32_t kHeight = 60u;
         (row.apply == &Focus || row.apply == &SelectTreeFirstRow || row.apply == &UnselectTreeFirstRow || row.apply == &SelectGridRow ||
          row.apply == &UnselectGridRow || row.apply == &PointMenuPopupRow || row.apply == &MoveMenuPopupKeys))
         themed.starts = 0u;
+    // Every other color change lands there too (Detail::ColorsNeverMix), one landing per field. The Slider's thumb moves a size
+    // there and no color, and the sort glyph is a whole picture that appears or goes.
+    else if (theme == CatalogTheme::HighContrast && row.token == MotionToken::SpringMicro && ! row.landsInHighContrast && row.apply != &SortColumn)
+    {
+        themed.landings = row.starts;
+        themed.starts   = 0u;
+        // The MenuBar's item keeps its look when the hover ends: the bar has the focus.
+        themed.releaseChangesHover = row.apply == &Press && row.make != &MakeCatalogMenuBar;
+    }
     return true;
 }
 
@@ -1272,10 +1301,12 @@ inline bool RunRowUnderReduce(const Row& row, Scene& scene)
     };
     const bool landsHere          = row.landsInHighContrast && scene.theme == CatalogTheme::HighContrast;
     const DxUi::MotionClass moved = landsHere ? DxUi::MotionClass::Spatial : DxUi::Detail::ClassOf(row.token);
-    const size_t fades            = row.pageCrossFades || row.checkedColorsFade ? 1u : moved == DxUi::MotionClass::Fade ? row.starts : 0u;
-    const MotionToken token       = row.pageCrossFades ? MotionToken::CurveFade : row.checkedColorsFade ? MotionToken::SpringMicro : row.token;
-    const size_t landings         = row.starts == 0u ? 1u : row.starts - fades;
-    const auto restsUnticked      = [&](const char* what)
+    // High Contrast's checked colors land under the Reduce form too.
+    const bool checkedFades  = row.checkedColorsFade && scene.theme != CatalogTheme::HighContrast;
+    const size_t fades       = row.pageCrossFades || checkedFades ? 1u : moved == DxUi::MotionClass::Fade ? row.starts : 0u;
+    const MotionToken token  = row.pageCrossFades ? MotionToken::CurveFade : checkedFades ? MotionToken::SpringMicro : row.token;
+    const size_t landings    = row.starts == 0u ? row.landings : row.starts - fades;
+    const auto restsUnticked = [&](const char* what)
     {
         const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
         for (size_t step = 0u; step < 10u; ++step)
@@ -1355,10 +1386,19 @@ inline bool RunRowWithMotionAndRemoved(const Row& row, Scene& scene)
         // A change that lands at once by rule (focus in High Contrast): one landing, no start and no tick, both ways.
         for (const bool on : {true, false})
         {
+            const size_t starts   = on ? 0u : row.releaseStarts;
+            const size_t landings = row.landings + (! on && row.releaseChangesHover && scene.port->ReleaseEndsHover() ? 1u : 0u);
             probe.Clear();
             row.apply(scene, on);
-            require(probe.CountFor(*scene.control) == 0u, "lands at once by rule: no start");
-            require(probe.CountFor(*scene.control, true) == 1u, "lands at once by rule: one landing");
+            const size_t started = probe.CountFor(*scene.control);
+            const size_t landed  = probe.CountFor(*scene.control, true);
+            if (started != starts || landed != landings)
+                std::cout << "  row \"" << row.name << (on ? "\" on: " : "\" off: ") << started << " starts, not " << starts << "; " << landed
+                          << " landings, not " << landings << '\n';
+            require(started == starts, "lands at once by rule: no start, but the travels a release starts");
+            require(landed == landings, "lands at once by rule: one landing per field, or one for the change");
+            if (starts != 0u)
+                Settle(scene, 1'000u);
             const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
             for (size_t step = 0u; step < 10u; ++step)
             {

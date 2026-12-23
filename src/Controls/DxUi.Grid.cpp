@@ -350,11 +350,11 @@ void ResolveGridRowFocus(const ThemePalette& theme, bool selected, bool current,
     visuals.showFocus           = focus.shown;
 }
 
-// W5.4: a Grid's selection looks land at once (no fade) under reduced motion, in High Contrast (a selected row shows system
-// colours, and a colour between two of them is none) and in rainbow mode (a rainbow row's text follows its fill), as the Tree's.
+// W5.4: a Grid's selection looks land at once (no fade) where color changes land (Detail::ColorChangesLand) and in
+// rainbow mode (a rainbow row's text follows its fill), as the Tree's.
 [[nodiscard]] bool SelectionLooksLand(const ThemePalette& theme) noexcept
 {
-    return ! Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade) || theme.highContrast || theme.rainbowMode;
+    return Detail::ColorChangesLand(theme) || theme.rainbowMode;
 }
 
 struct GridResolvedCellVisuals final
@@ -5969,7 +5969,7 @@ void Grid::Paint(ControlHost& host) const
         // records the row it lays each moving fill on (its frames repaint that row) and whether it drew it (a selected row draws
         // its selection), and asks the ticks of a fill it shows again (W3.4).
         const MotionPolicy policy = Detail::ThemeMotionPolicy(theme);
-        const bool hoverFillsMove = policy.Allows(MotionClass::Fade) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
+        const bool hoverFillsMove = ! Detail::ColorChangesLand(theme) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
                                     std::ranges::any_of(_motion->hover, [](const Detail::AnimatedFloat& fill) noexcept { return ! fill.IsAtRest(); });
         // A whole paint says afresh which fills it drew; a region paint (a hover change, a fade frame) only adds the rows it drew.
         bool hoverFillPaintedBefore = false;
@@ -7074,7 +7074,7 @@ void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTick
     if (_motion)
         _motion->ApplyShared([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
     // W5.4: the hover fills (spring.micro) the last paint drew moving, outside rainbow mode (where the hover lands at once).
-    if (_motion && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
+    if (_motion && ! Detail::ColorsNeverMix(host.GetTheme()) && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
         for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
             if (_motion->hoverPainted[slot])
                 Detail::StateAnimatedMotion(loop, settleTickMs, _motion->hover[slot]);
@@ -7124,6 +7124,9 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     bool fieldsMoving = false;
     if (_motion)
     {
+        // The hot colours; the sort glyph's cross-fade is a picture's.
+        Detail::LandColorsThatNeverMix(
+            host.GetTheme(), _motion->verticalTrackHot, _motion->verticalThumbHot, _motion->horizontalTrackHot, _motion->horizontalThumbHot);
         fieldsMoving = _motion->ApplyTransitions([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
         if (! guard.IsCurrent())
             return false;
@@ -7138,7 +7141,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
         const MotionPolicy policy = Detail::HostMotionPolicy(host);
-        const bool hoverLands     = ! policy.Allows(MotionClass::Fade) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
+        const bool hoverLands     = Detail::ColorChangesLand(host.GetTheme()) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
         const bool selectionLands = SelectionLooksLand(host.GetTheme());
         const auto advance        = [&](Detail::AnimatedFloat& field, bool lands, bool& painted, size_t row) noexcept
         {
@@ -7480,7 +7483,7 @@ void Grid::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
         return;
     _verticalScrollbarHotRest   = {vertical.track, vertical.thumb};
     _horizontalScrollbarHotRest = {horizontal.track, horizontal.thumb};
-    const bool land             = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade);
+    const bool land             = Detail::ColorChangeLandsAtOnce(GetHost(), *this);
     if (land && ! _motion)
     {
         NoteScrollbarHotLandings(*this, verticalFrom, vertical);
@@ -7970,7 +7973,7 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
 bool Grid::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();
-    return Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade) || (theme.rainbowMode && ! theme.highContrast) ||
+    return Detail::ColorChangeLandsAtOnce(&host, *this) || (theme.rainbowMode && ! theme.highContrast) ||
            ControlModelQueryAccess::IsResettingInteractionState(host);
 }
 
