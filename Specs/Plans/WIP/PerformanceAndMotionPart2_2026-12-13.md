@@ -4354,8 +4354,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               `Reduce` (given to the worker of the hovered fields, which edits that line). Corrected on 23 December
               2026 with the hovered fields' follow-up (`cef2faab3`): the page names the `Remove` form.
             - [ ] Left for the conductor, after the dragged tab's picture is on this branch (its worker edits those
-              declarations): two comments of the `TabControl`'s page fade in the public header say "under reduced
-              motion", false under `Reduce`, where the content cross-fades.
+              declarations): ONE comment of the `TabControl`'s page change in the public header (its `Lands` case) says
+              "reduced motion" where the code asks the `Remove` form only; under `Reduce` the content cross-fades. The
+              other comment the review named (the selection's move) is true: read by the conductor on 23 December 2026,
+              it asks the movement class, which lands under both forms.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
@@ -5057,6 +5059,67 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
     - [x] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built and on this branch since
       19 December 2026, with the conductor's runs (see `W5.5`).
     - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
+      - [ ] NOT on this branch yet (23 December 2026). Built in three parts, each a worker of its own: the picture that
+        follows the pointer (built, in correction), its travel to the slot at a drop or a cancel (brief written, not
+        started), the two gallery tiles with the design system page (not started).
+      - [x] The picture, first worker (23 December 2026, one commit on its own branch, not picked): a retained picture
+        of the dragged tab, opaque, with the popup's shadow baked into its bitmap, held to the strip's row and
+        viewport, on whole device pixels; in High Contrast square corners, a full border and no shadow. A first
+        independent review by reading said "integrate with follow-up" with one HIGH: the motion block was freed outside
+        the control's tick, a null dereference when application code ends the drag inside a request made during a tick.
+        The conductor did not pick it.
+      - [x] Second worker (23 December 2026, five commits on the branch `pm2/tab-drag-lifted-picture-2`, tip
+        `bda1640a3`, 13 files, not picked): joined with the tab gesture work of this branch (one lifetime test kept in
+        the move); the HIGH corrected (the block is freed in the tick only; before it the new test ends in a
+        segmentation fault, after it it ends a drag in five ways at each tick, 75 ends); the picture ended or made
+        again at a DPI change, a lost device with a still pointer, a change of any of the six colours it draws with,
+        another tab selected, a second press; tests of what a move repaints with and without a picture; the texts; the
+        picture counted in the embedded statistics. Read by the conductor in its logs: four "before" logs fail by name
+        and one stops at the crash; nine temporary faults each fail a test or the catalog row; one did not (admitted).
+        Its runs on its tip: the glide group, the control motion catalog, the reduced-motion, unseen-motion,
+        animation-request and page-transition groups, the suites `NewControls`, `Control`, `Accessibility`, `Animation`
+        and `Rendering` in Debug; the glide group and `NewControls` in Release; the glide group under the sanitizer.
+        - Its choices, to tell the developer: under reduced motion a cancel or a drop in place asks no tick, so the
+          small motion block stays held until the control's next tick (the picture goes at once); another tab selected
+          in mid-drag releases the picture at the next frame, the drag goes on in the slots, and the picture returns if
+          the dragged tab is selected again; a second left press during a held drag ends the drag as a lost capture
+          does, then acts as a press; a DPI change ends the drag.
+        - A rule it did not keep: the format check downloaded the formatter (1.46 MB, from the pinned address, the same
+          SHA-256 as the conductor's copy) because its folder had none; later briefs say to copy it first.
+      - [ ] Second independent review by reading (23 December 2026, nothing run): "do not integrate" until its first
+        point is corrected. With a third worker since 23 December 2026 (branch `pm2/tab-drag-lifted-picture-3` on
+        `bda1640a3`):
+        - [ ] HIGH, verified by the conductor by reading: `TabControl::Paint` reads the lifted state at its top, paints
+          the page, then uses that pointer to draw the picture. A page control's own paint can change state (hiding the
+          view or replacing the device inside a paint is supported and tested): one that retitles a tab, turns
+          reordering off or hides the view ends the drag and frees the state, and the paint then reads freed memory;
+          one that only drops the retained pictures leaves no bitmap, which is dereferenced. New with this change. To
+          correct: nothing held across the page's paint, the state read again after it; a test for each case.
+        - [ ] Low: after a second press has ended the drag, only the lifetime and the host are tested, so a control the
+          application disabled or hid in that end is still pressed and can select a tab. To correct.
+        - [ ] Low: a second press over the dragged tab is hit-tested against the restored order and can select its
+          neighbour. The conductor's choice, to tell the developer: kept (a press always acts on the real order); the
+          test asserts it and the specification says it.
+        - [ ] Low: at a drag's start the move reads a member after the tooltip's hide request and before its lifetime
+          test (reachability presumed). To correct.
+        - [ ] Low, text only: one failed capture lasts the whole drag, and a page picture that fades at the press
+          counts against the same budget, so a tab dragged then can stay without its picture after the fade ends.
+        - [ ] Low, texts false or too strong: "only a slot change repaints" in the move's comment; the picture "above
+          the lines" (it stops at them); "again only after a lost device" (any drop of the retained pictures); the
+          comment of the unseen pictures' landing does not name this picture.
+        - [ ] Low, tests: no log shows failing the tests of the pointer following, of the gap, of every end's release,
+          of a control never dragged and destroyed, of the clamp at the strip's edge; "released at once" is checked
+          only after things settle; no test on a native window (a DPI change, a hide, a device loss): the last is not
+          asked of the third worker.
+        - Found right by the review: the motion block is freed in the tick only; every listed end releases the picture;
+          no stale picture is drawn (device, DPI, High Contrast, six colours and the selected tab are compared before
+          drawing); no endless tick; whole device pixels inside the strip's viewport in both directions; a move
+          repaints the header band only, never the page; the repaints are declared to UI Automation and a tab's bounds
+          stay its slot's; only private declarations are added. To tell the developer:
+          `EmbeddedStatistics::pageSnapshotBytes` now also counts this picture, so a nonzero value no longer means that
+          a page transition runs.
+      - [ ] Found by the second worker, this branch only, to correct with the travel: the picture a `TabControl` holds
+        while its page cross-fades is not counted in the embedded statistics.
     - 4: the picture in a compositor layer: moved to the compositor plan with `W5.9` (22 December 2026).
     - [ ] 5: the keys. Built by a worker and on this branch since 22 December 2026 (`819e122bf`, `baa59a0f3`), with the
       follow-up on the points of its review (`28783fd44`, `61fed6cb4`, `9a853a2f2`, `82fb9d1c7`, below). Open for what
