@@ -12530,7 +12530,9 @@ void TabControl::CloseTab(ControlHost& host, size_t index) noexcept
         }
         if (closeCanceled)
         {
-            Invalidate(host);
+            // A control the application moved to another host asks this one nothing more: it may be gone.
+            if (GetHost() == &host)
+                Invalidate(host);
             return;
         }
     }
@@ -12554,7 +12556,8 @@ void TabControl::CloseTab(ControlHost& host, size_t index) noexcept
             return;
         }
     }
-    Invalidate(host);
+    if (GetHost() == &host)
+        Invalidate(host);
 }
 
 void TabControl::ReorderTab(size_t fromIndex, size_t toIndex) noexcept
@@ -13536,7 +13539,9 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
-            Invalidate(host);
+            // The focus callbacks may have moved the control to another host: this one is asked nothing more.
+            if (GetHost() == &host)
+                Invalidate(host);
             return true;
         }
         case HeaderPart::Tab:
@@ -13666,7 +13671,8 @@ void TabControl::OnCaptureLost(ControlHost& host)
     {
         RequestVisualContentPreparation(false);
     }
-    if (hadPressedState)
+    // A control the application moved to another host in one of these requests asks this one nothing more.
+    if (hadPressedState && GetHost() == &host)
     {
         Invalidate(host);
     }

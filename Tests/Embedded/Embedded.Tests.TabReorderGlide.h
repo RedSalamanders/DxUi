@@ -722,7 +722,8 @@ struct TabChanger
     bool changed                = false;
     std::unique_ptr<DxUi::Control> taken;
     std::vector<std::pair<size_t, size_t>> moves;
-    std::wstring namedByCallback; // the title at the final index the callback got
+    std::wstring namedByCallback;        // the title at the final index the callback got
+    DxUi::Detail::WorkCounterScope left; // the work since a change that took the control out of its host
 
     TabChanger()                             = default;
     TabChanger(const TabChanger&)            = delete;
@@ -885,6 +886,58 @@ inline void TestTabReorderGlideCallbackNamesTheMovedTab(GraphicsFixture& gpu)
     if (! failed.empty())
         std::cerr << "  tab reorder callback: " << failed << '\n';
     Check(failed.empty(), "tab reorder glide: the callback's final index is the moved tab's");
+}
+
+// The application takes the control out of its host in the first request of a lost capture's glide back, or in the focus callback
+// of a press on a close button: that host is asked nothing more (the second a guard).
+inline void TestTabReorderGlideAsksNothingOfAHostTheControlLeft(GraphicsFixture& gpu)
+{
+    const auto leave = [](TabChanger& c)
+    {
+        c.taken = static_cast<DxUi::Panel*>(c.view->Host().GetRoot())->TakeChild(0u);
+        c.left.Restart(); // the repaints asked once the control left
+    };
+    std::string failed;
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        changer.change   = leave;
+        const bool there = BringStripTo(view, StripState::Previewed);
+        changer.armed    = true;
+        view.tabs->OnCaptureLost(view.Host());
+        const uint64_t repaints = changer.left.Delta().frame.invalidations;
+        changer.armed           = false;
+        std::cout << "tab reorder host left (a lost capture): left " << changer.changed << ", then " << repaints << " repaints\n";
+        if (! there || ! changer.changed || repaints != 0u)
+            failed = "a lost capture";
+    }
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        view.tabs->SetTabClosable(0u, true);
+        view.tabs->SetSelectedIndex(0u);
+        view.Frame();
+        view.Settle();
+        view.Host().SetOnFocusChanged([&](DxUi::Control*)
+        {
+            changer.armed   = true;
+            changer.changed = true;
+            leave(changer);
+        });
+        const D2D1_RECT_F at = view.tabs->DebugGetCloseButtonRect(0u);
+        static_cast<void>(view.tabs->OnMouseDown(view.Host(), D2D1::Point2F((at.left + at.right) * 0.5f, (at.top + at.bottom) * 0.5f), false, 0u));
+        const uint64_t repaints = changer.left.Delta().frame.invalidations;
+        changer.armed           = false;
+        view.Host().SetOnFocusChanged({});
+        std::cout << "tab reorder host left (a close button's focus): left " << changer.changed << ", then " << repaints << " repaints\n";
+        if (! changer.changed || repaints != 0u)
+            failed.append(failed.empty() ? "" : "; ").append("a close button's focus");
+    }
+    if (! failed.empty())
+        std::cerr << "  tab reorder host left: " << failed << '\n';
+    Check(failed.empty(), "tab reorder glide: a host the control left is asked nothing more");
 }
 
 // A right button's release in mid-glide leaves the drag's picture and its glide as they are: the frame after it is the frame of a
@@ -1549,6 +1602,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideEveryEndLeavesNothing", &TestTabReorderGlideEveryEndLeavesNothing},
     {L"TestTabReorderGlideHitTestingReadsRest", &TestTabReorderGlideHitTestingReadsRest},
     {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideAsksNothingOfAHostTheControlLeft", &TestTabReorderGlideAsksNothingOfAHostTheControlLeft},
     {L"TestTabReorderGlideRightReleaseLeavesTheGlide", &TestTabReorderGlideRightReleaseLeavesTheGlide},
     {L"TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing", &TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing},
     {L"TestTabReorderGlideReleaseClosesOnlyThePressedTab", &TestTabReorderGlideReleaseClosesOnlyThePressedTab},

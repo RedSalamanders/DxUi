@@ -2497,6 +2497,54 @@ void TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs()
     Require(failed.empty(), "tab release: nothing happens once the capture message disabled or hid the control");
 }
 
+// The application moves the TabControl to another host while a tab closes, and destroys the host it left: the close goes on
+// without it. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlCloseAsksNothingOfAHostTheControlLeft()
+{
+    using namespace DxUi;
+    static constexpr const char* kWhere[]{"the request, refused", "the request, agreed", "the closed callback"};
+    for (size_t where = 0u; where < std::size(kWhere); ++where)
+    {
+        auto left = std::make_unique<WindowHost>();
+        WindowHost other;
+        auto root              = std::make_unique<Panel>();
+        TabControl* const tabs = root->AddChild<TabControl>();
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 180.0f));
+        for (const wchar_t* title : {L"Alpha", L"Bravo", L"Charlie"})
+            tabs->AddTab<Panel>(title);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 180.0f));
+        left->SetRoot(std::move(root));
+        tabs->SetTabClosable(0u, true);
+        const auto leave = [&]
+        {
+            other.SetRoot(static_cast<Panel*>(left->GetRoot())->TakeChild(0u));
+            left.reset();
+        };
+        tabs->SetOnTabCloseRequested([&](size_t)
+        {
+            if (where < 2u)
+                leave();
+            return where == 0u;
+        });
+        size_t closed = 0u;
+        tabs->SetOnTabClosed([&](size_t)
+        {
+            ++closed;
+            if (where == 2u)
+                leave();
+        });
+        const D2D1_POINT_2F over = HeldPressPoint(*tabs, 0u, true);
+        ControlHost& host        = *left;
+        std::cout << "tab close (" << kWhere[where] << "): " << std::flush;
+        Require(tabs->OnMouseDown(host, over, false, 0u), "tab close: the press is handled");
+        static_cast<void>(tabs->OnMouseUp(host, over, false, 0u));
+        std::cout << "left " << ! left << ", closed " << closed << '\n';
+        Require(! left && closed == (where == 0u ? 0u : 1u) && tabs->GetTabCount() == (where == 0u ? 3u : 2u) && other.GetRoot() == tabs,
+                "tab close: the close goes on without the host the control left");
+        other.SetRoot({});
+    }
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -5312,6 +5360,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);
+    DXUI_RUN_TEST(TestTabControlCloseAsksNothingOfAHostTheControlLeft);
     DXUI_RUN_TEST(TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs);
     DXUI_RUN_TEST(TestTabControlPressStartsNoGestureOnATabItsCallbackHid);
     DXUI_RUN_TEST(TestTabControlPressReadsTheTabsAfterItsCapture);
