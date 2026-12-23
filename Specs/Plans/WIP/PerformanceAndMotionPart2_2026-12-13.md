@@ -4350,8 +4350,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               `ScrollPanel` page. The worker found, and the conductor verified in the code, that only the `Grid` and
               the `Tree` fade their scroll bar's hot colour (the one helper has those two callers): a `ScrollPanel`, a
               menu popup and the rich text editor change it at once, and the texts now say so.
-            - [ ] Still to correct: the `ComboBox` page's list highlight "at once … under reduced motion", false under
-              `Reduce` (given to the worker of the hovered fields, which edits that line).
+            - [x] Still to correct: the `ComboBox` page's list highlight "at once … under reduced motion", false under
+              `Reduce` (given to the worker of the hovered fields, which edits that line). Corrected on 23 December
+              2026 with the hovered fields' follow-up (`cef2faab3`): the page names the `Remove` form.
             - [ ] Left for the conductor, after the dragged tab's picture is on this branch (its worker edits those
               declarations): two comments of the `TabControl`'s page fade in the public header say "under reduced
               motion", false under `Reduce`, where the content cross-fades.
@@ -4527,28 +4528,73 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   hovered field takes the theme's TEXT colour whole; at rest it keeps its border and focused it keeps
                   the focus stroke. The conductor's reading: the drop button's border and the split line at hover
                   follow the same colour.
-                - [ ] To build: the helper returns the text colour; the tests and the sentences follow.
-                - [ ] Medium, inside the decision: the Window and the Modern box still fill their hovered drop button
+                - [x] To build: the helper returns the text colour; the tests and the sentences follow. Built and
+                  picked onto this branch on 23 December 2026 (`192528b06`, "Give a hovered field the text color in
+                  High Contrast, so that it differs from a focused one"): one line of the helper; before it the two
+                  tests fail by name on the border, yellow where white is asked.
+                - [x] Medium, inside the decision: the Window and the Modern box still fill their hovered drop button
                   with the palette's hot fill (pressed: the pressed fill), which the palette makes for hover alone by
                   moving the button fill toward the focus stroke. The conductor's choice, to tell the developer:
                   corrected here (in High Contrast the hovered and the pressed drop button keep the button fill; the
-                  border shows the hover).
-                - [ ] Low, newly visible: the Window box draws its split line over the drop button's left stroke in the
+                  border shows the hover). Verified by the worker and corrected (`ebee2af83`, "Keep a hovered drop
+                  button's own fill in High Contrast"): hovered, with its list open or not, the Window and the Modern
+                  box keep the button fill; before it the test fails by name on the button fill. The Modern box's fill
+                  was not seen failing on its own (the Window rows stop the test first).
+                - [x] Low, newly visible: the Window box draws its split line over the drop button's left stroke in the
                   resting colour, so a dim line sits between two bright ends at hover. To build: the split line takes
-                  the hover colour at hover in High Contrast.
-                - [ ] Texts false or too strong: "mixes no colour there" (false over the field's clear or reveal
+                  the hover colour at hover in High Contrast. Corrected in the same commit, and for the Edit box too,
+                  which had the same fault (one test fails by name for each before it).
+                - [x] Texts false or too strong: "mixes no colour there" (false over the field's clear or reveal
                   button); the fields built on them (an editor drawn without a border now shows NO hover in High
                   Contrast: its only cue was the fill's tint; the same for a focused `TextField`); the border sentences
                   of the theme specification, of the `TextField` page and of the fragment (false when the field is
                   focused; the Modern box has no drawn border); "the field as TextField" on the `ComboBox` page (false
                   for the Modern box); "no longer shows mixed colours" (too strong: the palette's own entries are
-                  derived).
+                  derived). Each verified by the worker in the code and corrected (`cef2faab3`, "Say exactly which
+                  colours a hovered field takes in High Contrast": the two specifications, the `TextField` and the
+                  `ComboBox` pages, the fragment).
                 - [ ] Tests: every case passes the same value for the focus and for the keyboard focus; no case
                   compares a hovered field with a focused one; not covered: disabled and hovered, the list open and not
-                  hovered, the resting colours, any painted pixel.
+                  hovered, the resting colours, any painted pixel. Added (`29820308f`, the test
+                  `TestHighContrastHoveredFieldAgainstFocusedOne`): a hovered field against a focused one for the
+                  `TextField` and the three boxes, the focus from the pointer, a disabled field under the pointer, a
+                  list open with the pointer away. Only the hovered-against-focused clause stopped the run on the code
+                  before; the three others record what the code does. STILL OPEN: no painted pixel is checked (a
+                  hovered `TextField` and a hovered Window box on the embedded host at 100 and 150%).
                 - Low, recorded only: with a palette filled by hand (a black window, the input border and the text
                   white) the hover can equal the look at rest. A disabled Modern box under the pointer shows its hover
                   backplate in every theme: older, logged in the plan of older faults (`F8`).
+                - [ ] The follow-up, a worker's four commits picked onto this branch on 23 December 2026 (`ebee2af83`,
+                  `192528b06`, `29820308f`, `cef2faab3`), seven files; its source change is twenty lines of the two
+                  style functions, read whole by the conductor (a small follow-up of a reviewed change: no second
+                  review). The conductor's own run on `cef2faab3` in Debug on 23 December 2026 passes: the quick checks
+                  (format, docs, plan anchors, motion, changelog), the suites `Theme`, `TextField` and `ComboBox`
+                  whole, and the groups of the High Contrast colours and of the control motion catalog of the embedded
+                  program, each with no failed line. What it leaves, each to tell the developer:
+                  - [ ] A LIMIT of the decision, found by the worker and verified by the conductor in the code: the
+                    palette draws the focus stroke in the selection colour only where that colour reads on the window
+                    (4.5 to 1); else it takes the accent, and where the accent does not read either, the TEXT colour.
+                    In such a theme a hovered field and a focused one have the same border again: a `TextField` still
+                    differs by its accent bar, a Window box by its drop button's border, an Edit box and a
+                    `TagPicker`'s frame by nothing but the caret. The test says so palette by palette (equal exactly
+                    there, different everywhere else). The four contrast themes that ship with Windows are not such
+                    themes (read by the conductor from their files on this machine: the selection reads on the window
+                    at 6.8 to 11.8 to 1); a theme a user makes can be. To ask the developer: accept it, or show no
+                    hover in such a theme.
+                  - The worker's choice: a box that is focused AND hovered keeps the focus stroke on its field, and its
+                    drop button's border (with the Window box's split line) takes the text colour.
+                  - As before the follow-up: a focused `TextField` and an editor drawn without a border show no hover
+                    in High Contrast; the clear and the reveal button inside a `TextField` still hover with a
+                    translucent fill (`F7` of the plan of older faults).
+                  - Read by the conductor in the code: a box whose list is OPEN with the pointer away keeps the
+                    palette's pressed fill for its drop button in High Contrast, a mix of the button fill and the focus
+                    stroke (older; the palette's derived entries are `F7` of the plan of older faults). So the pointer
+                    coming onto an open box now changes the drop button's fill to its own, with the text colour on its
+                    border.
+                  - Seen and not changed, older: a DISABLED Window box under the pointer takes the palette's hot fill
+                    for its drop button in every theme, High Contrast included (the new test records it); whether a
+                    host ever marks a disabled box as hovered is not checked. Added to `F8` of the plan of older
+                    faults.
           - [ ] Built by the third worker and picked onto this branch on 23 December 2026, two of its three commits
             (`cbe1d5315`, `f96ba0973`: "Land a TagPicker's inner hover in High Contrast without asking a tick", "Say
             exactly what lands in High Contrast"); they apply with no conflict without the held one. The `TagPicker`'s

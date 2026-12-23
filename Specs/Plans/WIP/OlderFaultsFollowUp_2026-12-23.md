@@ -159,7 +159,12 @@ when an application destroys a host or moves a control inside a callback). `F3`,
   - **First step, whatever is decided**: the gallery's High Contrast sheets read colour by colour, so that the list
     above is checked in pictures.
 
-- [ ] **F8 A disabled Modern `ComboBox` under the pointer shows its hover backplate.** Low. To verify first.
+- [ ] **F8 A disabled `ComboBox` under the pointer shows its hover fill.** Low. To verify first.
   - **Read by the review of the hovered fields, not reproduced**: `ResolveComboBoxVisualStyle` gives a disabled
     Modern box the hot fill of its drop button while the pointer is over it, in every theme.
+  - **The Window box too** (read by the worker of the hovered fields' follow-up on 23 December 2026, and by the
+    conductor in the code): a disabled Window box that is marked hovered takes the palette's hot fill for its drop
+    button, in High Contrast as well, where that fill is a mix. The test
+    `TestHighContrastHoveredFieldAgainstFocusedOne` records this as it is: a correction changes that clause. Not
+    checked: whether a host ever marks a disabled box as hovered.
   - **First step**: a test on the resolved style, then a capture; only then a correction.
