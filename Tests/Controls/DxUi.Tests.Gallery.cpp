@@ -879,6 +879,34 @@ constexpr D2D1_SIZE_F kGalleryHeldListSizeDip{184.0f, 184.0f};
     return CaptureHeldMotionForGallery(plain, dpi, kGalleryHeldListSizeDip, withEnds, build, open, pass);
 }
 
+// The keyboard's focus comes into a TagPicker: the border of its frame. Logical focus only, no native transfer, and the caret
+// is steady.
+constexpr D2D1_SIZE_F kGalleryHeldPickerSizeDip{184.0f, 60.0f};
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldTagPickerFocusForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr D2D1_RECT_F kPicker{2.0f, 2.0f, 182.0f, 58.0f};
+    TagPicker* picker = nullptr;
+    const auto build  = [&](Panel& root)
+    {
+        picker = root.AddChild<TagPicker>();
+        picker->SetOptions(L"All", {L"Audio", L"Video", L"Devices"});
+        picker->SetSelectedValues({L"Audio"});
+        picker->SetBounds(kPicker);
+    };
+    const auto focus = [&](WindowHost& host)
+    {
+        host.SetFocusControl(picker->DebugGetEmbeddedCombo(), false);
+        for (const UINT message : {static_cast<UINT>(WM_KEYDOWN), static_cast<UINT>(WM_KEYUP)}) // the keyboard, not the pointer, is in use
+        {
+            bool handled = false;
+            static_cast<void>(host.HandleMessage(host.GetHwnd(), message, VK_SHIFT, 0, handled));
+        }
+        Require(picker->DebugGetEmbeddedCombo()->HasFocus(), "the gallery's TagPicker takes the focus");
+        return std::vector<GalleryMotionPoint>{{.name = "border", .dip = D2D1::Point2F(kPicker.left + 0.25f, 30.0f)}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldPickerSizeDip, withEnds, build, LeaveGalleryAsBuilt, focus);
+}
+
 // The tiles, in the order of the sheet. A size is a multiple of 4 DIP, a whole number of pixels at every scale the gallery
 // renders, and at least 4 DIP less each way than the tile gives its content (GalleryFlow::Next), so it is placed on one too.
 struct GalleryHeldMotionTile
@@ -891,6 +919,7 @@ struct GalleryHeldMotionTile
 constexpr std::array kGalleryHeldMotionTiles = {
     GalleryHeldMotionTile{L"ComboBox / Hover (half way)", kGalleryHeldFieldSizeDip, 96.0f, &CaptureHeldComboHoverForGallery},
     GalleryHeldMotionTile{L"ComboBox / List highlight (half way)", kGalleryHeldListSizeDip, 236.0f, &CaptureHeldComboHighlightForGallery},
+    GalleryHeldMotionTile{L"TagPicker / Focus frame (half way)", kGalleryHeldPickerSizeDip, 112.0f, &CaptureHeldTagPickerFocusForGallery},
 };
 
 struct GalleryMenuCaptures
