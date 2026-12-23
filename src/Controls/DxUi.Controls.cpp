@@ -2685,6 +2685,19 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
         if (held->page && ! held->lifetime.expired())
             held->page->PropagateHost(nullptr);
     }
+    // W5.6: a transition ends with the host it runs on (its snapshots and their context belong to that host's device).
+    const auto endTransition = [this]() noexcept
+    {
+        if (HasActiveTransition() && ! FinishTransition())
+            return false;
+        // The destructor of a page that left may have started another, on the host the PageHost stands on by then.
+        if (! HasActiveTransition())
+            _transitionState.reset();
+        return true;
+    };
+    // Before a page joins the next host: the pages that leave go off the host they are still on, and join no other.
+    if (host && leaves && standsOnHost() && ! endTransition())
+        return;
     if (standsOnHost())
     {
         if (host && _childBoundsPending)
@@ -2703,16 +2716,10 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
             (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
             outgoing->PropagateHost(host);
     }
-    // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device), also where a
-    // page's detach has put the PageHost on a host again.
-    if (! host && ! ownerLifetime.expired())
-    {
-        if (HasActiveTransition() && ! FinishTransition())
-        {
-            return;
-        }
-        _transitionState.reset();
-    }
+    // Detached mid-flight: the current page has left first. Where a page's detach has put the PageHost on a host again, that change has
+    // ended the transition already.
+    if (! host && standsOnHost())
+        static_cast<void>(endTransition());
 }
 // A page or a child that is on the host already is passed over. What joins it runs application code, which may take the PageHost out
 // of the host, or put it in another, while the walk of the page goes on for the children after it: a second pass follows the PageHost

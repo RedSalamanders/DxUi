@@ -835,6 +835,70 @@ inline void TestRequestOfClearChildrenDestroysTheHost(GraphicsFixture& gpu)
     Check(request > 0u && request < 16u, "ClearChildren makes a request, and an end of them");
 }
 
+// An application panel that stays on `instead` when it is told to be on no host, and that the application moves from host to host.
+struct MovedPanel final : public DxUi::Panel
+{
+    MovedPanel()                             = default;
+    MovedPanel(const MovedPanel&)            = delete;
+    MovedPanel& operator=(const MovedPanel&) = delete;
+    MovedPanel(MovedPanel&&)                 = delete;
+    MovedPanel& operator=(MovedPanel&&)      = delete;
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        DxUi::Panel::PropagateHost(host ? host : instead);
+    }
+    DxUi::ControlHost* instead = nullptr;
+};
+// A PageHost whose transition still holds the page a retarget kept goes to another host, straight or put there by a child of its page
+// as the page leaves: the transition has ended there, and nothing of it reads the first host, which is destroyed next.
+inline void TestTransitionEndsWhenThePageHostChangesHost(GraphicsFixture& gpu, bool byItsPage)
+{
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1000u); // the page that leaves is painted live, so a retarget keeps it
+    const auto budget = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    Scene other(gpu);
+    DxUi::ControlHost* const joined = &other.view.Controls();
+    auto scene                      = std::make_unique<Scene>(gpu);
+    auto* const moved               = scene->Branch<MovedPanel>();
+    auto* const pages               = moved->AddChild<DxUi::PageHost>();
+    pages->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    pages->SetPage(std::make_unique<Family>());
+    const std::weak_ptr<int> retired = DxUi::GetControlLifetimeToken(*pages->GetPage());
+    scene->Settle();
+    pages->SetPage(std::make_unique<Family>());
+    const std::weak_ptr<int> leaving = DxUi::GetControlLifetimeToken(*pages->GetPage());
+    scene->Settle();
+    auto last          = std::make_unique<WalkedPanel>(0u);
+    auto* const walked = last.get();
+    pages->SetPage(std::move(last));
+    scene->Settle();
+    Check(pages->HasActiveTransition() && ! retired.expired() && ! leaving.expired(), "a PageHost that changes host holds the page a retarget kept");
+    const auto endedThere = [&]
+    {
+        Check(DxUi::AssignAccess::Host(*pages) == joined && StandsWholeOn(*walked, joined), "a PageHost that changes host has its page whole there");
+        Check(! pages->HasActiveTransition() && retired.expired() && leaving.expired() && DxUi::PageTransitionAccess::SnapshotBytes(*pages) == 0u &&
+                  ! DxUi::PageTransitionAccess::HoldsContext(*pages),
+              "a PageHost that changes host has ended its transition");
+    };
+    if (byItsPage)
+        walked->hook->onLeave = [&]
+        {
+            moved->PropagateHost(joined);
+            scene.reset();
+            endedThere();
+        };
+    else
+        moved->instead = joined;
+    const std::unique_ptr<DxUi::Control> taken = scene->root->TakeChild(0u);
+    if (! byItsPage)
+    {
+        scene.reset();
+        endedThere();
+    }
+    moved->instead = nullptr;
+    moved->PropagateHost(nullptr);
+    Check(taken.get() == moved && ! scene && StandsWholeOn(*walked, nullptr), "a PageHost that changed host leaves the next one whole");
+}
+
 // The Expander reaches the children its panel's walk does not visit: it stops there for the same reason.
 inline void TestExpanderMovesInItsOwnWalk(GraphicsFixture& gpu)
 {
@@ -1015,6 +1079,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestLaterRemovalOutlivesTheHostLeftFirst", [](GraphicsFixture& gpu) { TestLaterMoveOutlivesTheHostLeftFirst(gpu, true); }},
     {L"TestClearChildrenDestroysTheHost", &TestClearChildrenDestroysTheHost},
     {L"TestRequestOfClearChildrenDestroysTheHost", &TestRequestOfClearChildrenDestroysTheHost},
+    {L"TestTransitionEndsWhenThePageHostGoesStraightToAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, false); }},
+    {L"TestTransitionEndsWhenItsPagePutsThePageHostOnAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, true); }},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 
