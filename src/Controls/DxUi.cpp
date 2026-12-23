@@ -4506,6 +4506,25 @@ thread_local RunningAttach* t_runningAttach = nullptr;
 void Detail::ReleaseHostChanges(ControlHost& host) noexcept
 {
     // Releasing one runs application code too (a PropagateHost override): each record says itself whether its control still exists.
+    const auto release = [&host](Control& control) noexcept
+    {
+        if (AssignAccess::Host(control) == &host)
+            ControlModelQueryAccess::ChildPropagateHost(control, nullptr);
+    };
+    for (RunningAttach* attach = t_runningAttach; attach; attach = attach->outer) [[unlikely]]
+        if (attach->child)
+            release(*attach->child);
+    for (HostChange* move = g_hostMoves; move; move = move->outer) [[unlikely]]
+    {
+        if (move->left != &host && move->joined != &host)
+            continue;
+        move->superseded = true;
+        if (! move->lifetime.expired())
+            release(*move->control);
+    }
+    for (PageInHand* held = g_pagesInHand; held; held = held->outer) [[unlikely]]
+        if (held->page && ! held->lifetime.expired())
+            release(*held->page);
     for (HostChange* walk = g_hostWalks; walk; walk = walk->outer) [[unlikely]]
     {
         if ((walk->left != &host && walk->joined != &host) || walk->lifetime.expired())
@@ -4983,6 +5002,11 @@ bool Control::AcceptsTextInputDuringPreparation() const noexcept
 
 void Control::PropagateHost(ControlHost* host) noexcept
 {
+    // The last change asked of a control wins: one that is running for it stops at its next question, also where the control is on
+    // `host` already because that change has not taken it off, or put it on the other, yet.
+    for (Detail::HostChange* running = Detail::g_hostMoves; running; running = running->outer) [[unlikely]]
+        if (running->control == this && (_host != host || ! running->arrived))
+            running->superseded = true;
     if (_host == host)
         return;
 
@@ -4990,17 +5014,35 @@ void Control::PropagateHost(ControlHost* host) noexcept
     _measureCache.reset();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ControlHost* const previousHost   = _host;
+    Detail::HostChange move(Detail::g_hostMoves, *this, lifetime, previousHost, host);
+    // Asked after each step that runs application code: whether the change ends there. The control may be gone, on another host, or
+    // to stay where it is; a host that is gone is not read again (ReleaseHostChanges).
+    const auto ended = [this, &lifetime, &move, previousHost]() noexcept
+    {
+        if (lifetime.expired())
+            return true;
+        if (! move.superseded)
+            return false;
+        // It stays on the host it was leaving, which has forgotten its requests.
+        if (! move.arrived && previousHost && _host == previousHost)
+        {
+            RequestVisualContentPreparation(false);
+            if (std::exchange(_tickRequestPending, false))
+                previousHost->RequestAnimationOnce(*this);
+        }
+        return true;
+    };
     if (previousHost)
     {
         // W5.7 re-review M-a: a scroller leaving its host ends its pan and lands any overscroll at once.
         Detail::ScrollFeelAccess::EndGesture(*this, *previousHost);
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
     }
     if (previousHost && _visualPreparationEnabled)
     {
         CancelVisualContentPreparation();
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
         _visualPreparationPending = true;
     }
@@ -5011,18 +5053,18 @@ void Control::PropagateHost(ControlHost* host) noexcept
         if (previousHost->ForgetControl(*this))
             _tickRequestPending = true;
         previousHost->InvalidateRichTitleTooltip(this);
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
         ++previousHost->_interactionRevision;
         // A control leaving the host may be (or contain) the supplemental tooltip's target.
         if (previousHost->MarkTooltipTargetStale())
         {
             previousHost->OnTooltipScheduleChanged();
-            if (lifetime.expired() || _host != previousHost)
+            if (ended())
                 return;
         }
         previousHost->Invalidate();
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
     }
     if (host)
@@ -5032,11 +5074,11 @@ void Control::PropagateHost(ControlHost* host) noexcept
         if (host->MarkTooltipTargetStale())
         {
             host->OnTooltipScheduleChanged();
-            if (lifetime.expired() || _host != previousHost)
+            if (ended())
                 return;
         }
         host->Invalidate();
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
     }
     // A host reuses no hit result while it holds a control whose hit testing it cannot see.
@@ -5056,8 +5098,9 @@ void Control::PropagateHost(ControlHost* host) noexcept
     else
         _paintKind = static_cast<uint8_t>(PaintKind::Unresolved);
     // W5.4: not yet painted on the host it joins, so a state set before its first paint there lands at once.
-    _paintFlags = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kPainted);
-    _host       = host;
+    _paintFlags  = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kPainted);
+    _host        = host;
+    move.arrived = true;
     // W6.3: a queued invalidation belonged to the previous host (the eager InvalidateMeasure below replaces it), and work
     // marked below this control is reached from its new ancestors.
     LayoutScopeAccess::Forget(*this);
@@ -5067,7 +5110,11 @@ void Control::PropagateHost(ControlHost* host) noexcept
         LayoutScopeAccess::MarkPending(*this);
     }
     if (host && std::exchange(_tickRequestPending, false))
+    {
         host->RequestAnimationOnce(*this);
+        if (ended())
+            return;
+    }
     if (host && ! IsHitTestReported())
     {
         if (host->_unreportedHitControls++ == 0u && Detail::Trace::Listening()) [[unlikely]]
@@ -5080,7 +5127,7 @@ void Control::PropagateHost(ControlHost* host) noexcept
     RequestContentPreparation(false);
     RequestVisualContentPreparation(false);
     InvalidateMeasure();
-    if (! lifetime.expired() && _host == host)
+    if (! ended())
         RequestIntrinsicLayout();
 }
 

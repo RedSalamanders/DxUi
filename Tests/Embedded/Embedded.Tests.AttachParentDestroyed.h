@@ -70,6 +70,8 @@ struct Scene
     bool dropped      = false;
     bool preparing    = false;
     bool asked        = false;
+    // Set: what the request does instead of dropping the branch; it may destroy the scene.
+    std::function<void()> act;
     // Set: the branch is not destroyed but taken out of the view and kept here, or shown in `next`.
     bool keep   = false;
     Scene* next = nullptr;
@@ -139,6 +141,12 @@ struct Scene
         self.asked = true;
         if (! self.armed || self.preparing)
             return;
+        if (self.pass == 0u && self.act)
+        {
+            self.armed = false;
+            std::exchange(self.act, nullptr)();
+            return;
+        }
         if (self.pass == 0u)
         {
             self.Drop();
@@ -753,6 +761,91 @@ inline void TestExpanderMovesInItsOwnWalk(GraphicsFixture& gpu)
     Check(taken.get() == expander && StandsWholeOn(*expander, nullptr), "an Expander taken out by a child it reaches itself leaves no child on the host");
 }
 
+// ---- 6. The host that is joined or left goes in one of its own requests -------------------------------------------------------
+enum class HostRequest : uint8_t
+{
+    AddChild,  // to a panel of the host's tree, which goes with it
+    TakeChild, // from a panel of the host's tree
+    SetPage,   // of a PageHost the application takes out first
+};
+// The first, the second, ... request of the call destroys the host, until a call makes fewer: a control that is joining the host, or
+// leaving it, reads it no more (seen under the sanitizer), and what outlives the host is on none.
+inline void TestRequestDestroysTheHost(GraphicsFixture& gpu, HostRequest call)
+{
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        auto scene             = std::make_unique<Scene>(gpu);
+        auto* const branch     = scene->Branch<DxUi::PageHost>();
+        DxUi::Panel* const top = scene->root;
+        auto* const family     = top->AddChild<Family>();
+        branch->SetPage(std::make_unique<Family>());
+        for (int turn = 0; turn < 64 && branch->HasActiveTransition(); ++turn)
+            static_cast<void>(branch->Tick(scene->view.Controls(), scene->view.Controls().GetAnimationTickMs() + 1000u * static_cast<uint64_t>(turn + 1)));
+        std::unique_ptr<DxUi::Control> taken;
+        scene->Settle();
+        scene->act = [&]
+        {
+            if (call == HostRequest::SetPage)
+                taken = top->TakeChild(0u);
+            scene.reset();
+        };
+        scene->pass  = request;
+        scene->armed = true;
+        switch (call)
+        {
+            case HostRequest::AddChild:
+                Check((top->AddChild<Family>() == nullptr) == ! scene, "AddChild returns null when its host goes with its panel");
+                break;
+            case HostRequest::TakeChild: taken = top->TakeChild(1u); break;
+            case HostRequest::SetPage: branch->SetPage(std::make_unique<Family>()); break;
+        }
+        if (scene)
+        {
+            scene->armed = false;
+            scene->act   = nullptr;
+            break;
+        }
+        Check(! taken || StandsWholeOn(*taken, nullptr), "what outlives a host destroyed in its own request is on no host");
+        Check(call != HostRequest::TakeChild || ! taken || taken.get() == family, "TakeChild gives the child it took");
+        if (call == HostRequest::SetPage)
+            Check(taken.get() == branch && (! branch->GetPage() || StandsWholeOn(*branch->GetPage(), nullptr)),
+                  "the page of a PageHost that left is on no host");
+    }
+    std::cout << "attach, the host destroyed by a request (" << static_cast<int>(call) << "): " << request << " requests\n";
+    Check(request > 0u && request < 16u, "the call makes a request, and an end of them");
+}
+
+// A branch taken out of the host in a request of one of its controls, while that control joins: it stays out, that control too.
+inline void TestRequestTakesTheJoiningBranchOut(GraphicsFixture& gpu)
+{
+    std::string failures;
+    size_t request = 0u;
+    for (; request < 16u; ++request)
+    {
+        Scene scene(gpu);
+        scene.Settle();
+        auto tree              = std::make_unique<DxUi::Panel>();
+        DxUi::Panel* const top = tree.get();
+        auto* const branch     = top->AddChild<Family>();
+        std::unique_ptr<DxUi::Control> taken;
+        scene.act   = [&] { taken = top->TakeChild(0u); };
+        scene.pass  = request;
+        scene.armed = true;
+        scene.Show(std::move(tree));
+        const bool ran = ! scene.armed;
+        scene.armed    = false;
+        scene.act      = nullptr;
+        if (! ran)
+            break;
+        if (taken.get() != branch || ! StandsWholeOn(*branch, nullptr))
+            failures += " " + std::to_string(request + 1u);
+    }
+    std::cout << "attach, the branch taken out by a request: " << request << " requests\n";
+    Check(request > 0u && request < 16u, "the attach makes a request, and an end of them");
+    Check(failures.empty(), ("a branch taken out while one of its controls joins leaves none on the host; the requests:" + failures).c_str());
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -774,6 +867,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestPanelChildDestroysTheHostItJoins", [](GraphicsFixture& gpu) { TestPanelChildDestroysTheHost(gpu, true); }},
     {L"TestPanelChildDestroysTheHostItLeaves", [](GraphicsFixture& gpu) { TestPanelChildDestroysTheHost(gpu, false); }},
     {L"TestExpanderMovesInItsOwnWalk", &TestExpanderMovesInItsOwnWalk},
+    {L"TestRequestOfAddChildDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestDestroysTheHost(gpu, HostRequest::AddChild); }},
+    {L"TestRequestOfTakeChildDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestDestroysTheHost(gpu, HostRequest::TakeChild); }},
+    {L"TestRequestOfSetPageDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestDestroysTheHost(gpu, HostRequest::SetPage); }},
+    {L"TestRequestTakesTheJoiningBranchOut", &TestRequestTakesTheJoiningBranchOut},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

@@ -1587,7 +1587,7 @@ inline void TestRefusedChangeOutByAnEarlierChild(GraphicsFixture& gpu, bool host
 }
 
 // A PageHost taken out in the middle of a slide is put in another view by the detach of a child of its page: the slide ends there (its
-// snapshots are the first view's), and the page is whole on the second. Guards what holds.
+// snapshots are the first view's), and the page is whole on the second.
 inline void TestSlideEndsWhenItsPageMovesThePageHost(GraphicsFixture& gpu)
 {
     const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f);
@@ -1609,6 +1609,33 @@ inline void TestSlideEndsWhenItsPageMovesThePageHost(GraphicsFixture& gpu)
           "a slide moved to another view: it has ended");
     static_cast<void>(other.Pixels());
     std::cout << "PASS W5.6 a slide ends when its page moves the PageHost to another view\n";
+}
+
+// A child of the page SetPage was given takes the PageHost out as it joins the host, and destroys that host: the page, which is not
+// yet the PageHost's and in no tree, leaves with every child before the host goes, and is shown with the PageHost elsewhere.
+inline void TestChildOfTheIncomingPageDestroysTheHost(GraphicsFixture& gpu, bool animates)
+{
+    auto view                   = std::make_unique<PageView>(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    auto other                  = std::make_unique<PageView>(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    DxUi::PageHost* const pages = view->pages;
+    if (! animates)
+        SetMotionTheme(*view, true, DxUi::MotionMode::Remove);
+    FamilyPage family;
+    std::unique_ptr<DxUi::Control> removed;
+    family.acts->atAttach = true;
+    family.acts->action   = [&]
+    {
+        removed = TakePageHostOut(*view, pages);
+        view.reset();
+    };
+    pages->SetPage(std::move(family.page));
+    Check(! view && removed.get() == pages && pages->GetPage() == family.kept && ! pages->HasActiveTransition(),
+          "incoming page: a PageHost taken out as the page joins ends with that page at rest");
+    Check(family.StandsOn(nullptr), "incoming page: none of it is on the host that was destroyed");
+    ShowPageHost(*other, std::move(removed), pages);
+    Check(family.StandsOn(&other->view.Controls()), "incoming page: it is whole on the host that shows it next");
+    static_cast<void>(other->Pixels());
+    std::cout << "PASS W5.6 a child of the incoming page destroys the host" << (animates ? ", with motion\n" : "\n");
 }
 
 // A page class that lets no host reach it is refused before anything of the PageHost's own page is touched. With motion it was so
@@ -3140,6 +3167,8 @@ inline void RunAll(GraphicsFixture& gpu)
     run("TestRefusedChangeOutByAnEarlierChildHostDestroyed", [&] { TestRefusedChangeOutByAnEarlierChild(gpu, true); });
     run("TestRefusedChangeAskedOnceMore", [&] { TestRefusedChangeKeepsThePageWhole(gpu, KeptWhole::AskedOnceMore); });
     run("TestSlideEndsWhenItsPageMovesThePageHost", [&] { TestSlideEndsWhenItsPageMovesThePageHost(gpu); });
+    run("TestChildOfTheIncomingPageDestroysTheHost", [&] { TestChildOfTheIncomingPageDestroysTheHost(gpu, false); });
+    run("TestChildOfTheIncomingPageDestroysTheHostWithMotion", [&] { TestChildOfTheIncomingPageDestroysTheHost(gpu, true); });
     run("TestPageThatRefusesTheHost", [&] { TestPageThatRefusesTheHostChangesNothing(gpu, false); });
     run("TestPageThatRefusesTheHostWithMotion", [&] { TestPageThatRefusesTheHostChangesNothing(gpu, true); });
     run("TestClearingBackInTheHostByAChild", [&] { TestClearingAPageHostThatLeftItsHost(gpu, ClearedHow::BackInTheHost, true); });

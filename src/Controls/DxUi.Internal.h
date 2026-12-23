@@ -2660,6 +2660,8 @@ struct HostChange;
 // The walks of the containers (Panel, PageHost, Expander) over their children: some may still be on the host that is left, some on the
 // host that is joined already.
 inline thread_local HostChange* g_hostWalks = nullptr;
+// The changes Control::PropagateHost makes: the control's own, without its children.
+inline thread_local HostChange* g_hostMoves = nullptr;
 struct HostChange final
 {
     // `controlLifetime` outlives the record.
@@ -2686,6 +2688,10 @@ struct HostChange final
     const std::weak_ptr<int>& lifetime;
     const ControlHost* left;
     const ControlHost* joined;
+    // Of a move: `control` stands on the host it joins; and the move is over, its control having been told of another host since, or
+    // one of the two hosts being destroyed.
+    bool arrived    = false;
+    bool superseded = false;
     HostChange* outer;
     HostChange*& chain;
 };
