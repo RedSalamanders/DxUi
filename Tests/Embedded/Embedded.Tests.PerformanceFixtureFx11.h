@@ -215,7 +215,8 @@ class Scene final : public Scenario
 public:
     HRESULT Build(Context& context) override
     {
-        if (context.variant.name != "default")
+        // Only the two reduced variants, by their names: a caller's own variant (the Tree's scaled scenes) keeps full motion.
+        if (context.variant.name == "reduce" || context.variant.name == "remove")
         {
             DxUi::ThemePalette theme = context.controls.GetTheme();
             theme.reducedMotion      = true;
