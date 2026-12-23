@@ -2757,7 +2757,7 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
     }
     // A window host that presents no frame (hidden, minimized, presentation off, hidden through an ancestor: the frame
     // schedule's own predicate) holds its schedule, so nothing would publish a deferral: it publishes at once. An embedded
-    // view publishes at its application's updates, shown or not, and keeps its deferral.
+    // view is not this case: its application's next UpdateAccessibility publishes its deferral or ends it.
     if (! target.embedded && HostPresentsNoFrame(host))
     {
         marks->geometryDeferred = false;
