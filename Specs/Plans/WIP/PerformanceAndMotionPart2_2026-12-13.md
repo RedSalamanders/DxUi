@@ -316,10 +316,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
         the worker's measure (a spinner: 8 ticks, 7 repaints, 342,608 pixels in one second; a marquee: 62
         ticks) and the rows' phase against the clock at the four rates. Not run by the conductor: the
         sanitizer.
-      - [ ] A text left stale, to correct when the slice ends: the "Durations" entry of
-        `Specs/DesignSystem/README.md` still names the tree expander (240 ms), the grid sort glyph and scroll
-        bar hot colour (140 ms) and the menu slider item (160 ms) as controls that have not moved onto the
-        tokens, and its list of moved controls names neither the `Tree`, the `Grid` nor the `MenuBar`.
+      - [x] A text left stale, to correct when the slice ends: the "Durations" entry of `Specs/DesignSystem/README.md`
+        still names the tree expander (240 ms), the grid sort glyph and scroll bar hot colour (140 ms) and the menu
+        slider item (160 ms) as controls that have not moved onto the tokens, and its list of moved controls names
+        neither the `Tree`, the `Grid` nor the `MenuBar`. Corrected by the second texts worker on 23 December 2026
+        (below): by the code the glyph and the hot colour of the `Grid` and the `Tree` are on `spring.micro`, the tree
+        chevron and the menu slider item on `spring.control`; only a caret's blink is on no token.
     - `Tree` hover and selection highlight (`spring.micro`; the expander chevron is done, above), reorder drop
       glide (`spring.spatial`).
     - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
@@ -3677,7 +3679,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               change or a window that closes; nothing is added to a paint, a tick or a layout pass and nothing is
               allocated; all seven new tests fail on the code before for the reason they name. Its points, not yet
               checked by the conductor in the code, with a fifth worker since 23 December 2026:
-              - [ ] Medium, the dangling page is OLDER and its correction incomplete: a `PageHost` that holds a retired
+              - [x] Medium, the dangling page is OLDER and its correction incomplete: a `PageHost` that holds a retired
                 page goes straight from A to B; once it has arrived on B, the join's animation request reaches the
                 application, which destroys A; A's end calls the `PageHost` again for B, where nothing "leaves", so the
                 transition is not ended and the retired page stays on A; the outer call then takes the retired page off
@@ -3685,28 +3687,65 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 callback, which the guide forbids and the tests' own scene does). No override is needed: a panel put on
                 B by its first child's detach sends a later `PageHost` child straight from A to B. To build: end the
                 transition also when the outgoing or the retired page stands on another host; a test that destroys A at
-                each request of B.
-              - [ ] Low, NEW: the caret can be given to a field that no longer has the focus (the application puts the
+                each request of B. Corrected by the fifth worker (below): the transition ends also when the outgoing or
+                the retired page stands on another host; its test destroys the host left at each request of the next.
+              - [x] Low, NEW: the caret can be given to a field that no longer has the focus (the application puts the
                 leaving field's panel back and focuses another field in the same request; the restart then takes the
                 caret from the focused field, whose caret stops blinking). `ClearChildren` reaches it. To build:
-                restart only for a focused control when the caret clock has no owner.
-              - [ ] Low, NEW: a child that `ClearChildren` holds and that is destroyed inside its own detach is read if
+                restart only for a focused control when the caret clock has no owner. Corrected by the fifth worker
+                (below): the caret restarts only for a control that has the focus, when the caret clock has no owner.
+              - [x] Low, NEW: a child that `ClearChildren` holds and that is destroyed inside its own detach is read if
                 the host is destroyed next (its lifetime token; it needs an owned control deleted by the application).
-                To build: the walk records the leaving child's lifetime and skips an expired slot.
-              - [ ] Low, OLDER: when the host left dies after the control has arrived on the next, the move is marked
+                To build: the walk records the leaving child's lifetime and skips an expired slot. Corrected by the
+                sixth worker (below); on the code before, the sanitizer reports a read of freed memory.
+              - [x] Low, OLDER: when the host left dies after the control has arrived on the next, the move is marked
                 superseded and the rest of the join is skipped (the hit controls not reported, the preparations, the
                 measure request). To build: an arrived move is not superseded when only the host it left died.
-              - [ ] Low, texts: "ends its transition before a page of it joins the next host" and "None of the pages
+                Corrected by the sixth worker (below); on the code before, the new test fails at the third request.
+              - [x] Low, texts: "ends its transition before a page of it joins the next host" and "None of the pages
                 the `PageHost` holds… is then left on that host" are contradicted by the first point; "a control on its
                 way to another host still ends there" is too strong alone (the host that dies must be neither the one
-                it leaves nor the one it joins).
+                it leaves nor the one it joins). Corrected by the sixth worker: the first is now true by the code; the
+                specification has a paragraph on a destroyed host that names the three cases (neither host, the host
+                left, the host joined).
               - [ ] Tests: the caret test proves nothing where the caret does not blink (it must set the caret settings
                 seam) and has never run in Release; neither transition test destroys A during the join; not reached:
                 the focus moved during the put-back, a `PageHost` that goes direct as a later sibling, a leaving page
-                that moves the `PageHost` to a third host.
+                that moves the `PageHost` to a third host. Since: the caret test runs with the focus moved and not
+                moved and passes in Release (the sixth worker's run); the transition test destroys the host left during
+                the join. A `PageHost` that goes direct as a later sibling: the fifth worker's test of it failed and
+                the sixth found the TEST at fault, not the library (it left the panel a child of a control taken to no
+                host, so the panel followed it there, as the specification says; with the panel moved out first the
+                scene passes at every request under the sanitizer); no test kept, the scene needing a call no
+                application makes. Still not reached: a leaving page that moves the `PageHost` to a third host.
               - The conductor's choice, to tell the developer: these corrections are one condition or a few lines each,
                 as the review names them; the conductor reads the fifth worker's diff itself and asks no fourth review
                 for them.
+            - [ ] Built by a fifth worker, which stopped half way (two of the four corrections), and a sixth, which
+              finished; picked onto this branch on 23 December 2026, five commits (`4427c0109`, `c3ec5307b`,
+              `fa790a08f`, `dc96306b2`, `4d9bb3aad`: "End a PageHost's transition when a page it holds stands on
+              another host", "Give the caret back only to the field that still has the focus", "Skip a held child that
+              its own detach destroyed", "Finish a join on the host it reached when only the host it left has died",
+              "State what a destroyed host does to a control on its way"). The conductor read the five source changes
+              whole (a few lines each, as the review named them) and asked no further review. The conductor's own run
+              on `e4d569bbc` in Debug on 23 December 2026 passes: the suites `Animation`, `Control`, `NewControls`,
+              `Accessibility`, `WindowHost`, `TextField`, `Theme` and `ComboBox` whole, and the groups of the High
+              Contrast colours, the TagPicker frame, the control motion catalog, the unseen motion, the animation
+              requests, the page transitions, the attach with a destroyed parent, the panel glide and the Expander of
+              the embedded program, each with no failed line. OWED: Release and the sanitizer in the proof round (the
+              workers ran the two groups in Release and under the sanitizer).
+              - What an application can observe: a child deleted as `ClearChildren` detaches it, with the host
+                destroyed in the same callback, is no longer read; a control that has reached its next host when the
+                host it left is destroyed is counted for hit testing there and has its layout and preparation requested
+                (this was skipped); a transition ends also when the host just left is destroyed in a direct move; a
+                field put back without the focus gets no caret. No public declaration changes.
+              - Seen failing first, by the workers' logs read by the conductor: the cleared child (a read of freed
+                memory under the sanitizer) and the join (fails at the third request). The first two corrections' tests
+                were seen failing by the fifth worker.
+              - [ ] Not covered, by reading only (the sixth worker): a child deleted while the release of a destroyed
+                host takes it off, with a second host destroyed in the same callback. A held child deleted by the
+                callback of ANOTHER child, which `ClearChildren` then reads, was so before this work: logged in the
+                plan of older faults (`F2` of `OlderFaultsFollowUp_2026-12-23.md`).
             - Left by that worker, stated: the general case in `Panel::PropagateHost` outside `PageHost` (a control
               that destroys the host while its siblings are being attached or detached; the new repair walks an attach
               and has the same exposure); a `PageHost` moved once more during the repair's second pass can still leave
@@ -3983,7 +4022,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               colour landed and the checked places following the fade; the thumb on the moving level with High Contrast
               fading), the source restored after: every test run against them fails.
             - Medium, texts not touched, owed with slice 8 (in its list, below): the component pages of the design
-              system and its sentence on the tokens of fades.
+              system and its sentence on the tokens of fades. Written by slice 8 (below).
             - [x] Low, to measure: under `Reduce` a `Checkbox` mark is at its full size from the first frame while its
               colour and the box's cross (dark on white to white on the accent in a light theme), so the mark may dim
               in mid-fade. If the contrast falls, a mark, a dot or a dash that appears is painted in its final colour
@@ -4259,9 +4298,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           though the fixture's comment says a window outlasts the longest transition. The reduced forms are not
           concerned (nothing travels there); the full-motion check was written to allow for it. The two hosts' counts
           differ by one in some rows (not explained). The counter is compiled in every build, as its neighbours are.
-      - [ ] Slice 8, the texts: not started; it comes after the High Contrast change, which rewrites sentences of the
-        same pages. Slice 8 also owes the per-control sentences on reduced motion in the controls specification and the
-        guide, which the change above makes inexact for `Reduce` (they stay true of `Remove`):
+      - [ ] Slice 8, the texts: on this branch since 23 December 2026 (three commits and one of corrections, recorded
+        after the list below); two places are still to correct (below). What the slice owed when it was planned (its
+        review found no "reduced motion" left in the twenty files that is false under `Reduce`: those that stay concern
+        movements, loops, scrolling or the caret, or name the form): the per-control sentences on reduced motion in the
+        controls specification and the guide, which the `Reduce` form had made inexact (they stayed true of `Remove`):
         - the guide (`docs/controls.md`): the render effects ("land at once when the user asks for reduced motion": an
           opacity now fades), the scrolling paragraph, the `Grid` pulse and content fade ("none under reduced motion"),
           and the rows of `ProgressBar`, `TextField`, `TooltipLayer`, `Grid` and `Expander`; the upgrade notes
@@ -4276,6 +4317,44 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - the controls specification: every "under reduced motion" said of a colour or an opacity fade (thirteen places
           by a line search of the worker, not read in full); those about movements, glides, scrolls and loops stay
           true.
+        - [ ] Built by a worker and picked onto this branch on 23 December 2026, three commits (`b8edf6863`,
+          `fb4f6a983`, `e4d569bbc`: "Say what each reduced-motion form keeps and what it lands", "Say in the guide and
+          the header what the Reduce form keeps", "Say in the design system what moves under the Reduce form"): texts
+          and comments only, twenty files, no code. The theme specification has a section "Reduced motion" with the
+          rule; the controls specification, the input specification, the guide, the upgrade notes, five comments of the
+          public header, the design system's README and thirteen component pages say for each control what lands under
+          `Remove` and what still fades under `Reduce`. Its third commit met the High Contrast tests' sentence on one
+          line of the `ColorSwatch` page: joined by the conductor, both kept. On `e4d569bbc` the conductor's quick
+          checks pass (format, docs, plan anchors, changelog) and its Debug build compiles the header with the new
+          comments; texts need no other run.
+          - [ ] An independent review by reading (23 December 2026) read every changed sentence against the code and
+            said "integrate with corrections": no sentence is wrongly narrowed to `Remove` (every such place asks the
+            fade class), no condition was dropped, the five header comments are true, and the figures are right
+            (`spring.micro` settles in about 220 ms from its response, damping and epsilon; `curve.fade` is 140 ms).
+            False or too strong, corrected by a second worker in one commit picked onto this branch on 23 December 2026
+            (`2918763a6`, "Correct what the texts say of the Reduce form"; eleven files, read whole by the conductor),
+            except where a line says otherwise:
+            - [x] The `Slider`: the touch halo fades in at a press only and is gone at once at the release (the page
+              says it "still fades"); the thumb has no opacity (the two specifications say "the thumb's … opacity");
+              the three texts must agree.
+            - [x] The animated assignment paragraph says "the token's class": a render effect is judged by what moves
+              (an opacity on a spatial token still plays under `Reduce`, a transform on a fade token lands), as the
+              same file and the theme specification say elsewhere.
+            - [x] The new rule: an opacity that is part of a movement lands with it (the `Expander`'s reveal); a
+              `TabControl` holds one picture, of the page that leaves, so "where both pictures exist" is false of it.
+            - [x] The guide's `TabControl` row reads as 140 ms for the focus ring too (it is on `spring.micro`). The
+              `NumericStepper` page says its field "does not move yet" and leaves the field out under `Reduce` (the
+              field is a `TextField`). The `RadioButton` page's "the ring's colors" can be read as the focus ring.
+            - [x] Outside the twenty files, false under `Reduce` or stale: the motion sentence and the list of controls
+              of `Specs/DesignSystem/tokens.json`; the sort glyph's 140 ms on the `Grid` page and "140 ms fades" on the
+              `ScrollPanel` page. The worker found, and the conductor verified in the code, that only the `Grid` and
+              the `Tree` fade their scroll bar's hot colour (the one helper has those two callers): a `ScrollPanel`, a
+              menu popup and the rich text editor change it at once, and the texts now say so.
+            - [ ] Still to correct: the `ComboBox` page's list highlight "at once … under reduced motion", false under
+              `Reduce` (given to the worker of the hovered fields, which edits that line).
+            - [ ] Left for the conductor, after the dragged tab's picture is on this branch (its worker edits those
+              declarations): two comments of the `TabControl`'s page fade in the public header say "under reduced
+              motion", false under `Reduce`, where the content cross-fades.
     - [ ] The conductor's choices, each to put to the developer (the design's recommendation in each case):
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
         through a new field of `ThemePalette` beside `reducedMotion`, not a
@@ -4361,7 +4440,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - Weaker than reported: the log of the new tests on the code before holds ONE failing check (a state wash
               under full motion), because the program stops at its first failure; the travel test and the theme turn
               test were not each seen failing. Asked of the follow-up as temporary faults. Not shown able to fail
-              either: the opacity, tooltip and page cross-fade guards, the count of travels a release starts.
+              either: the opacity, tooltip and page cross-fade guards, the count of travels a release starts. Shown
+              since by a fourth worker's temporary faults (below).
             - A choice of the worker, to tell the developer: an unselected `RadioButton`'s dot that leaves is drawn in
               the text colour while it shrinks, as the `Checkbox`'s leaving mark is; its own end colour is transparent,
               which would make it vanish at once. The review found it consistent.
@@ -4378,11 +4458,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               design system, two comments of the `Grid` and the `Tree` and one fragment of this branch still say or
               imply that only the focus lands there. Corrected by the third worker in nineteen files (below); one page
               is still short (the `ColorSwatch` page omits the press, which lands too).
-            - [ ] Low, new, tests: the `TagPicker`'s inner hover in High Contrast; a turn of the theme AWAY from High
+            - [x] Low, new, tests: the `TagPicker`'s inner hover in High Contrast; a turn of the theme AWAY from High
               Contrast in flight (a travel then gets its in-between colours back for the rest of the travel: cosmetic,
               to say in the text); the releases of the `Toggle`, `Checkbox` and `RadioButton` press rows; the token of
               the travel a release starts. Made by the third worker: the `TagPicker`'s inner hover. Not made: the three
-              others, and the temporary faults asked above (its fourth commit, tests only, was not started).
+              others, and the temporary faults asked above (its fourth commit, tests only, was not started). The others
+              and the temporary faults are made since by a fourth worker (below).
             - [x] Low to medium, OLDER (since the first import, on `main` too), the cause verified by the review: a
               control loses its hover after a click on a window. The host releases its own capture at the button's
               release and its handler of the capture change ends the hover whatever took the capture; nothing hovers
@@ -4403,16 +4484,71 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               decided for fades, and the follow-up words its text for changes.
               - [x] Decided by the developer on 23 December 2026 ("Yes, pure colours"): in High Contrast a hovered
                 `TextField` or `ComboBox` uses only pure system colours, with no mix.
-              - [ ] To build as a change of its own once the follow-up is on this branch (they rewrite the same
+              - [x] To build as a change of its own once the follow-up is on this branch (they rewrite the same
                 sentences): the two style functions of the theme get a High Contrast branch for the hovered field, each
                 colour a colour of the palette whole, chosen by what the other controls already do there; Light and
                 Dark unchanged to the bit; a test in the `Theme` suite; the texts. The High Contrast gallery pictures
-                of the two controls change (republished at the close).
-              - [ ] Not covered by the answer, read by the conductor in the theme's code: the same file mixes colours
+                of the two controls change (republished at the close). Built by a worker and picked onto this branch on
+                23 December 2026, three commits (`e4ecb2e20`, `a707c9101`, `c84b88e76`: "Use whole palette colors for a
+                hovered field in High Contrast" (the conductor reworded the worker's subject, which said "only system
+                colors": they are colours of the palette), "Say which colors a hovered field takes in High Contrast",
+                "Wrap the hovered field fragment at 119 columns"). The fill stays the field's own; the border of a
+                hovered, unfocused field is one whole colour from a helper; hovered and focused, it keeps the focus
+                stroke; the drop button's border of a Window and of a Modern box takes the hover colour. Read by the
+                conductor: the source change whole (34 lines), and in the worker's logs the two new High Contrast tests
+                failing on the code before (each stops at its first mixed colour, the fill; the border mixes were not
+                separately seen failing) and the Light and Dark test passing before and after. NOT as announced above:
+                no gallery picture changes, no tile showing a hovered field (the worker compared 490 of 490 tiles in
+                five themes before and after: identical). The conductor's own run on `e4d569bbc` in Debug on 23
+                December 2026 passes: the suites `Animation`, `Control`, `NewControls`, `Accessibility`, `WindowHost`,
+                `TextField`, `Theme` and `ComboBox` whole, and the groups of the High Contrast colours, the TagPicker
+                frame, the control motion catalog, the unseen motion, the animation requests, the page transitions, the
+                attach with a destroyed parent, the panel glide and the Expander of the embedded program, each with no
+                failed line.
+              - [x] Not covered by the answer, read by the conductor in the theme's code: the same file mixes colours
                 in other places a High Contrast theme reaches (a disabled field's fill and border, a field's focus
                 halo, the `Checkbox`'s and the `RadioButton`'s indicator borders, the tooltip's border, and the
                 palette's own hover fills, which are the focus colour at an opacity). The worker lists them, changes
-                none, and the list becomes a question to the developer.
+                none, and the list becomes a question to the developer. Listed by the worker (about thirty places, and
+                the palette's own derived entries: in the gallery's black theme the field's resting fill is about
+                (0.06, 0.07, 0.08), not black). All of it is on `main` too: logged as a decision in the plan of older
+                faults (`F7` of `OlderFaultsFollowUp_2026-12-23.md`), with the clear and reveal buttons' hover inside a
+                `TextField`, which the review below found.
+              - [ ] An independent review by reading (23 December 2026, nothing built or run) said "integrate with
+                follow-up": the two style functions are correct, Light and Dark are unchanged for every input, no fade
+                paints a colour in between, and the tests compare exactly and can fail for a wrong border, button or
+                style. Its points, not verified by the conductor in the code, with a follow-up worker since 23 December
+                2026:
+                - [x] Medium, new: a hovered field looks like a focused one. The hover took the selection colour and
+                  the focus takes the focus stroke, which the palette makes from the selection colour moved a few
+                  percent; in two of the tests' palettes the two are equal. A Window or an Edit `ComboBox` draws no
+                  focus accent and a `TagPicker`'s frame shows nothing but the caret (a `TextField` and a bordered
+                  editor keep their accent bar). Decided by the developer on 23 December 2026 ("Yes, text colour"): a
+                  hovered field takes the theme's TEXT colour whole; at rest it keeps its border and focused it keeps
+                  the focus stroke. The conductor's reading: the drop button's border and the split line at hover
+                  follow the same colour.
+                - [ ] To build: the helper returns the text colour; the tests and the sentences follow.
+                - [ ] Medium, inside the decision: the Window and the Modern box still fill their hovered drop button
+                  with the palette's hot fill (pressed: the pressed fill), which the palette makes for hover alone by
+                  moving the button fill toward the focus stroke. The conductor's choice, to tell the developer:
+                  corrected here (in High Contrast the hovered and the pressed drop button keep the button fill; the
+                  border shows the hover).
+                - [ ] Low, newly visible: the Window box draws its split line over the drop button's left stroke in the
+                  resting colour, so a dim line sits between two bright ends at hover. To build: the split line takes
+                  the hover colour at hover in High Contrast.
+                - [ ] Texts false or too strong: "mixes no colour there" (false over the field's clear or reveal
+                  button); the fields built on them (an editor drawn without a border now shows NO hover in High
+                  Contrast: its only cue was the fill's tint; the same for a focused `TextField`); the border sentences
+                  of the theme specification, of the `TextField` page and of the fragment (false when the field is
+                  focused; the Modern box has no drawn border); "the field as TextField" on the `ComboBox` page (false
+                  for the Modern box); "no longer shows mixed colours" (too strong: the palette's own entries are
+                  derived).
+                - [ ] Tests: every case passes the same value for the focus and for the keyboard focus; no case
+                  compares a hovered field with a focused one; not covered: disabled and hovered, the list open and not
+                  hovered, the resting colours, any painted pixel.
+                - Low, recorded only: with a palette filled by hand (a black window, the input border and the text
+                  white) the hover can equal the look at rest. A disabled Modern box under the pointer shows its hover
+                  backplate in every theme: older, logged in the plan of older faults (`F8`).
           - [ ] Built by the third worker and picked onto this branch on 23 December 2026, two of its three commits
             (`cbe1d5315`, `f96ba0973`: "Land a TagPicker's inner hover in High Contrast without asking a tick", "Say
             exactly what lands in High Contrast"); they apply with no conflict without the held one. The `TagPicker`'s
@@ -4462,6 +4598,33 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - In the worker's log on the code before, the line of a third failing test ("a pressed finger hovers its
               control") comes from a check that the final test no longer holds: no log shows the added touch check
               passing before the change. Two of the new tests are guards (they pass on the code before).
+          - [ ] Tests added by a fourth worker and picked onto this branch on 23 December 2026, three commits
+            (`d7a460bd7`, `224d475ae`, `12b7657f1`: "Show that the High Contrast colour tests can fail", "Test a theme
+            turn away from High Contrast, the check rows' releases and what a release starts", "Say that a
+            ColorSwatch's press lands in High Contrast too"); tests only and one sentence of one design system page,
+            the library unchanged, and no fault of the library found. Added: the count of landings of each move of the
+            `TagPicker`'s inner hover (one, and two between a tag and the box in either direction: off, then on); a
+            turn of the theme AWAY from High Contrast while a `Toggle`, a `Checkbox`, a `RadioButton` and a
+            `PageIndicator` travel (colours at their end before the turn; after it every frame equals in pixels the
+            same travel run in Light throughout; no start at the turn and no tick after the landing: the code does what
+            the specification says); the releases of the three press rows that check a control (the travel a release
+            starts, its token, one landing); the count and the token of what each change of a travel starts. The
+            conductor's own run on `e4d569bbc` in Debug on 23 December 2026 passes: the suites `Animation`, `Control`,
+            `NewControls`, `Accessibility`, `WindowHost`, `TextField`, `Theme` and `ComboBox` whole, and the groups of
+            the High Contrast colours, the TagPicker frame, the control motion catalog, the unseen motion, the
+            animation requests, the page transitions, the attach with a destroyed parent, the panel glide and the
+            Expander of the embedded program, each with no failed line. OWED: Release and the sanitizer in the proof
+            round (the worker ran the two groups there).
+            - Temporary faults, read by the conductor in the worker's logs (one failing line each, the group stops at
+              its first): a travel that paints its in-between colour again, a turn to High Contrast that does not land
+              the colours in flight, an opacity that lands at once, a tooltip that does not fade, a page change that
+              does not fade, one landing too many at the inner hover, a painted colour that stays at rest after High
+              Contrast: each fails the group by name. For the first, the failing line is the new release check; the
+              travel test alone is not shown.
+            - [ ] Not shown able to fail: the new test that a wash that lands still paints at the next frame (a fault
+              that skips the declaration is not caught: the pointer handling repaints the control anyway; it is a
+              guard). Skipped: the comparison of UI Automation events at a landing between Light and High Contrast (the
+              embedded program has no client that listens, and events are raised only for one).
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
