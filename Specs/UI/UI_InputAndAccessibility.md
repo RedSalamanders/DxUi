@@ -1218,7 +1218,9 @@ previous HWND before the initiating input handler returns. The previous owner's 
 the initiating host's root and retire the control that requested capture. Controls MUST publish pending capture
 state before transfer, retain a weak lifetime across it, and revalidate both lifetime and current host ownership
 before later member access or callbacks. A retired requester consumes the original input without continuing against
-the replacement tree. This does not extend to destroying the owning host during its own callback.
+the replacement tree. This does not extend to destroying the owning host during its own callback: a host that is
+dispatching an input still reads itself after the control returns, also when the control has moved to another host
+meanwhile. The application MUST keep that host alive until its dispatch has returned.
 An embedded invalidation may synchronously request preparation and retire or rebind the Tree. A Tree input handler
 that continues to a reorder or invoke delegate MUST revalidate its lifetime and model/host binding after that wake.
 Native mouse-leave contains ordinary hover and leave callback failures before clearing the old tooltip; if a callback

@@ -610,12 +610,17 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   selected. A press on a close button, and a press on a tab with reordering off, outlive a change of the tabs that leaves
   their tab shown, and do nothing when that tab is gone, hidden or no longer under the pointer. With reordering on, which
   is the default, a press on a tab's body is a drag that has not started: each change that ends a drag ends it too, a tab
-  retitled included, and its release does nothing. A press starts no gesture when its selection
-  callback, or another window of the thread told that it lost the capture (`WM_CAPTURECHANGED`), left the pressed tab gone
-  or hidden, or the control disabled, hidden (itself or a control that contains it) or on another host. A change of the
-  tabs or of the host, or reordering turned off, made in a request of the release itself ends the drag as above: nothing
-  is dropped. A release whose own capture message disabled or hid the control, or a control that contains it, closes,
-  selects and drops nothing. The left
+  retitled included, and its release does nothing; `SetTabTooltip` and `SetSelectedIndex` end neither. A press starts no
+  gesture when its selection callback, or another window of the thread told that it lost the capture
+  (`WM_CAPTURECHANGED`), left the pressed tab gone or hidden, or the control disabled, hidden (itself or a control that
+  contains it) or on another host, or when the control no longer holds the capture after that message. A window that
+  calls `ReleaseCapture` in its own `WM_CAPTURECHANGED` handler releases the press's new capture: that click does
+  nothing. The handler is at fault, and the control does not take the capture a second time. A press on a close button
+  also ends, with its capture, when its own focus callback leaves the tab or the control in one of these states; making
+  them reachable again before the release does not bring it back. A change of the tabs or of the host, or reordering
+  turned off, made in a request of the release itself ends the drag as above: nothing is dropped. A release closes,
+  selects and drops nothing when its own capture message, or the request of a drop, disabled or hid the control or a
+  control that contains it. The left
   button alone holds a gesture: a second button pressed and released during one changes nothing, and the gesture, its
   capture and its preview go on to the left button's release. During an active drag no hover highlight follows the
   pointer, no tooltip is scheduled (a

@@ -3883,7 +3883,8 @@ public:
     // Called once per tab drag, at the drop (W5.9), with the dragged tab's index before the drag and its index after the
     // move; not called when the tab is dropped where it started or the drag is cancelled (Escape, a lost capture, a change of
     // the tabs or of the control). The order, the pages and the selection are already committed when it runs. While reordering
-    // is enabled a press on a tab is a drag that has not started: a change of the tabs during it, a new title included, ends it.
+    // is enabled a press on a tab is a drag that has not started: a tab added, removed, hidden, shown, retitled or made closable or not
+    // during it ends it; a new tooltip or a selection set by the application does not.
     void SetOnTabReordered(std::function<void(size_t, size_t)> onTabReordered);
 
     void Paint(ControlHost& host) const override;

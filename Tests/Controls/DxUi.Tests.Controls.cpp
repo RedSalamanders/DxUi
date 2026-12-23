@@ -2513,6 +2513,22 @@ void TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures()
     }
 }
 
+// A window that calls ReleaseCapture as it is told that it lost the capture lets go of the press's new one: the click does nothing,
+// and the next one, which takes the capture from no window, closes the tab.
+void TestTabControlPressIsLostToAWindowThatReleasesTheCaptureItLost()
+{
+    TabPressCaptureScene press;
+    TabCaptureScene& scene   = press.scene;
+    const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, true);
+    press.Press(true, [](TabPressCaptureScene&) { ReleaseCapture(); });
+    SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+    Require(press.closed.empty() && ! scene.window.Host().GetCapturedControl() && GetCapture() != scene.window.Hwnd(),
+            "tab press capture: a press whose capture another window released does nothing");
+    SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+    SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+    Require(press.closed == L"Tab 3", "tab press capture: the next click closes the tab");
+}
+
 // The application disables or hides the TabControl in the focus callback of a press on a close button, and undoes it before the release:
 // the press ends in the callback with its capture, and nothing closes. A window would end it only at its next message; an embedded host
 // not at all (TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab).
@@ -5504,6 +5520,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlPressReadsTheTabsAfterItsCapture);
     DXUI_RUN_TEST(TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures);
     DXUI_RUN_TEST(TestTabControlClosePressEndsWhenItsFocusCallbackHidesTheTabs);
+    DXUI_RUN_TEST(TestTabControlPressIsLostToAWindowThatReleasesTheCaptureItLost);
     DXUI_RUN_TEST(TestTabControlPressNamesItsTabAfterTheSelectionCallback);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesAHostItLeft);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
