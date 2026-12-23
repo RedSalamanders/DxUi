@@ -4080,8 +4080,8 @@ private:
     bool ReleaseLiftedTab() noexcept;
     // The picture Paint draws, or null: none, or its tab is gone, hidden or not the selected one.
     [[nodiscard]] const LiftedTab* GetShownLiftedTab() const noexcept;
-    // Makes a picture again that a paint released; true while more ticks are needed.
-    [[nodiscard]] bool TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // Makes a picture again that was released during the drag; needs no further tick. Asks its repaint last.
+    void TickLiftedTab(ControlHost& host) noexcept;
     // What the picture holds; a tab's title and close button, at its slot.
     void PaintLiftedTabPicture(ControlHost& host, size_t index) const;
     void PaintTabHeaderContent(ControlHost& host, size_t index) const;

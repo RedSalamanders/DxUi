@@ -11442,7 +11442,7 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
         more                                   = TickReorderGlide(host, nowTickMs) || more;
         if (glideLifetime.expired())
             return false;
-        more = TickLiftedTab(host, nowTickMs) || more;
+        TickLiftedTab(host);
         if (glideLifetime.expired())
             return false;
     }
@@ -13183,15 +13183,12 @@ const TabControl::LiftedTab* TabControl::GetShownLiftedTab() const noexcept
     return tab.visible && static_cast<uint32_t>(tab.id) == lifted->tabId ? lifted : nullptr;
 }
 
-bool TabControl::TickLiftedTab(ControlHost& host, uint64_t /*nowTickMs*/) noexcept
+void TabControl::TickLiftedTab(ControlHost& host) noexcept
 {
-    LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
-    if (! lifted || lifted->shot.bitmap || ! IsTabReorderPreviewShown())
-        return false;
-    // A paint released the picture (another theme, scale or device): made again here, outside the frame.
-    if (MoveLiftedTab(host))
+    // A paint (another theme, scale, device or selected tab), a lost device or a hidden window released the picture: made again
+    // here, outside the frame.
+    if (CanMakeLiftedPicture(host) && MoveLiftedTab(host))
         InvalidateHeaderBand(host);
-    return false;
 }
 
 float TabControl::GetDragAutoScrollSpeed(float x) const noexcept

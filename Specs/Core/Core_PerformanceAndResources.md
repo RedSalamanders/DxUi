@@ -2155,10 +2155,10 @@ window host, and once more on the embedded host, whose timeline starts from idle
   (it or an ancestor hidden, or on the page a `PageHost` is changing away from) makes no picture, and a collapse that
   clamps the scroll offset by more than the viewport keeps none (it lands at once). The glide's
   own block is 584 bytes in x64 Release at any model size.
-- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
-  outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work
-  counter `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike, the `Tree`'s
-  pictures included).
+- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now, and
+  those of a `TabControl`'s dragged tab (0 outside a transition and a drag); the same bytes and bitmaps are included in
+  `retainedBitmapBytes` and `retainedBitmaps`. The work counter `memory.pageSnapshotBytes` counts the bytes of the
+  snapshots made (native and embedded hosts alike, the `Tree`'s and the `TabControl`'s pictures included).
 - **Lifetime.** The snapshots and their context are released when the transition ends (its last motion lands, or it
   lands at once on a size, DPI, flow direction or device change), when the `PageHost` is hidden (it lands then), when it
   leaves its host, and when the device they were made

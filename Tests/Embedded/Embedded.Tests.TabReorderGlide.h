@@ -1908,10 +1908,14 @@ inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
         view.Move(view.Past(2u));
         view.Advance(16u);
         Check(LiftedBytes(view) != 0u, std::format("tab lifted picture ends ({}): a picture before", what).c_str());
+        const DxUi::EmbeddedStatistics held = view.view.GetStatistics();
+        Check(held.pageSnapshotBytes == LiftedBytes(view) && held.retainedBitmaps == 1u && held.retainedBitmapBytes == held.pageSnapshotBytes,
+              std::format("tab lifted picture ends ({}): the view's statistics count it", what).c_str());
         end(view);
         Check(! atOnce || LiftedBytes(view) == 0u, std::format("tab lifted picture ends ({}): released at once", what).c_str());
         view.Settle();
-        Check(LiftedBytes(view) == 0u && ! view.TickRequested(), std::format("tab lifted picture ends ({}): nothing is left", what).c_str());
+        Check(LiftedBytes(view) == 0u && ! view.TickRequested() && view.view.GetStatistics().pageSnapshotBytes == 0u,
+              std::format("tab lifted picture ends ({}): nothing is left", what).c_str());
     };
     ends("drop", false, [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); });
     ends("Escape", false, [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u)); });

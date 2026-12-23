@@ -660,15 +660,26 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   arithmetic and UI Automation read the tabs' slots, never the gliding places. A tab passed and passed back turns round
   from the place and speed it has; a hidden tab has no place to glide. The dragged tab is lifted: from the drag's start its
   slot shows the strip's own background, with the lines under the strip closed across it, and one opaque picture of the tab
-  (its selected look, its title, its close button) with the popup shadow is drawn above every tab, the focus ring and those
-  lines. The picture stays in the strip's row, keeps the distance from the pointer to the tab's leading edge that the press
+  (its selected look, its title, its close button) with the popup shadow is drawn above every tab and those lines; the
+  strip's focus ring is not drawn meanwhile. The picture stays in the strip's row, keeps the distance from the pointer to
+  the tab's leading edge that the press
   had, is drawn on whole device pixels, also while the strip scrolls, and is held inside the strip's viewport, whose clip
   cuts its shadow: it covers no overflow button and no pixel of the page. In High Contrast it has no shadow, and a popup's
-  square corners and border. The picture and its shadow are one bitmap made at the drag's start (a drag frame makes no
-  effect, brush or picture), counted while it is held and released at every end of the drag. It follows the pointer under
-  reduced motion too. A change of the theme or a lost device makes it again at the next tick; a window hidden during the
-  drag releases it until a move on the shown window. Without a picture (over the snapshot budget, or not painted yet) the
-  tab is drawn in its slot. Hit testing, the slots and UI Automation never read the picture. Escape,
+  square corners and border. The picture and its shadow are one bitmap made at the drag's start; a drag frame makes no
+  effect, brush or picture. `EmbeddedStatistics::pageSnapshotBytes` counts its bytes while it is held, and the work counter
+  `memory.pageSnapshotBytes` those of each one made. Every end of the drag releases it: the drop, Escape, a lost capture,
+  reordering turned off, a change of the tabs, the control disabled, hidden or off its host, and a change of its bounds,
+  density, direction or DPI (a DPI change ends the drag where the bounds in DIPs stay as they are too). A left press that
+  finds a drag still held, its release never seen, ends it as a lost capture does and then acts as a press. The motion block
+  the picture was held in goes at the control's next tick, which the drag's end asks; under reduced motion a cancel and a
+  drop in place ask none. The picture follows the pointer under reduced motion too, with no tick. A window's lost device or
+  hide releases it during the drag (an embedded view's ends the drag with its capture), and so does a frame drawn on
+  another device, at another scale, in a theme that changes a color it draws with, or with another tab selected; the tab
+  is then drawn in its slot and the drag goes on. That frame, or
+  the first one once the strip can be seen, asks one tick, which makes the picture again under a still pointer; none is
+  asked while another tab is selected. There is no picture before the strip's first paint, under a transform that is not a
+  translation, over the snapshot budget or after a capture that failed (tried once, and again only after a lost device): the
+  tab is drawn in its slot and the drag works alike. Hit testing, the slots and UI Automation never read the picture. Escape,
   losing the capture and `SetTabReorderingEnabled(false)` glide the passed tabs back; the drop goes on with the glides
   in flight from where they are drawn; every other end lands every tab at once and leaves no glide state. Under reduced
   motion every tab lands at once and no frame is asked; a window that cannot be seen holds the glide as it holds the
