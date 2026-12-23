@@ -853,13 +853,14 @@ inline void TestInnerHoverLandsInHighContrast(GraphicsFixture& gpu)
             const char* name;
             D2D1_POINT_2F to;
             bool over;
+            size_t landings; // of the frame's hover: between a tag and the box it lands off, then on again
         };
-        for (const Move& move : {Move{"outside -> box", onBox, true},
-                                 Move{"box -> outside", kOutside, false},
-                                 Move{"outside -> tag", tag, true},
-                                 Move{"tag -> box", onBox, true},
-                                 Move{"box -> tag", tag, true},
-                                 Move{"tag -> outside", kOutside, false}})
+        for (const Move& move : {Move{"outside -> box", onBox, true, 1u},
+                                 Move{"box -> outside", kOutside, false, 1u},
+                                 Move{"outside -> tag", tag, true, 1u},
+                                 Move{"tag -> box", onBox, true, 2u},
+                                 Move{"box -> tag", tag, true, 2u},
+                                 Move{"tag -> outside", kOutside, false, 1u}})
         {
             ProbeScope probe;
             const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
@@ -877,11 +878,12 @@ inline void TestInnerHoverLandsInHighContrast(GraphicsFixture& gpu)
             const uint32_t border  = scene.Pixel(whole, 8u, 40u);
             const bool landed      = first == whole && border == scene.Pixel(move.over ? hovered : away, 8u, 40u);
             const size_t starts    = probe.probe.CountFor(*scene.picker);
-            if (asked || again || painted != 0u || ticked != 0u || ! landed || starts != 0u)
+            const size_t landings  = probe.probe.CountFor(*scene.picker, true);
+            if (asked || again || painted != 0u || ticked != 0u || ! landed || starts != 0u || landings != move.landings)
             {
                 std::cout << "  [High Contrast inner hover] motion form " << static_cast<int>(form) << ", " << move.name << ": tick asked at the change "
                           << asked << ", by its paint " << again << ", ticks " << ticked << ", pixels painted after the first frame " << painted
-                          << ", first frame landed " << landed << ", starts " << starts << '\n';
+                          << ", first frame landed " << landed << ", starts " << starts << ", landings " << landings << ", not " << move.landings << '\n';
                 ++failures;
             }
         }
