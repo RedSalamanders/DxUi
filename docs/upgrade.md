@@ -425,7 +425,9 @@ rectangle). Other themes, and high-contrast themes whose selection colour reads,
 
 Not a compile break: these public structures gained fields at their end, so positional initialisation of the fields
 before them keeps its meaning and the new fields take their defaults. `ThemePalette` gains `scrollEdgeFadeDip` (16): a
-palette you build yourself now paints edge fades in `Grid` and `Tree`; set it to 0 to keep the old look.
+palette you build yourself now paints edge fades in `Grid` and `Tree`; set it to 0 to keep the old look. It also gains
+`reducedMotionForm` (`MotionMode::Remove`, every change lands at once under reduced motion, as before), and
+`MotionPolicy` gains `reducedForm`, the same choice.
 `GridVisibleWorkMetrics` gains `verticalScrollOffsetDip` and `visiblePendingCellCount`; `GridDebugRowVisualState` and
 `GridDebugCellVisualState` gain `pending`, `failed`, `placeholderFillArgb` and `placeholderOutlineArgb`;
 `EmbeddedStatistics` gains `pageSnapshotBytes`; `PageHostDebugState` gains the connected cross-fade, the pages'
@@ -443,6 +445,9 @@ No code change is needed for any of these:
 - Render effects (`DXUI_HAS_RENDER_EFFECTS`): `Control::SetRenderTransform`, `SetOpacity`, `SetClip` (a rectangle or a
   rounded rectangle), `ClearClip` and their getters, each at once or animated under a `PropertyMotion` token. See
   [transform, opacity and clip](controls.md#transform-opacity-and-clip).
+- Reduced motion that keeps fades (`DXUI_HAS_MOTION_MODES`): `ThemePalette::reducedMotionForm`, `MotionMode`,
+  `MotionClass`, `MotionPolicy::Mode` and `MotionPolicy::Allows`. Set the field to `MotionMode::Reduce` to keep color
+  and opacity fades while `reducedMotion` is on. See [the rule](../Specs/UI/UI_ThemeAndTypography.md#reduced-motion).
 - `ControlHost::GetPaintScale()`, see [above](#paint-scale-inside-translated-controls).
 - `SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` on `StackPanel`, `FlexPanel`, `FormPanel` and `Grid` (off by
   default): glide the children a layout moved, and a `Grid`'s rows in view after `NotifyDataChanged`.

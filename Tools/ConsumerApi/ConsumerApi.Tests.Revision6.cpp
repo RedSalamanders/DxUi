@@ -336,6 +336,10 @@ static_assert(std::is_same_v<decltype(DxUi::PointerDetails{}.timeUs), uint64_t> 
 static_assert(DXUI_HAS_PAGE_SNAPSHOT_STATISTICS == 1);
 static_assert(std::is_same_v<decltype(DxUi::EmbeddedStatistics{}.pageSnapshotBytes), uint64_t>);
 static_assert(std::is_same_v<decltype(DxUi::ThemePalette{}.scrollEdgeFadeDip), float>);
+static_assert(DXUI_HAS_MOTION_MODES == 1);
+static_assert(std::is_same_v<decltype(DxUi::ThemePalette{}.reducedMotionForm), DxUi::MotionMode>);
+static_assert(std::is_same_v<decltype(DxUi::MotionPolicy{}.reducedForm), DxUi::MotionMode> && DxUi::MotionPolicy{true}.reducedForm == DxUi::MotionMode::Remove);
+static_assert(std::is_same_v<decltype(&DxUi::MotionPolicy::Allows), bool (DxUi::MotionPolicy::*)(DxUi::MotionClass) const noexcept>);
 static_assert(std::is_same_v<decltype(DxUi::GridVisibleWorkMetrics{}.verticalScrollOffsetDip), double> &&
               std::is_same_v<decltype(DxUi::GridVisibleWorkMetrics{}.visiblePendingCellCount), uint64_t>);
 
