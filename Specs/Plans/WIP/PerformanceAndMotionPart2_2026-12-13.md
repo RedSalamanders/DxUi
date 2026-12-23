@@ -134,6 +134,26 @@ and the tab drag picture. Two items that edit the same source file do not run at
     receipt exists. The conductor does not start it again without asking. The receipt of a later run goes under the
     verification folder's `.build` and is copied to the measurement root, not into `Measurements/` (the script's
     default), by the developer's decision of 22 December 2026.
+  - **Run of 23 December 2026, 20:45, NOT JUDGED**: the developer, at the machine, answered "go now", and the conductor
+    started the run once with `-OnScreenNow` (the script's switch for a person at the machine who agrees to the window:
+    it skips the idle rule at the start only). At the start no build and no test ran on the machine (processors 5%
+    busy; the conductor's two workers had been asked to hold theirs), High performance was active, the adapter was the
+    NVIDIA GeForce RTX 5080 at 120 Hz, and the pixel check passed. The 30 window runs and the 10 embedded runs
+    completed (20:45:38 to 20:52:45). The script labelled its receipt "not judged" and gave no verdict: 5 of the 30
+    window runs saw keyboard or mouse input during the run, those of sequence 2, 8, 14, 20 and 26, about 64 s apart,
+    and the conductor read no input in the four minutes after the run (the idle time only). Whether a person or a
+    program gave that input is not established (Mouse Without Borders runs on the machine; its settings were not read).
+    Recorded, not a refusal: the processors were 8 to 16% busy over the window runs, the measured program included, and
+    what else ran is not attributed. The numbers, as indications only. Missed frames in each of five runs of about
+    1,192 refreshes on `FX9`: with `HwndSwapChain`, (a) 2, 1, 2, 0, 0 and (b) 1, 1, 1, 3, 2; with
+    `CompositionSwapChain`, (a) 1, 0, 1, 3, 2, (b) 1, 0, 0, 0, 0 and (c) 0, 1, 0, 1, 0. No way gives 0 missed frames in
+    every run; with `HwndSwapChain`, which the library keeps, (b) does not miss fewer than (a). The UI thread takes 3.0
+    to 3.6 ms a frame (the medians of the cases) in every way; video memory on `FX9` is 16.3 MB in (a) and (b) and 29.9
+    MB in (c). The large step, outside the gate, one run each: 0 to 2 missed. No clause of the decision rule is met by
+    a judged receipt, so the item stays open and `W4.9`'s scroll rectangle is not built on these numbers. The receipt,
+    its 123 raw reports and the run's log are in the measurement root under
+    `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T194539Z-not-judged\`. A judged run needs no input on
+    the machine for its nine minutes; the conductor does not start one again without asking.
 
 - [ ] **W5.4 Motion in every control (rest).**
   - **Part 1**: slice one ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
