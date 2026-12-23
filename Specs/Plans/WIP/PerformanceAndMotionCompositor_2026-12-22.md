@@ -148,6 +148,11 @@ needs slice 7; `W5.11` needs `W5.9` and `W5.6`. Two items that edit the same sou
     - [ ] Slice 5: `PageHost` transitions.
     - [ ] Slice 6: hardening (unseen release, resize, DPI change, retarget and detach) and hardware receipts.
     - [ ] Slice 7, last, only if `W0.10`'s rule chooses (c): the scroll layer.
+      - The judged run of 23 December 2026 (part 2's `W0.10`) met no clause of the rule: no way gives 0 missed frames
+        in every run, (c) included (3, 1, 0, 1, 0 of about 1,192 refreshes). Decided by the conductor on the night of
+        23 December 2026, while the developer was away, to confirm (`D8` of `MotionTestGapsFollowUp_2026-12-23.md`):
+        the scroll layer is not added on that receipt. `W5.10` names this slice among its needs: whether independent
+        scrolling justifies the layer on other grounds is decided when this plan runs.
 
     Popup material on a layer is NOT decided. Measured on 13 December 2026 on 64 cases: no case within 1 level, 123 to
     3,383 pixels 2 levels off per case, up to 6 pixels 3 or more, largest 6 levels, 12 to 89 opaque pixels differing

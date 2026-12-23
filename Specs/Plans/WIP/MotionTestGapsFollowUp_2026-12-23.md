@@ -6,7 +6,9 @@ remaining test gaps should be closed on this branch?": "user visible only but en
 another spec for later". The part 2 plan still listed as open many rows that no user of an application meets: tests
 never shown able to fail, cases no test reaches, the same test on a native window or on a hardware adapter, allocation
 counts. Closing each on the branch kept moving its close. They are logged here instead, 37 items, so that none is lost.
-None is started. A ticked item is done; an unticked item is not.
+None is started. It also lists, as `D1` to `D10`, what the conductor decided on the night of 23 December 2026 while the
+developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"): each is
+"kept as built" and waits for the developer's word. A ticked item is done or confirmed; an unticked item is not.
 
 - **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
   the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
@@ -271,3 +273,81 @@ simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those
   reorder glide or at the `Grid`'s rows glide while rows cross each other (a sort, a drop over several rows). The
   pictures of the tests are compared at the end states and at frozen steps only. It needs a person at the screen; no
   agent does it.
+
+## Decisions taken without the developer, to confirm
+
+Each was an open question of the part 2 plan. Each is answered "kept as built", so that nothing an application sees
+changed that night; a tick here is the developer's confirmation, and another answer becomes work of this plan or of its
+own.
+
+- [ ] **D1 A reset of the interaction state lets a `ComboBox`'s hover and focus looks fade.** Kept as built. From
+  `W5.4`, the `ComboBox`'s field looks. As recorded: Not corrected: at a reset of the interaction state with the inner
+  box hovered or focused, the box's own fields move (the `ComboBox` has no landing for a reset) and the frame follows.
+  No model and no callback is involved. To decide with the `ComboBox`: land or leave.
+- [ ] **D2 A selection change reads the rows around the view from the model once more.** Kept as built. From `W5.4`,
+  the `Tree`'s selection highlight. As recorded: With a multiple selection, a change whose ids are not already
+  collected (a plain click, the setter of one item, a removal through UI Automation) reads the rows around the view
+  from the model once more, before the repaint reads them. Bounded by the view; a model that does not assign into its
+  strings in place allocates during those reads. Not measured on a real model. From `W5.4`, the `Grid`'s selection
+  highlight. As recorded: Open: the record asks the model again for the id of every Ready row around the view (36 ids
+  more at each change in the figures above), where the last paint asked for the same ids. The specification and the
+  changelog state it. To reuse the ids of the last paint, or to keep.
+- [ ] **D3 The `Tree`'s view scrolls with a dropped row that was the first row in view.** Kept as built. From `W5.5`,
+  the `Tree`'s reorder drop glide. As recorded: To put to the developer, with the choices above: the scroll anchor at a
+  data change follows the first row of the last paint, as before this work. When that row is the dropped row the view
+  scrolls with it, and the glide runs from the drawn places to the places on screen.
+- [ ] **D4 A hidden or minimized native window keeps its text layouts.** Kept as built. From `W5.4`, the pictures
+  released while a window is hidden. As recorded: To put to the developer: the wider way, not taken: the native host
+  calling `OnHidden` on its root, as the embedded host does. It would also free, while the window is hidden or
+  minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s measures, and a restore would
+  then pay to build them again (a large rich document is laid out again at each restore). It also calls an
+  application's own `OnHidden` override at a time it is not called today. Memory while hidden against the time of a
+  restore: to measure before the question is put.
+- [ ] **D5 A control laid out below its natural size paints beyond its bounds.** Kept as built. From the checks owed
+  across items, after the `ColorSwatch`'s correction. As recorded: To cost, then to put to the developer: the
+  `ColorSwatch` is not alone. The same worker measured, without correcting them, the controls of the motion catalog
+  laid out at 0 x 0, 3 x 3 and 7 x 7 DIP (a measure that runs by name only, `--test-small-bounds-paint others`): 65 of
+  the (row, size) pairs draw beyond their bounds and the reach, because these controls draw parts of a fixed size
+  whatever their bounds. At 0 x 0, in pixels beyond: `Toggle` 622, `RadioButton` 418, `TabControl` 340, `Checkbox` 298,
+  `Slider` 238, `MenuBar` 169, `PageIndicator` 168, `Tree` 44, `ComboBox` 6 (18 at 3 x 3 for two variants),
+  `ColorPicker` 2,992 (its inner parts keep bounds of their own), `Splitter` 12 at 3 x 3 only. The `NumericStepper`'s
+  figure is the catalog's own bounds, not a fault. What it means: a control given less room than it draws paints over
+  its neighbours today, in a whole frame as in a region frame; in a region frame the part beyond the reach is then not
+  repainted when the control changes, moves or goes. An application that sizes its controls never sees it. Ways, none
+  costed: say in the documentation that nothing is promised below a control's natural size (and keep the Debug verifier
+  as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten extent, changes what such a
+  child shows today); grow the repaint extent of a control to what it draws (no change of picture, needs each control's
+  natural size); or clip such a control to its bounds and reach.
+- [ ] **D6 A state change under a hidden or minimised parent window still starts its motion.** Kept as built. From
+  `W5.14`, the review of page changes that land where they are not shown. As recorded: Found by the review, by the
+  specification, not changed: a `TabControl` below a hidden or minimised parent window lands its page change with
+  nothing held, but its selected tab's own movement starts (a control under a hidden ancestor still starts its motion:
+  W3.4), holds a request, and the host then looks once a second whether it is visible again, ticking nothing, for as
+  long as it stays hidden (`Specs/Rendering/Rendering_Win32Host.md`). The window host test leaves that case out of its
+  "asks nothing" check. Open, for every control and not for this one alone: whether a state change made while the
+  window is not shown should land at once, as a page change now does, so that such a window sleeps whole.
+- [ ] **D7 Under `Reduce` a panel's last removed child vanishes at once.** Kept as built. From `W5.14`, the fades that
+  go on under `Reduce`. As recorded: Open, a choice of the conductor told to the developer: a removed child that
+  nothing covers (the last one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true
+  cross-fade for every removal needs the pictures drawn above the children.
+- [ ] **D8 The scroll item (`W0.10`) closes with no scroll-specific work.** The judged run of 23 December 2026 (21:06,
+  the 120 Hz display, five runs of about 1,192 refreshes for each way) gives 0 missed frames in every run for no way:
+  with `HwndSwapChain`, a whole repaint misses 2, 2, 2, 3, 3 and the scroll rectangle 2, 1, 2, 0, 0; with
+  `CompositionSwapChain`, a whole repaint 1, 1, 3, 1, 0, the scroll rectangle 0, 0, 1, 0, 0 and a layer 3, 1, 0, 1, 0.
+  The item's decision rule had no branch for that result. Decided: neither the scroll rectangle of `W4.9` nor scroll
+  layers are built. The scroll rectangle paints 11.6 times fewer pixels and takes 19% off the render time, but the UI
+  thread takes 2.65 to 2.88 ms of a frame's 8.33 ms in every way, and the missed frames do not follow the way. To
+  decide otherwise: the prototype's band path is on the branch `pm/w0-10-onscreen` (`cbd771a3d`) and would be ported
+  onto the code of part 2 (size M, with a review). The receipt is in the measurement root under
+  `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
+- [ ] **D9 The colour pairs test accepts a pair that sits on its threshold.** From `W5.14`, the hovered field's text
+  colour in High Contrast. With that colour, one pair of the colour pairs test (the `TagPicker` field border, in the
+  test's black High Contrast theme) measures within the margin (0.0005) of the threshold (0.02) between the two colour
+  spaces, and the test refused any such pair. The conductor changed the test alone (`107931646`): such a pair takes the
+  side the library measures, is marked in the printed list and counted, and fewer than one pair in fifty may be so.
+  Kept. To decide otherwise: change the test theme's colours so that no pair sits on the threshold, and restore the
+  refusal.
+- [ ] **D10 A dropped tab's picture passes its slot and comes back.** From the tab drag picture, the travel of a
+  dropped tab's picture. The travel runs under `spring.spatial`, which passes its target by 2 percent (1 DIP on a
+  travel of 98) and comes back, as the gliding tabs do; the specification says so. Kept. To decide otherwise: land the
+  picture where it first reaches the slot (`TabControl::TickLiftedTab`).

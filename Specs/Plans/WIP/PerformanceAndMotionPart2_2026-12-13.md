@@ -114,7 +114,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
 
 ## A — Close-out of what part 1 built
 
-- [ ] **W0.10 Scroll prototype, three ways (rest).**
+- [x] **W0.10 Scroll prototype, three ways (rest).**
   - **Part 1**: the three prototypes were built behind a test switch and ported onto the region present path, with
     their measurement script `performance-scroll.ps1`. They are kept unmerged until the judged run, on the branch
     `pm/w0-10-onscreen` (`cbd771a3d`, 8 December 2026), pushed as it is on 13 December 2026. It stands on `main` of
@@ -188,9 +188,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
       to 3 of about 1,192, at most 0.25%) do not follow the way: with `HwndSwapChain`, which the library keeps, (b)
       missed fewer than (a) here and more than (a) in the run of 20:45, which is not judged. `G6`'s "0 missed frames"
       is reached by no way on this machine.
-    - **Where it stands**: the gate's receipt exists. The rule has no branch for this result, so what is built is the
-      developer's decision, put on 23 December 2026 with the conductor's recommendation: no scroll-specific work,
-      neither the scroll rectangle of `W4.9` nor scroll layers. The item stays open until that answer.
+    - **Where it stands**: the gate's receipt exists. The rule has no branch for this result. Decided by the conductor
+      on the night of 23 December 2026, while the developer was away, to confirm (`D8` of
+      `MotionTestGapsFollowUp_2026-12-23.md`): no scroll-specific work is built, neither the scroll rectangle of `W4.9`
+      nor scroll layers. `W4.9`'s third gate clause (`G6`, 0 missed frames) is reached by no way on this machine: it is
+      recorded as measured, not reached. The item closes on that decision; the prototype stays on its branch
+      `pm/w0-10-onscreen`, should the developer decide otherwise.
     - The receipt, its 123 raw reports and the run's log are in the measurement root under
       `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
 
@@ -607,9 +610,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           region meeting the open list. The hover now lands at once while the list is open.
         - Figures, list closed: from a tag to the box and back, 0 starts; a frame of the hover is one
           rectangle of 22,820 pixels for a picker of 320 x 64 (15 frames at 60 Hz), then nothing.
-        - [ ] Not corrected: at a reset of the interaction state with the inner box hovered or focused,
-          the box's own fields move (the `ComboBox` has no landing for a reset) and the frame follows.
-          No model and no callback is involved. To decide with the `ComboBox`: land or leave.
+        - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept as
+          built (`D1` of `MotionTestGapsFollowUp_2026-12-23.md`). Not corrected: at a reset of the interaction state
+          with the inner box hovered or focused, the box's own fields move (the `ComboBox` has no landing for a reset)
+          and the frame follows. No model and no callback is involved. To decide with the `ComboBox`: land or leave.
         - [x] Its landings test FAILS at one case, in the frame verifier: after a picker is removed from a `StackPanel`
           whose layout transition is on, one row stays on screen in frames whose region does not cover it (472 pixels,
           row 67). The conductor first read it as the panel's picture of a removed child: WRONG. A third worker found
@@ -1010,10 +1014,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
             allocates. A pointer's Ctrl+click on a `Tree` with multiple selection collects every visible row's id and
             copies the selection several times: the 57 allocations of about 3.46 MB above (13 in Release) for 100,000
             selected rows. Not corrected; not assigned.
-          - [ ] With a multiple selection, a change whose ids are not already collected (a plain click,
-            the setter of one item, a removal through UI Automation) reads the rows around the view from
-            the model once more, before the repaint reads them. Bounded by the view; a model that does not
-            assign into its strings in place allocates during those reads. Not measured on a real model.
+          - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept
+            as built (`D2` of `MotionTestGapsFollowUp_2026-12-23.md`). With a multiple selection, a change whose ids
+            are not already collected (a plain click, the setter of one item, a removal through UI Automation) reads
+            the rows around the view from the model once more, before the repaint reads them. Bounded by the view; a
+            model that does not assign into its strings in place allocates during those reads. Not measured on a real
+            model.
           - [x] The conductor's own build and runs (`90d1512e7`, 21 December 2026, the RTX 5080): the suites `Tree`,
             `Animation`, `Rendering`, `Accessibility` and `Embedded` pass whole in Debug and in Release.
         - [x] The conductor's own build and runs of the fade as first built (`3d54cb0fe`, 20 December
@@ -1123,9 +1129,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           Open: with several rows selected and dragged, only the dragged row and its children are drawn above; the
           other selected rows glide in their order. The record, the key and the landing are written twice (the `Grid`'s
           rows glide and this one): not factored.
-        - [ ] To put to the developer, with the choices above: the scroll anchor at a data change follows
-          the first row of the last paint, as before this work. When that row is the dropped row the
-          view scrolls with it, and the glide runs from the drawn places to the places on screen.
+        - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept as
+          built (`D3` of `MotionTestGapsFollowUp_2026-12-23.md`). To put to the developer, with the choices above: the
+          scroll anchor at a data change follows the first row of the last paint, as before this work. When that row is
+          the dropped row the view scrolls with it, and the glide runs from the drawn places to the places on screen.
       - [x] The `Grid`'s row hover fades in and out under `spring.micro` on this branch since 20 December
         2026 (`b35484390`), built by a worker on the `Tree`'s model: four slots in the motion block, each
         with the row's stable id, released at rest (no byte more at rest). Only the fill moves, with the
@@ -1213,9 +1220,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
           round. Not done: the suites whole with the sanitizer; the final UI Automation test was never seen failing on
           the base (an earlier version of it was); the allocations at a change before this work (the "before" run
           stopped at its first new test); the frozen pictures in the gallery.
-        - [ ] Open: the record asks the model again for the id of every Ready row around the view (36
-          ids more at each change in the figures above), where the last paint asked for the same ids.
-          The specification and the changelog state it. To reuse the ids of the last paint, or to keep.
+        - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept as
+          built (`D2` of `MotionTestGapsFollowUp_2026-12-23.md`). Open: the record asks the model again for the id of
+          every Ready row around the view (36 ids more at each change in the figures above), where the last paint asked
+          for the same ids. The specification and the changelog state it. To reuse the ids of the last paint, or to
+          keep.
         - Deferred to the plan of deferred tests (`T4` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
           by the developer's decision ("user visible only"). Open: the test that hears the UI Automation events proves
           "none over the fade" only by its exact counts: the fade runs on the real clock inside the window in which the
@@ -1351,13 +1360,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
               shown. Reconciled on 23 December 2026: stated as a limit in the controls specification; whether every
               state change under a hidden or minimised parent window should land at once is the open question under
               `W5.14`.
-          - [ ] To put to the developer: the wider way, not taken: the native host calling `OnHidden`
-            on its root, as the embedded host does. It would also free, while the window is hidden
-            or minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s
-            measures, and a restore would then pay to build them again (a large rich document is
-            laid out again at each restore). It also calls an application's own `OnHidden` override
-            at a time it is not called today. Memory while hidden against the time of a restore:
-            to measure before the question is put.
+          - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept
+            as built (`D4` of `MotionTestGapsFollowUp_2026-12-23.md`). To put to the developer: the wider way, not
+            taken: the native host calling `OnHidden` on its root, as the embedded host does. It would also free, while
+            the window is hidden or minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s
+            measures, and a restore would then pay to build them again (a large rich document is laid out again at each
+            restore). It also calls an application's own `OnHidden` override at a time it is not called today. Memory
+            while hidden against the time of a restore: to measure before the question is put.
         - [x] Open: the overlay of the page that arrives (`PaintOverlay`) is drawn at full opacity during the fade.
           Reconciled on 23 December 2026: stated as a limit in the controls specification; no fade of that overlay is
           planned.
@@ -1890,6 +1899,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     with the developer's agreement); the focus-taking menu suites and a new `FX4` menu receipt; the Implementation
     record row. `G3` counts the library's own allocations ("Library only").
   - **Needs**: nothing. **Size**: S.
+  - **`G6`, 23 December 2026**: measured by the judged scroll run of `W0.10` and reached by no way on this machine (0
+    to 3 missed frames of about 1,192 in each run, at most 0.25%); recorded as measured, not reached (`D8` of
+    `MotionTestGapsFollowUp_2026-12-23.md`). Still owed for this item: the memory series, the focus-taking menu suites
+    with a new `FX4` menu receipt, and the Implementation record row.
 
 - [ ] **W10.3 Asynchronous models (rest).**
   - **Part 1**: for the `Grid`: pending and failed rows, placeholders, every reader and UI Automation
@@ -2720,9 +2733,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     costs about as much and needs no clip per rectangle"). The scene gives the `Grid` 66% of the width: 832 by
     704 of 1,280 by 720, 63.6% of the view, and a scroll repaints the `Grid`. Not a fault of the `Grid` nor of
     the host.
-  - [ ] Open, not planned: the rule counts area, not what the rest costs. Here the rest is a `Tree` of 26 rows,
-    painted at every scroll frame of its neighbour. A scroll that moves pixels instead of repainting them is
-    `W0.10`'s subject and would change this first.
+  - Closed as a stated limit on 23 December 2026, with `W0.10` (`D8` of `MotionTestGapsFollowUp_2026-12-23.md`): no
+    scroll-specific work is built. the rule counts area, not what the rest costs. Here the rest is a `Tree` of 26 rows,
+    painted at every scroll frame of its neighbour. A scroll that moves pixels instead of repainting them is `W0.10`'s
+    subject and would change this first.
 - [x] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
   - Where the two figures come from (read on 19 December 2026): the figure is the retained bytes of the `Grid`'s
@@ -2871,20 +2885,21 @@ and the tab drag picture. Two items that edit the same source file do not run at
   - [ ] Not done: a focused swatch at small bounds.
   - Seen once by the worker under load, not looked into: the embedded program's frame attribution self-test
     ("the sampler takes samples inside preparation and composition") failed, then passed alone.
-- [ ] To cost, then to put to the developer: the `ColorSwatch` is not alone. The same worker measured, without
-  correcting them, the controls of the motion catalog laid out at 0 x 0, 3 x 3 and 7 x 7 DIP (a measure that
-  runs by name only, `--test-small-bounds-paint others`): 65 of the (row, size) pairs draw beyond their bounds
-  and the reach, because these controls draw parts of a fixed size whatever their bounds. At 0 x 0, in pixels
-  beyond: `Toggle` 622, `RadioButton` 418, `TabControl` 340, `Checkbox` 298, `Slider` 238, `MenuBar` 169,
-  `PageIndicator` 168, `Tree` 44, `ComboBox` 6 (18 at 3 x 3 for two variants), `ColorPicker` 2,992 (its inner
-  parts keep bounds of their own), `Splitter` 12 at 3 x 3 only. The `NumericStepper`'s figure is the catalog's
-  own bounds, not a fault. What it means: a control given less room than it draws paints over its neighbours
-  today, in a whole frame as in a region frame; in a region frame the part beyond the reach is then not
-  repainted when the control changes, moves or goes. An application that sizes its controls never sees it.
-  Ways, none costed: say in the documentation that nothing is promised below a control's natural size (and keep
-  the Debug verifier as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten
-  extent, changes what such a child shows today); grow the repaint extent of a control to what it draws (no
-  change of picture, needs each control's natural size); or clip such a control to its bounds and reach.
+- Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept as built
+  (`D5` of `MotionTestGapsFollowUp_2026-12-23.md`). To cost, then to put to the developer: the `ColorSwatch` is not
+  alone. The same worker measured, without correcting them, the controls of the motion catalog laid out at 0 x 0, 3 x 3
+  and 7 x 7 DIP (a measure that runs by name only, `--test-small-bounds-paint others`): 65 of the (row, size) pairs
+  draw beyond their bounds and the reach, because these controls draw parts of a fixed size whatever their bounds. At 0
+  x 0, in pixels beyond: `Toggle` 622, `RadioButton` 418, `TabControl` 340, `Checkbox` 298, `Slider` 238, `MenuBar`
+  169, `PageIndicator` 168, `Tree` 44, `ComboBox` 6 (18 at 3 x 3 for two variants), `ColorPicker` 2,992 (its inner
+  parts keep bounds of their own), `Splitter` 12 at 3 x 3 only. The `NumericStepper`'s figure is the catalog's own
+  bounds, not a fault. What it means: a control given less room than it draws paints over its neighbours today, in a
+  whole frame as in a region frame; in a region frame the part beyond the reach is then not repainted when the control
+  changes, moves or goes. An application that sizes its controls never sees it. Ways, none costed: say in the
+  documentation that nothing is promised below a control's natural size (and keep the Debug verifier as the alarm);
+  have a panel skip a child whose bounds are empty (covers the forgotten extent, changes what such a child shows
+  today); grow the repaint extent of a control to what it draws (no change of picture, needs each control's natural
+  size); or clip such a control to its bounds and reach.
 - [x] `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (suite `Rendering`) failed under the sanitizer at
   "gallery StackPanel tile keeps the removed item's picture": on 22 December 2026 at `3673f36d9`, once in the whole
   suite and then alone three times out of three on a quiet machine, with no sanitizer report, while the suite passed in
@@ -3619,13 +3634,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               shared question after the invalidation of the animated path; the `TabControl`'s "no tick is asked" under
               full motion (the tab chrome asks for its own ticks, so the check after the show binds under `Reduce`
               only).
-            - [ ] Found by the review, by the specification, not changed: a `TabControl` below a hidden or minimised
-              parent window lands its page change with nothing held, but its selected tab's own movement starts (a
-              control under a hidden ancestor still starts its motion: W3.4), holds a request, and the host then looks
-              once a second whether it is visible again, ticking nothing, for as long as it stays hidden
-              (`Specs/Rendering/Rendering_Win32Host.md`). The window host test leaves that case out of its "asks
-              nothing" check. Open, for every control and not for this one alone: whether a state change made while the
-              window is not shown should land at once, as a page change now does, so that such a window sleeps whole.
+            - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept
+              as built (`D6` of `MotionTestGapsFollowUp_2026-12-23.md`). Found by the review, by the specification, not
+              changed: a `TabControl` below a hidden or minimised parent window lands its page change with nothing
+              held, but its selected tab's own movement starts (a control under a hidden ancestor still starts its
+              motion: W3.4), holds a request, and the host then looks once a second whether it is visible again,
+              ticking nothing, for as long as it stays hidden (`Specs/Rendering/Rendering_Win32Host.md`). The window
+              host test leaves that case out of its "asks nothing" check. Open, for every control and not for this one
+              alone: whether a state change made while the window is not shown should land at once, as a page change
+              now does, so that such a window sleeps whole.
           - [x] A second follow-up worker took the second review's points in four commits (`e90bd421b`, `771bf5a47`,
             `5091b3309`, `ff69134c9`, 22 December 2026): a page refused when its `PageHost` left its host inside a
             leaving page's code, with the two low lifetime points; the tests made able to fail; the texts; and the
@@ -4148,9 +4165,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               in Debug only: Release and the sanitizer are owed to the conductor's round on the merged tip.
             - Left as it is: `Reduce` then full motion again with no tick between. The recorder never landed, so the
               old glide is drawn again until the next tick; the painted extent follows it (tested).
-            - [ ] Open, a choice of the conductor told to the developer: a removed child that nothing covers (the last
-              one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true cross-fade for
-              every removal needs the pictures drawn above the children.
+            - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept
+              as built (`D7` of `MotionTestGapsFollowUp_2026-12-23.md`). Open, a choice of the conductor told to the
+              developer: a removed child that nothing covers (the last one) could fade under `Reduce`. It needs a rule
+              for "nothing covers the picture"; a true cross-fade for every removal needs the pictures drawn above the
+              children.
           - [x] Medium, texts, corrected (`0a78d3f08`, `9d52b8c3c`, and `373e0a34d` for the panels' clause): the
             fragment names the `Slider`'s thumb among the fades and says that `SetOpacity` fades under each
             `PropertyMotion` but `Immediate`; the design system's sentence and the comment on
