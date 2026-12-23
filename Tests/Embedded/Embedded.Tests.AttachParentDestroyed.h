@@ -745,6 +745,50 @@ inline void TestPanelChildDestroysTheHost(GraphicsFixture& gpu, bool joins)
     }
 }
 
+// A panel left one host and is on its way to another view, or out of another view, when a request of that later change destroys the
+// host it left first, whose own change is still on the stack: the later change goes on, with every child.
+inline void TestLaterMoveOutlivesTheHostLeftFirst(GraphicsFixture& gpu, bool takenOut)
+{
+    std::string failures;
+    for (size_t place = 0u; place < 3u; ++place)
+    {
+        size_t request = 0u;
+        for (; request < 16u; ++request)
+        {
+            Scene other(gpu);
+            auto left          = std::make_unique<Scene>(gpu);
+            auto* const middle = left->root->AddChild<DxUi::Panel>();
+            auto* const holder = middle->AddChild<DxUi::Panel>();
+            auto* const walked = holder->AddChild<WalkedPanel>(place);
+            std::unique_ptr<DxUi::Control> panel;
+            walked->hook->onLeave = [&]
+            {
+                std::unique_ptr<DxUi::Control> shown = middle->TakeChild(0u);
+                if (takenOut)
+                    other.Show(std::move(shown));
+                other.Settle();
+                other.act   = [&left] { left.reset(); };
+                other.pass  = request;
+                other.armed = true;
+                if (takenOut)
+                    panel = holder->TakeChild(0u);
+                else
+                    other.Show(std::move(shown));
+            };
+            const std::unique_ptr<DxUi::Control> taken = left->root->TakeChild(0u);
+            other.armed                                = false;
+            other.act                                  = nullptr;
+            if (left)
+                break;
+            const DxUi::ControlHost* const expected = takenOut ? nullptr : &other.view.Controls();
+            if (! StandsWholeOn(*walked, expected) || (takenOut ? panel.get() != walked : other.view.Controls().GetRoot() != holder))
+                failures += " " + std::to_string(place) + "/" + std::to_string(request + 1u);
+        }
+        Check(request > 0u && request < 16u, "the later change makes a request, and an end of them");
+    }
+    Check(failures.empty(), ("a later change of host ends where it was asked; the acting child's place and the request:" + failures).c_str());
+}
+
 // The Expander reaches the children its panel's walk does not visit: it stops there for the same reason.
 inline void TestExpanderMovesInItsOwnWalk(GraphicsFixture& gpu)
 {
@@ -921,6 +965,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestRequestTakesTheJoiningBranchOut", &TestRequestTakesTheJoiningBranchOut},
     {L"TestRequestOfAHiddenPageHostDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestOfAnEndingTransitionDestroysTheHost(gpu, false); }},
     {L"TestRequestOfAHiddenParentDestroysTheHost", [](GraphicsFixture& gpu) { TestRequestOfAnEndingTransitionDestroysTheHost(gpu, true); }},
+    {L"TestLaterMoveOutlivesTheHostLeftFirst", [](GraphicsFixture& gpu) { TestLaterMoveOutlivesTheHostLeftFirst(gpu, false); }},
+    {L"TestLaterRemovalOutlivesTheHostLeftFirst", [](GraphicsFixture& gpu) { TestLaterMoveOutlivesTheHostLeftFirst(gpu, true); }},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

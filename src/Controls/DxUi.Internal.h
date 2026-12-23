@@ -2673,7 +2673,7 @@ inline thread_local HostChange* g_hostMoves = nullptr;
 struct HostChange final
 {
     // `controlLifetime` outlives the record.
-    HostChange(HostChange*& records, Control& changing, const std::weak_ptr<int>& controlLifetime, const ControlHost* leaves, const ControlHost* joins) noexcept
+    HostChange(HostChange*& records, Control& changing, const std::weak_ptr<int>& controlLifetime, const ControlHost* leaves, ControlHost* joins) noexcept
         : control(&changing),
           lifetime(controlLifetime),
           left(leaves),
@@ -2695,7 +2695,7 @@ struct HostChange final
     Control* control; // read only while `lifetime` says that it exists
     const std::weak_ptr<int>& lifetime;
     const ControlHost* left;
-    const ControlHost* joined;
+    ControlHost* joined;
     // Of a move: `control` stands on the host it joins; and the move is over, its control having been told of another host since, or
     // one of the two hosts being destroyed.
     bool arrived    = false;

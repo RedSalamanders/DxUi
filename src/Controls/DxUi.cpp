@@ -4531,9 +4531,18 @@ void Detail::ReleaseHostChanges(ControlHost& host) noexcept
     {
         if ((walk->left != &host && walk->joined != &host) || walk->lifetime.expired())
             continue;
-        // Its children follow it, also where a later change has put it.
-        ControlHost* const standsOn = AssignAccess::Host(*walk->control);
-        ControlModelQueryAccess::ChildPropagateHost(*walk->control, standsOn == &host ? nullptr : standsOn);
+        // Its children follow it to where the last change asked of it ends: the host a running one joins, or else where it stands.
+        // A walk to where it stands would supersede the running one, which is between two other places than `host`.
+        ControlHost* endsOn = AssignAccess::Host(*walk->control);
+        for (const HostChange* move = g_hostMoves; move; move = move->outer) [[unlikely]]
+        {
+            if (move->control != walk->control || move->lifetime.expired())
+                continue;
+            if (! move->arrived && ! move->superseded)
+                endsOn = move->joined;
+            break; // the innermost: every other one is over
+        }
+        ControlModelQueryAccess::ChildPropagateHost(*walk->control, endsOn == &host ? nullptr : endsOn);
     }
 }
 
