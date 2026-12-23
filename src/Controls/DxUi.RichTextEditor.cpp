@@ -6227,6 +6227,7 @@ void RichTextEditor::Paint(ControlHost& host) const
     const std::span<const D2D1_RECT_F> rectangles =
         state.overlaySelectionDirty ? std::span<const D2D1_RECT_F>{} : std::span<const D2D1_RECT_F>(state.selectionRectangles);
     const auto origin = D2D1::Point2F(viewport.left + HorizontalTranslation(), viewport.top - state.scrollDip);
+    Detail::NoteMotionOffsetPaint(Detail::ScrollGlides(state.scrollFeel.get()));
     {
         context->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const auto restoreClip                                        = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });

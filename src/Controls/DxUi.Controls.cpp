@@ -5664,12 +5664,15 @@ void Toggle::Paint(ControlHost& host) const
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     // Knob diameter by state, 12 rest, 14 hover, 10 pressed (spec §3.5), continuous with the hover and press progress (W5.4).
     // A size is a movement: where the policy refuses movements it is at its end (the rule at Button::Paint's text offset).
+    bool resized = false; // the hover progress shows in the size only while the press is short of its end
     if (IsEnabled())
     {
         const bool sizeMoves  = Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
         const float hoverSize = sizeMoves ? hoverProgress : MotionRestProgress(MotionField::Hover);
         const float pressSize = sizeMoves ? pressProgress : MotionRestProgress(MotionField::Press);
         style.knobDiameter    = std::lerp(12.0f + 2.0f * hoverSize, 10.0f, Detail::ClampProgress(pressSize));
+        resized =
+            Detail::ClampProgress(pressSize) != MotionRestProgress(MotionField::Press) || (hoverSize != hoverRest && Detail::ClampProgress(pressSize) < 1.0f);
     }
     const ToggleLayoutMetrics metrics = GetLayoutMetrics();
     if (style.showRowFill)
@@ -5688,8 +5691,7 @@ void Toggle::Paint(ControlHost& host) const
     const D2D1_RECT_F knobOff = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
     const D2D1_RECT_F knobOn  = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
     const float knobCenterX   = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, CheckedPlaceProgress(host));
-    Detail::NoteMotionOffsetPaint(CheckedPlaceProgress(host) != MotionRestProgress(MotionField::Checked) ||
-                                  (IsEnabled() && style.knobDiameter != std::lerp(12.0f + 2.0f * hoverRest, 10.0f, MotionRestProgress(MotionField::Press))));
+    Detail::NoteMotionOffsetPaint(CheckedPlaceProgress(host) != MotionRestProgress(MotionField::Checked) || resized);
     const D2D1_ELLIPSE ellipse = D2D1::Ellipse(D2D1::Point2F(knobCenterX, (metrics.knobRect.top + metrics.knobRect.bottom) * 0.5f), knobRadius, knobRadius);
     FillEllipseWithColor(host, ellipse, style.knobFill);
     DrawEllipseWithColor(host, ellipse, style.knobBorder, 1.0f);
@@ -6125,11 +6127,14 @@ void RadioButton::Paint(ControlHost& host) const
     if (dotPlace > 0.0f)
     {
         // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
-        const float dotRadius       = style.dotDiameterDip * 0.5f * dotPlace;
-        const bool dotRests         = MotionRestProgress(MotionField::Checked) >= 0.5f;
-        const auto dotSizes         = resolveWith(hoverRest, focusRest);
-        const float dotRestDiameter = dotSizes(MotionRestProgress(MotionField::Press) >= 0.5f, dotRests).dotDiameterDip;
-        Detail::NoteMotionOffsetPaint(dotPlace != 1.0f || std::fabs(style.dotDiameterDip - dotRestDiameter) > 0.001f);
+        const float dotRadius = style.dotDiameterDip * 0.5f * dotPlace;
+        const float pressRest = MotionRestProgress(MotionField::Press);
+        // The size at rest is resolved only while a wash that carries the size is in flight.
+        const bool resized =
+            (hoverProgress != hoverRest || pressProgress != pressRest) &&
+            std::fabs(style.dotDiameterDip -
+                      resolveWith(hoverRest, focusRest)(pressRest >= 0.5f, MotionRestProgress(MotionField::Checked) >= 0.5f).dotDiameterDip) > 0.001f;
+        Detail::NoteMotionOffsetPaint(dotPlace != 1.0f || resized);
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
         // The unselected look has no dot color: where colors never mix, a dot that shrinks away is ink, as the Checkbox's mark.
         const bool leavingInk = Detail::ColorsNeverMix(host.GetTheme()) && MotionRestProgress(MotionField::Checked) < 0.5f;

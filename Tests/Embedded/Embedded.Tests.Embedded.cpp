@@ -2002,6 +2002,58 @@ struct Report final
 } // namespace VerifyEveryPublication
 #endif
 
+// A size a hover or press wash carries (the RadioButton's dot, the Toggle's knob) counts as a paint away from its place while the
+// wash is in flight, and not at rest.
+static void TestWashedSizesCountOnlyInFlight()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "washed sizes WARP device");
+    for (const bool radio : {true, false})
+    {
+        const std::string name = radio ? "W5.14 RadioButton dot: " : "W5.14 Toggle knob: ";
+        PageTransitionTests::PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 100.0f));
+        DxUi::Control* control = nullptr;
+        if (radio)
+        {
+            auto* const button = view.root->AddChild<DxUi::RadioButton>(L"Radio");
+            button->SetChecked(true);
+            control = button;
+        }
+        else
+            control = view.root->AddChild<DxUi::Toggle>(L"Toggle");
+        control->SetBounds(D2D1::RectF(10.0f, 120.0f, 200.0f, 152.0f));
+        for (size_t frame = 0u; frame < 100u; ++frame)
+            view.Advance(16u);
+        const auto paints = [&](size_t frames)
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            for (size_t frame = 0u; frame < frames; ++frame)
+            {
+                view.view.Controls().Invalidate();
+                view.Advance(16u);
+            }
+            return scope.Delta().frame.motionOffsetPaints;
+        };
+        const auto shown = [&](std::string_view what)
+        {
+            const uint64_t moving = paints(5u);
+            for (size_t frame = 0u; frame < 100u; ++frame)
+                view.Advance(16u);
+            const uint64_t rest = paints(5u);
+            std::cout << name << what << ": " << moving << " of 5 paints counted in flight, " << rest << " of 5 at rest\n";
+            Check(moving >= 3u, (name + std::string(what) + " counts in flight").c_str());
+            Check(rest == 0u, (name + std::string(what) + " counts nothing at rest").c_str());
+        };
+        Check(paints(5u) == 0u, (name + "nothing counts before a change").c_str());
+        const D2D1_POINT_2F point = D2D1::Point2F(30.0f, 136.0f);
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Move, point.x, point.y}));
+        shown("hover");
+        Check(control->OnMouseDown(view.view.Controls(), point, false, 0u), (name + "takes the press").c_str());
+        shown("press");
+    }
+    std::cout << "PASS W5.14 a size carried by a wash counts in flight only\n";
+}
+
 // W5.14 over FX11 on the embedded host (Embedded.Tests.ReducedMotionFx11.h).
 static void TestReducedMotionOverFx11()
 {
@@ -2664,6 +2716,7 @@ __declspec(noinline) static int RunFunctionalTests()
     // Plan W5.14 alone: the paints drawn away from their place over FX11, and the Reduce and Remove forms (a WARP view, no window).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reduced-motion")
     {
+        TestWashedSizesCountOnlyInFlight();
         TestReducedMotionOverFx11();
         return 0;
     }
@@ -3157,6 +3210,7 @@ __declspec(noinline) static int RunFunctionalTests()
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
+    TestWashedSizesCountOnlyInFlight();
     TestReducedMotionOverFx11();
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();

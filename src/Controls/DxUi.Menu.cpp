@@ -3699,11 +3699,12 @@ public:
                     const float trackCenterY = (trackRect.top + trackRect.bottom) * 0.5f;
                     // Inside [first stop, last stop]: the thumb and the active part of the track stay in the track (W5.4).
                     const float animatedPosition = ShownSliderThumbPosition(*popup, i);
-                    const float activeT          = stopCount <= 1u ? 0.0f : animatedPosition / static_cast<float>(stopCount - 1u);
-                    const float activeX          = popup->flowDirection == FlowDirection::RightToLeft ? std::lerp(trackRect.right, trackRect.left, activeT)
-                                                                                                      : std::lerp(trackRect.left, trackRect.right, activeT);
-                    const float activeLeft       = popup->flowDirection == FlowDirection::RightToLeft ? activeX : trackRect.left;
-                    const float activeRight      = popup->flowDirection == FlowDirection::RightToLeft ? trackRect.right : activeX;
+                    Detail::NoteMotionOffsetPaint(animatedPosition != static_cast<float>(ClampSliderValue(item)));
+                    const float activeT     = stopCount <= 1u ? 0.0f : animatedPosition / static_cast<float>(stopCount - 1u);
+                    const float activeX     = popup->flowDirection == FlowDirection::RightToLeft ? std::lerp(trackRect.right, trackRect.left, activeT)
+                                                                                                 : std::lerp(trackRect.left, trackRect.right, activeT);
+                    const float activeLeft  = popup->flowDirection == FlowDirection::RightToLeft ? activeX : trackRect.left;
+                    const float activeRight = popup->flowDirection == FlowDirection::RightToLeft ? trackRect.right : activeX;
                     if (activeRight > activeLeft)
                     {
                         const D2D1_RECT_F activeRect = D2D1::RectF(activeLeft, trackRect.top, activeRight, trackRect.bottom);
