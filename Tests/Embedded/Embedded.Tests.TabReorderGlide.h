@@ -656,6 +656,15 @@ inline const StripCause kStripCauses[]{
     {"compact", [](TabView& v) { v.tabs->SetDensity(DxUi::Density::Compact); }},
     {"reordering turned off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, true, true},
     {"the capture lost", [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); }, true, true},
+    {"a right release, the left button up", [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), true, 0u)); }, true, true},
+    {"a move after the application released the capture",
+     [](TabView& v)
+{
+    v.Host().ReleaseMouseCapture();
+    static_cast<void>(v.tabs->OnMouseMove(v.Host(), v.At(v.Past(2u)), 0u));
+},
+     true,
+     true},
     {"the drop", [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); }, true, true},
 };
 

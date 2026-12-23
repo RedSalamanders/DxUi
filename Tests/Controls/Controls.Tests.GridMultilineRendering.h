@@ -504,7 +504,7 @@ void TestGridMultilineCellCutByTheViewportPaintsAShiftedCropOfItsWholeSelf()
         const D2D1_RECT_F thumb  = bed.grid->DebugGetScrollbarVisualState(theme).verticalThumbRect;
         const D2D1_POINT_2F grab = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
         Require(bed.grid->OnMouseDown(bed.window.Host(), grab, false, 0u), "the vertical scrollbar thumb is grabbed");
-        Require(bed.grid->OnMouseMove(bed.window.Host(), D2D1::Point2F(grab.x, grab.y + travelDip), 0u), "the thumb is dragged");
+        Require(bed.grid->OnMouseMove(bed.window.Host(), D2D1::Point2F(grab.x, grab.y + travelDip), MK_LBUTTON), "the thumb is dragged");
         const float cutAtTop = firstRow.top - bed.grid->GetCellLayoutMetrics(bed.window.Host(), 0u, 0u).cellRect.top;
         Require(cutAtTop > 1.0f && std::fabs(cutAtTop - std::round(cutAtTop)) > 0.001f, "the dragged thumb left a fractional vertical offset");
         shiftedCrop(bed.Paint("grid under a dragged thumb"), "under a dragged scrollbar thumb");

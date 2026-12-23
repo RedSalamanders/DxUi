@@ -2700,7 +2700,7 @@ void TestGridScrollbarFeedbackFollowsHoverAndDragState()
     Require(state.verticalThumbArgb == PackColorForTest(theme.scrollbarThumbHot), "grid scrollbar feedback keeps the vertical thumb hot while dragging");
 
     const D2D1_POINT_2F dragPoint = D2D1::Point2F(verticalThumbPoint.x, std::min(state.verticalTrackRect.bottom - 6.0f, verticalThumbPoint.y + 24.0f));
-    Require(grid.OnMouseMove(host, dragPoint, 0), "grid scrollbar feedback handles vertical thumb drag movement");
+    Require(grid.OnMouseMove(host, dragPoint, MK_LBUTTON), "grid scrollbar feedback handles vertical thumb drag movement");
     state = grid.DebugGetScrollbarVisualState(theme);
     Require(state.verticalThumbDragging, "grid scrollbar feedback preserves drag state while the vertical thumb moves");
 

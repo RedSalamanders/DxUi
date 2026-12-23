@@ -7614,7 +7614,7 @@ GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,
     return metrics;
 }
 
-bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
+bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
     if (ContinueScrollPan(host, point))
@@ -7622,7 +7622,15 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         return true;
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const IGridModel* const model     = _model;
+    // The application released the host's capture, which tells the Grid nothing, and the left release went elsewhere: the gesture
+    // ends as a lost capture ends it, and this move is an ordinary one.
+    if (_pointerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u && ! ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+    {
+        OnCaptureLost(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
+    const IGridModel* const model = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
     if (_pointerGesture.IsColumnResize())
     {
@@ -8976,9 +8984,14 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
 {
     const Failure::Scope outerFailureScope;
     // Only the left button begins a gesture: the release of a second button pressed during one leaves the gesture and its capture
-    // to the left button's own release.
+    // to the left button's own release. With the left button up that release was lost: the gesture ends as a lost capture ends it,
+    // since the host now releases the capture and tells the Grid nothing.
     if (rightButton)
+    {
+        if (_pointerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u)
+            OnCaptureLost(host);
         return false;
+    }
 
     if (_scrollFeel && _scrollFeel->pan.IsActive())
     {

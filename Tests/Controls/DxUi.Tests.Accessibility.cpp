@@ -9512,7 +9512,7 @@ void TestAccessibilityClippedMultilineGridCellBoundsFollowTheViewport()
     const D2D1_RECT_F thumb  = grid->DebugGetScrollbarVisualState(window.Host().GetTheme()).verticalThumbRect;
     const D2D1_POINT_2F grab = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
     Require(grid->OnMouseDown(window.Host(), grab, false, 0u), "the vertical scrollbar thumb is grabbed");
-    Require(grid->OnMouseMove(window.Host(), D2D1::Point2F(grab.x, grab.y + 9.0f), 0u), "the thumb is dragged");
+    Require(grid->OnMouseMove(window.Host(), D2D1::Point2F(grab.x, grab.y + 9.0f), MK_LBUTTON), "the thumb is dragged");
     Require(verifyCells("under a dragged thumb") > 0u, "the dragged thumb cuts a cell at its top");
     static_cast<void>(grid->OnMouseUp(window.Host(), D2D1::Point2F(grab.x, grab.y + 9.0f), false, 0u));
 }

@@ -647,7 +647,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   selects and drops nothing when its own capture message, or the request of a drop, disabled or hid the control or a
   control that contains it. The left
   button alone holds a gesture: a second button pressed and released during one changes nothing, and the gesture, its
-  capture and its preview go on to the left button's release. During an active drag no hover highlight follows the
+  capture and its preview go on to the left button's release. A gesture whose left release never came ends as a lost
+  capture ends it: at the right button's release when `MK_LBUTTON` is not among its keys, and at a pointer move without
+  `MK_LBUTTON` when no capture carries the gesture any more. During an active drag no hover highlight follows the
   pointer, no tooltip is scheduled (a
   shown one starts its hide delay), a move allocates nothing, and a move that shifts the dragged tab's picture and a slot
   change invalidate the header band only; where there is no picture, a move within the slot invalidates nothing and the
@@ -2688,7 +2690,9 @@ activate rows.
 Only the left button holds a gesture of the Grid: the drag of a column's edge or of a scroll thumb, a header press and
 a header reorder drag. Releasing the right button during one does nothing to it and leaves its capture alone, and
 `OnMouseUp` returns false; the gesture goes on to the left button's release, unless a lost capture or a change of the model
-ends it first. The right press itself keeps its own meaning: over a row it selects the row and asks for its context
+ends it first. A gesture whose left release never came ends as a lost capture ends it: at the right button's release when
+`MK_LBUTTON` is not among its keys, and at a pointer move without `MK_LBUTTON` when no capture carries the gesture any
+more. The right press itself keeps its own meaning: over a row it selects the row and asks for its context
 menu, also during a gesture, and a menu that takes the capture ends the gesture.
 
 Ctrl+C copies the selected rows in visible selection order and columns in displayed order. Fields containing quotes,

@@ -14036,8 +14036,17 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
     return false;
 }
 
-bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
+bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
+    // The application released the host's capture, which tells the control nothing, and the left release went elsewhere: the
+    // gesture ends as a lost capture ends it, and this move is an ordinary one.
+    if (_headerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u && ! ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        OnCaptureLost(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
     // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
     // nothing; a slot change, and a move of the dragged tab's picture by a device pixel, repaint the header band alone.
     if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
@@ -14155,12 +14164,17 @@ void TabControl::OnCaptureLost(ControlHost& host)
     }
 }
 
-bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
+bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     // Only the left button holds a gesture: the release of a second button pressed during it leaves the gesture, the capture and
-    // the strip's preview to the left button's own release, as the window host does.
+    // the strip's preview to the left button's own release, as the window host does. With the left button up that release was
+    // lost: the gesture ends as a lost capture ends it, since the host now releases the capture and tells the control nothing.
     if (rightButton)
+    {
+        if (_headerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u)
+            OnCaptureLost(host);
         return false;
+    }
 
     // A window is told that its capture went (WM_CAPTURECHANGED), where the application may destroy the control.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();

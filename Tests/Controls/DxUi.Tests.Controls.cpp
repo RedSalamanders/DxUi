@@ -2277,6 +2277,62 @@ void TestTabControlRightClickLeavesATabGestureAlone()
     Require(idle.tabs->GetSelectedIndex() == 0u && GetCapture() != idle.window.Hwnd(), "second button: a right click alone selects and holds nothing");
 }
 
+// A drag whose left release never reaches the window ends when the right button's release leaves no button down, and when the
+// pointer moves with no button down after the application released the host's capture. A lost native capture ends it at once, and
+// a deactivated window, which keeps its capture, goes on with it. No route drops the tab.
+void TestTabControlDragEndsWhenItsLeftReleaseIsLost()
+{
+    using namespace DxUi;
+    struct Route
+    {
+        const char* what = "";
+        void (*run)(TabCaptureScene&, D2D1_POINT_2F);
+        bool endsAtOnce = true; // before any later move
+    };
+    static constexpr Route kRoutes[]{
+        {"a right click",
+         [](TabCaptureScene& s, D2D1_POINT_2F at)
+    {
+        SendTabPointer(s.window, WM_RBUTTONDOWN, MK_RBUTTON, at);
+        SendTabPointer(s.window, WM_RBUTTONUP, 0u, at);
+    }},
+        {"the host's capture released", [](TabCaptureScene& s, D2D1_POINT_2F) { s.window.Host().ReleaseMouseCapture(); }, false},
+        {"the native capture released", [](TabCaptureScene&, D2D1_POINT_2F) { static_cast<void>(ReleaseCapture()); }},
+    };
+    std::string failed;
+    for (const Route& route : kRoutes)
+    {
+        TabCaptureScene scene;
+        scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+        const auto shownFirst = [&] { return scene.tabs->DebugGetTabRect(0u).left < scene.tabs->DebugGetTabRect(1u).left; };
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, scene.At(0u));
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        const D2D1_POINT_2F last = scene.At(3u, 4.0f);
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, past);
+        Require(! shownFirst() && GetCapture() == scene.window.Hwnd(), "lost left release: the drag shows its preview and holds the capture");
+        route.run(scene, past);
+        const bool ended = shownFirst();
+        SendTabPointer(scene.window, WM_MOUSEMOVE, 0u, last);
+        if (ended != route.endsAtOnce || ! shownFirst() || GetCapture() == scene.window.Hwnd() || scene.window.Host().GetCapturedControl() ||
+            ! scene.moves.empty() || scene.Model() != L"Alpha,Bravo,Charlie,Delta")
+            failed.append(failed.empty() ? "" : "; ").append(route.what);
+    }
+    const bool passed = failed.empty();
+    failed.insert(0u, "lost left release: a tab drag goes on without its button and its capture after ");
+    Require(passed, failed.c_str());
+
+    TabCaptureScene inactive;
+    inactive.tabs->SetFocusable(false);
+    SendTabPointer(inactive.window, WM_LBUTTONDOWN, MK_LBUTTON, inactive.At(0u));
+    const D2D1_POINT_2F past = inactive.At(1u, 4.0f);
+    SendTabPointer(inactive.window, WM_MOUSEMOVE, MK_LBUTTON, past);
+    static_cast<void>(SendMessageW(inactive.window.Hwnd(), WM_ACTIVATE, WA_INACTIVE, 0));
+    Require(GetCapture() == inactive.window.Hwnd() && inactive.window.Host().GetCapturedControl() == inactive.tabs,
+            "lost left release: a deactivated window keeps the drag's capture");
+    SendTabPointer(inactive.window, WM_LBUTTONUP, 0u, past);
+    Require(inactive.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}}, "lost left release: its left release still drops the tab once");
+}
+
 // A press whose selection callback hides the pressed tab, or disables the TabControl, holds nothing: no move starts a drag, and the
 // release moves, selects and calls nothing.
 void TestTabControlPressStartsNoGestureOnATabItsCallbackHid()
@@ -5510,6 +5566,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton);
     DXUI_RUN_TEST(TestTabControlReorderEndsLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlRightClickLeavesATabGestureAlone);
+    DXUI_RUN_TEST(TestTabControlDragEndsWhenItsLeftReleaseIsLost);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
     DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);

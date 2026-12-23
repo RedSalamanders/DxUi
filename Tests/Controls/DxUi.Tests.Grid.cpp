@@ -4338,7 +4338,7 @@ void TestGridHeaderDragReordersColumnsWithoutTriggeringSort()
     grid.SetDelegate(&delegate);
 
     Require(grid.OnMouseDown(host, D2D1::Point2F(80.0f, 12.0f), false, 0), "grid header drag handles initial mouse-down");
-    Require(grid.OnMouseMove(host, D2D1::Point2F(300.0f, 12.0f), 0), "grid header drag handles mouse-move");
+    Require(grid.OnMouseMove(host, D2D1::Point2F(300.0f, 12.0f), MK_LBUTTON), "grid header drag handles mouse-move");
     Require(grid.OnMouseUp(host, D2D1::Point2F(300.0f, 12.0f), false, 0), "grid header drag handles mouse-up");
 
     const auto layout = grid.CaptureColumnLayout();
@@ -4436,7 +4436,7 @@ void TestGridHeaderDragReorderRoundTripsThroughCapturedLayout()
     grid.SetModel(&model);
 
     Require(grid.OnMouseDown(host, D2D1::Point2F(80.0f, 12.0f), false, 0), "grid reorder roundtrip handles initial mouse-down");
-    Require(grid.OnMouseMove(host, D2D1::Point2F(300.0f, 12.0f), 0), "grid reorder roundtrip handles drag move");
+    Require(grid.OnMouseMove(host, D2D1::Point2F(300.0f, 12.0f), MK_LBUTTON), "grid reorder roundtrip handles drag move");
     Require(grid.OnMouseUp(host, D2D1::Point2F(300.0f, 12.0f), false, 0), "grid reorder roundtrip handles drag mouse-up");
 
     const auto capturedLayout = grid.CaptureColumnLayout();
@@ -4468,7 +4468,7 @@ void TestGridHeaderDragReordersColumnToEarlierDisplaySlot()
     grid.SetDelegate(&delegate);
 
     Require(grid.OnMouseDown(host, D2D1::Point2F(460.0f, 12.0f), false, 0), "grid reverse header drag handles initial mouse-down");
-    Require(grid.OnMouseMove(host, D2D1::Point2F(40.0f, 12.0f), 0), "grid reverse header drag handles mouse-move");
+    Require(grid.OnMouseMove(host, D2D1::Point2F(40.0f, 12.0f), MK_LBUTTON), "grid reverse header drag handles mouse-move");
     Require(grid.OnMouseUp(host, D2D1::Point2F(40.0f, 12.0f), false, 0), "grid reverse header drag handles mouse-up");
 
     const auto layout = grid.CaptureColumnLayout();
@@ -5222,7 +5222,7 @@ void TestGridSetModelNullCancelsActiveColumnResize()
 
     Require(grid.OnMouseDown(host, D2D1::Point2F(178.0f, 12.0f), false, 0), "grid header resize drag starts");
     grid.SetModel(nullptr);
-    Require(! grid.OnMouseMove(host, D2D1::Point2F(208.0f, 12.0f), 0), "grid ignores resize mouse-move after model reset");
+    Require(! grid.OnMouseMove(host, D2D1::Point2F(208.0f, 12.0f), MK_LBUTTON), "grid ignores resize mouse-move after model reset");
     Require(! grid.OnMouseUp(host, D2D1::Point2F(208.0f, 12.0f), false, 0), "grid ignores resize mouse-up after model reset");
 }
 
@@ -5410,6 +5410,68 @@ void TestGridRightClickAloneSelectsItsRowAndAsksForItsMenu()
     Require(scene.delegate.contextMenuCount == 1u && scene.delegate.lastContextMenuRow == 1u && scene.delegate.selectionChangedCount == 1u &&
                 scene.grid->GetSelectionModel().GetCount() == 1u && GetCapture() != scene.window.Hwnd() && ! scene.window.Host().GetCapturedControl(),
             "grid second button: a right click alone selects its row, asks for its menu once and holds nothing");
+}
+
+// A gesture whose left release never reaches the window ends when the right button's release leaves no button down, and when the
+// pointer moves with no button down after the application released the host's capture: nothing resizes, scrolls or is dropped.
+void TestGridDragEndsWhenItsLeftReleaseIsLost()
+{
+    using namespace DxUi;
+    std::string failed;
+    for (const char* gesture : {"a column resize", "a header reorder", "a vertical thumb", "a horizontal thumb"})
+    {
+        for (const bool rightClick : {true, false})
+        {
+            GridSecondButtonScene scene;
+            const std::string_view name{gesture};
+            const std::optional<D2D1_RECT_F> cell = scene.grid->GetVisibleCellRect(0u, 0u);
+            Require(cell.has_value(), "grid lost left release: the first cell is visible");
+            const auto bars      = scene.grid->DebugGetScrollbarVisualState(MakeDefaultThemePalette(true));
+            const auto middle    = [](const D2D1_RECT_F& rect) { return D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f); };
+            const bool vertical  = name == "a vertical thumb";
+            D2D1_POINT_2F origin = D2D1::Point2F(50.0f, 12.0f);
+            if (name == "a column resize")
+                origin = D2D1::Point2F(cell->right - 1.0f, 12.0f);
+            else if (vertical)
+                origin = middle(bars.verticalThumbRect);
+            else if (name == "a horizontal thumb")
+                origin = middle(bars.horizontalThumbRect);
+            const auto at    = [&](float travel) { return D2D1::Point2F(origin.x + (vertical ? 0.0f : travel), origin.y + (vertical ? travel : 0.0f)); };
+            const auto state = [&]
+            {
+                const auto metrics = scene.grid->GetVisibleWorkMetrics();
+                return std::tuple(scene.grid->CaptureColumnLayout()[0].widthDip, metrics.verticalScrollDip, metrics.horizontalScrollDip);
+            };
+            const auto dragging = [&]
+            {
+                const auto pointer = scene.grid->DebugGetPointerState();
+                const auto shown   = scene.grid->DebugGetScrollbarVisualState(MakeDefaultThemePalette(true));
+                return pointer.resizeActive || pointer.reorderActive || shown.verticalThumbDragging || shown.horizontalThumbDragging;
+            };
+            scene.Send(WM_LBUTTONDOWN, MK_LBUTTON, at(0.0f));
+            scene.Send(WM_MOUSEMOVE, MK_LBUTTON, at(20.0f));
+            Require(scene.HoldsCapture() && dragging(), "grid lost left release: the drag is on and holds the capture");
+            const auto before = state();
+            if (rightClick)
+            {
+                scene.Send(WM_RBUTTONDOWN, MK_RBUTTON, at(20.0f));
+                scene.Send(WM_RBUTTONUP, 0u, at(20.0f));
+            }
+            else
+            {
+                scene.window.Host().ReleaseMouseCapture();
+            }
+            const bool ended = ! dragging();
+            scene.Send(WM_MOUSEMOVE, 0u, at(40.0f));
+            const auto pointer = scene.grid->DebugGetPointerState();
+            if (ended != rightClick || dragging() || state() != before || GetCapture() == scene.window.Hwnd() || scene.window.Host().GetCapturedControl() ||
+                pointer.headerReorderCommitCount != 0u || scene.grid->CaptureColumnLayout()[0].columnId != L"col-0" || scene.delegate.sortRequestedCount != 0u)
+                failed.append(failed.empty() ? "" : "; ").append(gesture).append(rightClick ? " (a right click)" : " (the host's capture released)");
+        }
+    }
+    const bool passed = failed.empty();
+    failed.insert(0u, "grid lost left release: a drag goes on without its button and its capture: ");
+    Require(passed, failed.c_str());
 }
 
 void TestGridHeaderResizeZoneRequestsHorizontalResizeCursor()
@@ -8843,7 +8905,7 @@ void TestGridHeaderLineShowsUnderEveryColumnHeader()
                 const float insideDip = edgeDip + (test.rtl ? 1.0f : -1.0f);
                 static_cast<void>(grid.OnMouseMove(window.Host(), point(insideDip), 0u));
                 Require(grid.OnMouseDown(window.Host(), point(insideDip), false, 0u), "the press on the column edge is handled");
-                static_cast<void>(grid.OnMouseMove(window.Host(), point(insideDip + (test.rtl ? -12.0f : 12.0f)), 0u));
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(insideDip + (test.rtl ? -12.0f : 12.0f)), MK_LBUTTON));
                 DxUi::WindowHostBitmapCapture resized;
                 Require(window.Host().DebugCaptureBitmap(resized), "the resized frame paints");
                 const auto widened = grid.GetVisibleColumnHeaderRect(0u);
@@ -8861,7 +8923,7 @@ void TestGridHeaderLineShowsUnderEveryColumnHeader()
                 const auto second = grid.GetVisibleColumnHeaderRect(1u);
                 Require(first.has_value() && second.has_value(), "both column headers are still in view");
                 Require(grid.OnMouseDown(window.Host(), point(mid(*first)), false, 0u), "the header press before the drag is handled");
-                static_cast<void>(grid.OnMouseMove(window.Host(), point(mid(*second)), 0u));
+                static_cast<void>(grid.OnMouseMove(window.Host(), point(mid(*second)), MK_LBUTTON));
                 DxUi::WindowHostBitmapCapture dragged;
                 Require(window.Host().DebugCaptureBitmap(dragged), "the dragged frame paints");
                 checkLine(dragged, "dragged");
@@ -9385,6 +9447,7 @@ void RunGridTests()
     DXUI_RUN_TEST(TestGridRightClickLeavesAHeaderPressAlone);
     DXUI_RUN_TEST(TestGridRightClickLeavesAHeaderReorderAlone);
     DXUI_RUN_TEST(TestGridRightClickAloneSelectsItsRowAndAsksForItsMenu);
+    DXUI_RUN_TEST(TestGridDragEndsWhenItsLeftReleaseIsLost);
     DXUI_RUN_TEST(TestGridHeaderResizeZoneRequestsHorizontalResizeCursor);
     DXUI_RUN_TEST(TestGridHeaderBusyColumnAloneDoesNotAnimate);
     DXUI_RUN_TEST(TestGridCompactDensityShrinksHeaderAndRowMetrics);
