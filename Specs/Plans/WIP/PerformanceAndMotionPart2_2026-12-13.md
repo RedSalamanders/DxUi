@@ -3483,12 +3483,13 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               tooltip or invalidation callback takes the `PageHost` out (one real change: a focus or capture callback
               that takes it out and puts it back with no transition running used to end with the page installed); the
               guide does not say that a page can be refused nor that `GetPage()` tells.
-            - [ ] Handed back on 22 December 2026, NOT on this branch yet: four commits on the worker's branch
-              `pm2/page-change-host-checks-2` ("Detach every page a running PageHost call holds, whatever part of it
-              has already left", "Keep the page a PageHost shows whole when the page change is refused", "Refuse to
-              clear a PageHost that left its host and came back while its page was detached", "Say when a PageHost
-              refuses a page and what it keeps"). By its report, not yet checked by the conductor against its logs: the
-              three points above reproduced on its base under the sanitizer (a read of freed memory in
+            - [ ] Picked onto this branch on 23 December 2026 (`c135035c1`, `f4aeca2e8`, `db2e4dec5`, `02f797b79`:
+              "Detach every page a running PageHost call holds, whatever part of it has already left", "Keep the page a
+              PageHost shows whole when the page change is refused", "Refuse to clear a PageHost that left its host and
+              came back while its page was detached", "Say when a PageHost refuses a page and what it keeps"); the four
+              apply with no conflict. The conductor read the worker's eighteen logs of the new tests on its base: four
+              read freed memory under the sanitizer, nine fail a check by name, five pass (guards, named as such). By
+              its report: the three points above reproduced on its base under the sanitizer (a read of freed memory in
               `ControlHost::ForgetControl` reached from `PageHost::FinishTransition`; `GetFocusControl()` returning a
               destroyed control after `SetPage(nullptr)`) and corrected; a rule built that an application sees: a
               `PageHost` that changes host during ANY `SetPage` call, even if it comes back, refuses the change and
@@ -3497,9 +3498,50 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               attach. Its runs: the four groups of the embedded program in Debug, in Release and under the sanitizer;
               `Animation` in Debug and Release; `NewControls` in Debug. `WindowHost` did NOT pass whole on its tip in
               either configuration: it stopped at `TestVideoMemoryMessageOrdersPresentWholeFrames` three times (passing
-              alone later, three of three; never seen failing on its base). OWED before it is called integrated: the
-              pick, the conductor's own run with a whole `WindowHost` pass, an independent review of the three code
-              commits.
+              alone later, three of three; never seen failing on its base). OWED: the conductor's own run with a whole
+              `WindowHost` pass (started on 23 December 2026), Release and the sanitizer in the proof round.
+            - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": no regression
+              against the base, every path it walked is as safe as before or safer, but the texts promise more than the
+              code does. Its points, the first five confirmed by the conductor in the code, with a third worker since
+              23 December 2026:
+              - [ ] High, OLDER, and the new texts say it is covered: a host destroyed while the INCOMING page is being
+                attached is read after it is freed. The joining side of `Control::PropagateHost` asks only whether the
+                control still has its previous host, so it cannot see that the application destroyed the host it joins
+                from that host's invalidation callback, and goes on to write to it. And a child of the incoming page
+                that destroys the host at its own attach leaves the page on it: the page is held "in hand" only after
+                its attach.
+              - [ ] Medium, new, the texts: the refusal is applied only between the end of the incoming page's attach
+                and the installation of the page. A `PageHost` moved during the attach takes the page with it and the
+                change goes on; so do a move in the destructor of the page shown on a change that lands at once (with
+                `SetPage(nullptr)` the page is gone), and a move in the callbacks after installation. The guide, the
+                upgrade notes, the specification and the fragment name "a page's destructor" and an "invalidation
+                callback" with no such limit. The conductor's choice, to tell the developer: the behaviour stays as
+                built (during its attach the page follows the `PageHost`) and the texts are corrected to say exactly
+                that.
+              - [ ] Medium, a new function over an older gap: `PageHost::AttachPagesWhole` returns at once when the
+                `PageHost` has no host, on a reason that is false. With a page of three children, the second child's
+                detach takes the `PageHost` out and back, the nested attach reaches the first child, whose attach takes
+                it out for good, and that attach walk still puts the second and third children on the host: one child
+                stays on the host the `PageHost` left. The source is `Panel::PropagateHost`, which walks its children
+                with the host it was given and never asks whether the panel is still on it.
+              - [ ] Medium, the same walk: the repair's first pass can attach children to a host that a child's attach
+                destroyed.
+              - [ ] Low, new, undefined behaviour: the record of a retired page is declared `const`
+                (`DxUi.PageTransition.cpp`) and the chain's walker writes to it.
+              - [ ] Low, new: after the repair's second pass, children can stay on a host the `PageHost` has left; the
+                specification's "every control of that page is on the host the `PageHost` ends in" names no such case.
+              - [ ] Medium, older, NOT checked by the conductor: library overrides that use the control after their
+                base attach or detach ran application code, which can have destroyed it (`ColorPicker`, `MenuBar`,
+                `ProgressBar`, and the sites of `ComboBox`, `TextField`, `TagPicker`, `Grid`, `Tree` and `MenuBar` that
+                release a motion at the next tick in the form without a lifetime).
+              - [ ] Possible, older, NOT checked: the last request of `PageHost::FinishTransition` runs while the
+                retired page is still a member that the `PageHost`'s own detach does not reach; a callback that
+                destroys the host there would leave it on that host. To settle by a test.
+              - Read by the review and found harmless in every library override: a second detach and a second attach of
+                a control (an application's own override does see one more call; no text says so yet). Not tested, by
+                its list: a capture, tooltip or invalidation callback that moves the `PageHost`; a move or a
+                destruction during the incoming page's attach; the destructor of the page shown on a change that lands
+                at once; the repair under a destroyed host or a second move; a `PageHost` with no host.
             - Left by that worker, stated: the general case in `Panel::PropagateHost` outside `PageHost` (a control
               that destroys the host while its siblings are being attached or detached; the new repair walks an attach
               and has the same exposure); a `PageHost` moved once more during the repair's second pass can still leave
@@ -4454,8 +4496,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         whole at its second run. `Rendering` stopped once at `TestGalleryTileCapturesAtScaleHaveScaledPixelSizes` (the
         window frame verifier: 20 pixels stale outside the region, under a `RichTextEditor`, in a 2400 by 7047 frame at
         144 DPI; three of three alone; cause not established; four workers were building at that time) and its second
-        whole run was cut short by a reboot. OWED: a whole `Rendering` run in Debug on a quieter machine; Release and
-        the sanitizer in the proof round.
+        whole run was cut short by a reboot. On 23 December 2026 a second whole run of `Rendering`, on the tip with the
+        prepared rows texts, failed at the same test with the SAME message (the same 20 pixels, the same rectangle, the
+        same two colours), again with four workers building; `Control`, `Accessibility` and `Tree` pass whole there.
+        Alone the test passes four times of four, and with the test that runs just before it two of two; the number of
+        frames the verifier checks varies from run to run. So it is not a one-off and its cause is not established: a
+        product fault (a pixel that changes without an invalidation) is not excluded. An investigation is with a worker
+        since 23 December 2026 (what the pixels are; product, host or test; a reproduction that does not depend on
+        load; since which commit). OWED until then: a whole `Rendering` pass in Debug; Release and the sanitizer in the
+        proof round.
       - [x] Independent review of the follow-up's three code commits (22 December 2026, by reading, nothing run):
         "integrate with follow-up". No blocker and no fault found in the new code: the key move reads everything again
         after its two calls that can run the application; no path leaves fields held but neither glided nor landed (a
