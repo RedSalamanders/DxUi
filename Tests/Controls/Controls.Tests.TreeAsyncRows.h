@@ -303,7 +303,11 @@ inline void TestTreePendingRowsOtherReaders()
         static_cast<void>(fixture.tree->OnMouseDown(fixture.host, inRow1, false, 0u));
         static_cast<void>(fixture.tree->OnMouseUp(fixture.host, inRow1, false, 0u));
         Require(fixture.tree->GetSelectedItemId() == 101u && fixture.tree->GetFocusedItemId() == 101u, "a press selects and focuses the pending row");
-        Require(work.Delta().lists.treeRowContentReads == 0u, "by its identity alone");
+        // A guard, not a proof: no code on the press path counts a content read today (the counter covers paint, tooltip and
+        // type-ahead), so this fails only if a press starts to go through one of those. It would prove that a press uses the
+        // identity alone if the counter also covered the press path, or if ITreeModel gave a row's content in a call of its
+        // own, apart from the identity GetVisibleItem returns with it, for the model here to count.
+        Require(work.Delta().lists.treeRowContentReads == 0u, "guard: a press goes through no counted read of the pending row's content");
     }
     Require(fixture.tree->OnKeyDown(fixture.host, VK_DOWN, 0u) && fixture.tree->GetFocusedItemId() == 102u, "Down moves over pending rows");
     const TreeItemLayoutMetrics pendingLayout = fixture.tree->GetItemLayoutMetrics(fixture.host, 2u);
