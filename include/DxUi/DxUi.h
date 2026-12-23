@@ -4070,6 +4070,8 @@ private:
     struct LiftedTab;
     // A drag that starts: holds the state; the picture is made by the first MoveLiftedTab.
     void LiftDraggedTab(ControlHost& host) noexcept;
+    // A drag holds no picture and one can be made now: the strip can be seen, and the dragged tab is the selected one.
+    [[nodiscard]] bool CanMakeLiftedPicture(const ControlHost& host) const noexcept;
     // Makes the picture when there is none (the start, or after its device, its scale, the theme or the window's hide released it).
     void CaptureLiftedTab(ControlHost& host) noexcept;
     // Puts the picture under the pointer, the grab point kept, inside the strip's viewport; true when it is drawn elsewhere.

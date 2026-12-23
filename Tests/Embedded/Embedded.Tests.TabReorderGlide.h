@@ -1996,6 +1996,184 @@ inline void TestTabLiftedPictureDragEndsInsideATick(GraphicsFixture& gpu)
     }
 }
 
+// A DPI change that leaves the control's bounds in DIPs as they are ends the drag all the same: a window host asks only this of
+// its controls, and keeps the capture. The strip shows the model's order, and the release drops nothing.
+inline void TestTabLiftedPictureDpiChangeEndsTheDrag(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    TabChanger watcher;
+    watcher.Watch(view);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Settle();
+    Check(LiftedBytes(view) != 0u && view.Rest(1u) != view.rest[1].left, "tab lifted picture DPI: a drag with its picture");
+    struct Opened : DxUi::Control
+    {
+        Opened()                         = delete;
+        Opened(const Opened&)            = delete;
+        Opened& operator=(const Opened&) = delete;
+        Opened(Opened&&)                 = delete;
+        Opened& operator=(Opened&&)      = delete;
+        ~Opened() override               = default;
+        [[nodiscard]] static auto DpiChanged() noexcept
+        {
+            return &Opened::OnHostDpiChanged; // protected: a host calls it
+        }
+    };
+    (view.Host().GetRoot()->*Opened::DpiChanged())(view.Host());
+    Check(LiftedBytes(view) == 0u && view.Host().GetCapturedControl() == nullptr, "tab lifted picture DPI: the change ends the drag and its picture");
+    view.Frame();
+    view.Settle();
+    Check(std::fabs(view.Rest(1u) - view.rest[1].left) < 0.01f, "tab lifted picture DPI: the strip shows the model's order");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+    Check(watcher.moves.empty() && view.Model() == L"Alpha,Bravo,Charlie,Delta" && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs),
+          "tab lifted picture DPI: the release drops nothing and nothing is held");
+}
+
+// A picture that goes during the drag (a lost device, a window hidden) comes back while the pointer stands still: the frame that
+// shows the tab in its slot asks one tick, once the view can be seen, and none where no picture can be made.
+inline void TestTabLiftedPictureComesBackWithAStillPointer(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Settle();
+    const float left = LiftedLeft(view);
+    Check(LiftedBytes(view) != 0u && ! view.TickRequested(), "tab lifted picture comes back: a drag at rest with its picture");
+    // What a lost device does to every control.
+    DxUi::RetainedCacheAccess::Drop(view.view);
+    Check(LiftedBytes(view) == 0u, "tab lifted picture comes back: a lost device takes it");
+    view.Frame();
+    Check(view.TickRequested(), "tab lifted picture comes back: the frame without it asks a tick");
+    Check(view.Settle() <= 2u && LiftedBytes(view) != 0u && std::fabs(LiftedLeft(view) - left) < 0.01f,
+          "tab lifted picture comes back: made again where it was, in one tick");
+    // What a window hidden around a shown strip does; while it is hidden no frame is drawn, and no tick is asked.
+    DxUi::PageTransitionAccess::LandUnseenPictures(view.Host());
+    Check(LiftedBytes(view) == 0u && ! view.TickRequested(), "tab lifted picture comes back: a hidden window takes it and asks nothing");
+    view.view.MarkDirty();
+    view.Frame();
+    Check(view.Settle() <= 2u && LiftedBytes(view) != 0u, "tab lifted picture comes back: made again once the window is shown");
+    // Over the budget none can be made: tried once, then never asked again.
+    DxUi::Detail::SetPageSnapshotBudgetForTest(uint64_t{1u});
+    DxUi::RetainedCacheAccess::Drop(view.view);
+    view.Frame();
+    const size_t frames = view.Settle();
+    view.view.MarkDirty();
+    view.Frame();
+    const bool asks = view.TickRequested();
+    DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt);
+    Check(frames <= 2u && ! asks && LiftedBytes(view) == 0u, "tab lifted picture comes back: over the budget it is tried once");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+}
+
+// Each color the picture draws with, changed alone in mid-drag, makes the picture again.
+inline void TestTabLiftedPictureEveryThemeColorMakesItAgain(GraphicsFixture& gpu)
+{
+    using Color = D2D1_COLOR_F& (*)(DxUi::ThemePalette&);
+    static constexpr std::pair<const char*, Color> kColors[]{
+        {"cardBackground", [](DxUi::ThemePalette& t) -> D2D1_COLOR_F& { return t.cardBackground; }},
+        {"windowBackground", [](DxUi::ThemePalette& t) -> D2D1_COLOR_F& { return t.windowBackground; }},
+        {"text", [](DxUi::ThemePalette& t) -> D2D1_COLOR_F& { return t.text; }},
+        {"subduedText", [](DxUi::ThemePalette& t) -> D2D1_COLOR_F& { return t.subduedText; }},
+        {"borderDefault", [](DxUi::ThemePalette& t) -> D2D1_COLOR_F& { return t.borderDefault; }},
+        {"border", [](DxUi::ThemePalette& t) -> D2D1_COLOR_F& { return t.border; }},
+    };
+    TabView view(gpu);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Settle();
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    std::string kept;
+    for (const auto& [name, color] : kColors)
+    {
+        color(theme).g = color(theme).g > 0.5f ? 0.25f : 0.75f;
+        const DxUi::Detail::WorkCounterScope scope;
+        view.Host().SetTheme(theme);
+        view.Frame();
+        view.Settle();
+        Check(LiftedBytes(view) != 0u, "tab lifted picture colors: a picture is held");
+        if (scope.Delta().memory.pageSnapshotBytes == 0u)
+            kept.append(kept.empty() ? "" : ", ").append(name);
+    }
+    if (! kept.empty())
+        std::cout << "tab lifted picture colors: the old picture was kept after a change of " << kept << '\n';
+    Check(kept.empty(), "tab lifted picture colors: a change of each color it draws with makes it again");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+}
+
+// Another tab selected in mid-drag: the next frame releases the picture, which has the selected look, and the drag goes on in the
+// slots; the dragged tab selected again is lifted again.
+inline void TestTabLiftedPictureAnotherTabSelected(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    TabChanger watcher;
+    watcher.Watch(view);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Settle();
+    view.tabs->SetSelectedIndex(2u);
+    view.Frame();
+    Check(LiftedBytes(view) == 0u, "tab lifted picture selection: another tab selected releases it");
+    view.Settle();
+    Check(LiftedBytes(view) == 0u && ! view.TickRequested() && view.Rest(1u) != view.rest[1].left,
+          "tab lifted picture selection: the drag goes on without it and asks nothing");
+    view.tabs->SetSelectedIndex(0u);
+    view.Frame();
+    view.Settle();
+    Check(LiftedBytes(view) != 0u && ! view.TickRequested(), "tab lifted picture selection: the dragged tab selected again is lifted again");
+    view.tabs->SetSelectedIndex(3u);
+    view.Frame();
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+    Check(watcher.moves.size() == 1u && view.Model() == L"Bravo,Alpha,Charlie,Delta", "tab lifted picture selection: the drop moves the dragged tab once");
+}
+
+// A second left press during a drag, whose release never came: the view's routing gives it to the strip, which ends the drag as a
+// lost capture does and then takes the press. A touch pressed meanwhile is refused, and the drag goes on.
+inline void TestTabLiftedPictureSecondPressEndsTheDrag(GraphicsFixture& gpu, size_t again)
+{
+    TabView view(gpu);
+    TabChanger watcher;
+    watcher.Watch(view);
+    const auto send = [&view](DxUi::PointerAction action, float x, uint32_t touch = 0u)
+    {
+        DxUi::PointerEvent event{action, x, view.y};
+        if (touch != 0u)
+        {
+            event.pointer.device = DxUi::PointerDevice::Touch;
+            event.pointer.id     = touch;
+        }
+        return view.view.DispatchPointer(event);
+    };
+    Check(send(DxUi::PointerAction::Down, view.Mid(0u)) && send(DxUi::PointerAction::Move, view.Mid(0u) + 8.0f), "tab second press: a drag starts");
+    view.Settle();
+    static_cast<void>(send(DxUi::PointerAction::Move, view.Past(1u)));
+    view.Settle();
+    Check(LiftedBytes(view) != 0u && view.Rest(1u) != view.rest[1].left, "tab second press: a drag with its picture");
+    const bool touched = send(DxUi::PointerAction::Down, view.Mid(3u), 7u);
+    const bool held    = LiftedBytes(view) != 0u && view.Rest(1u) != view.rest[1].left && view.tabs->GetSelectedIndex() == 0u;
+    static_cast<void>(send(DxUi::PointerAction::Up, view.Mid(3u), 7u));
+    std::cout << "tab second press: a touch pressed meanwhile handled " << touched << ", the drag went on " << held << '\n';
+    Check(held && LiftedBytes(view) != 0u, "tab second press: a touch pressed meanwhile leaves the drag");
+    view.Settle();
+    const D2D1_RECT_F shown = view.tabs->DebugGetTabRect(again);
+    const float x           = (shown.left + shown.right) * 0.5f;
+    const bool pressed      = send(DxUi::PointerAction::Down, x);
+    std::cout << "tab second press: a second left press handled " << pressed << ", selected " << view.tabs->GetSelectedIndex().value_or(99u) << '\n';
+    Check(pressed && LiftedBytes(view) == 0u, "tab second press: the strip takes it and holds no picture");
+    view.Frame();
+    view.Settle();
+    Check(! view.tabs->DebugHoldsReorderGlide() && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs),
+          "tab second press: nothing of the drag it ended is held");
+    static_cast<void>(send(DxUi::PointerAction::Up, x));
+    view.Settle();
+    Check(watcher.moves.empty() && view.Model() == L"Alpha,Bravo,Charlie,Delta", "tab second press: nothing is dropped");
+}
+inline void TestTabLiftedPictureSecondPressEndsTheDrag(GraphicsFixture& gpu)
+{
+    TestTabLiftedPictureSecondPressEndsTheDrag(gpu, 3u); // another tab
+    TestTabLiftedPictureSecondPressEndsTheDrag(gpu, 0u); // the dragged tab, at the slot the strip shows it in
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -2032,6 +2210,11 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureMovesCostNothing", &TestTabLiftedPictureMovesCostNothing},
     {L"TestTabLiftedPictureEveryEndReleasesIt", &TestTabLiftedPictureEveryEndReleasesIt},
     {L"TestTabLiftedPictureDragEndsInsideATick", &TestTabLiftedPictureDragEndsInsideATick},
+    {L"TestTabLiftedPictureDpiChangeEndsTheDrag", &TestTabLiftedPictureDpiChangeEndsTheDrag},
+    {L"TestTabLiftedPictureComesBackWithAStillPointer", &TestTabLiftedPictureComesBackWithAStillPointer},
+    {L"TestTabLiftedPictureEveryThemeColorMakesItAgain", &TestTabLiftedPictureEveryThemeColorMakesItAgain},
+    {L"TestTabLiftedPictureAnotherTabSelected", &TestTabLiftedPictureAnotherTabSelected},
+    {L"TestTabLiftedPictureSecondPressEndsTheDrag", &TestTabLiftedPictureSecondPressEndsTheDrag},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

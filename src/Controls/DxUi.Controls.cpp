@@ -11023,7 +11023,7 @@ struct TabControl::LiftedTab final
     // What the picture was made under: a paint under another releases it.
     wil::com_ptr_nothrow<ID2D1Device> device;
     float dpi = 0.0f;
-    std::array<D2D1_COLOR_F, 3u> theme{};
+    std::array<D2D1_COLOR_F, 6u> theme{};
     bool highContrast = false;
 
     void ReleasePicture() noexcept
@@ -11127,7 +11127,12 @@ void PaintTabPagePicture(ControlHost& host, const void* context)
 {
     return {theme.cardBackground, theme.windowBackground, theme.text};
 }
-[[nodiscard]] bool SameTabPageThemeMark(const std::array<D2D1_COLOR_F, 3u>& a, const std::array<D2D1_COLOR_F, 3u>& b) noexcept
+// Every color the dragged tab's picture draws with (PaintLiftedTabPicture and the tab's content).
+[[nodiscard]] std::array<D2D1_COLOR_F, 6u> LiftedTabThemeMark(const ThemePalette& theme) noexcept
+{
+    return {theme.cardBackground, theme.windowBackground, theme.text, theme.subduedText, theme.borderDefault, theme.border};
+}
+template <size_t Count> [[nodiscard]] bool SameTabPageThemeMark(const std::array<D2D1_COLOR_F, Count>& a, const std::array<D2D1_COLOR_F, Count>& b) noexcept
 {
     for (size_t index = 0u; index < a.size(); ++index)
         if (a[index].r != b[index].r || a[index].g != b[index].g || a[index].b != b[index].b || a[index].a != b[index].a)
@@ -13084,17 +13089,22 @@ void TabControl::LiftDraggedTab(ControlHost& host) noexcept
     _motion->lifted->tabId = _headerGesture.tabId;
 }
 
+bool TabControl::CanMakeLiftedPicture(const ControlHost& host) const noexcept
+{
+    // Nothing is made for a strip that is not shown; its first frame once it is asks the tick that makes it. The dragged tab is
+    // the selected one: the picture has its selected look.
+    const LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    return lifted && lifted->wanted && ! lifted->shot.bitmap && IsTabReorderPreviewShown() && GetHost() == &host && _selectedIndex &&
+           IsPressedTab(_selectedIndex.value()) && ! PageTransitionAccess::IsNotShown(host, *this) && MotionScheduleAccess::IsSeen(host, *this) &&
+           std::isfinite(_paintOrigin.x) && std::isfinite(_paintOrigin.y);
+}
+
 void TabControl::CaptureLiftedTab(ControlHost& host) noexcept
 {
-    LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
-    if (! lifted || ! lifted->wanted || lifted->shot.bitmap)
-        return;
-    // Nothing is made for a strip that is not shown; a move once it is makes it. The dragged tab is the selected one: the
-    // picture has its selected look.
     ID2D1DeviceContext* const dc = host.GetDeviceContext();
-    if (! dc || GetHost() != &host || ! _selectedIndex || ! IsPressedTab(_selectedIndex.value()) || PageTransitionAccess::IsNotShown(host, *this) ||
-        ! MotionScheduleAccess::IsSeen(host, *this) || ! std::isfinite(_paintOrigin.x) || ! std::isfinite(_paintOrigin.y))
+    if (! dc || ! CanMakeLiftedPicture(host))
         return;
+    LiftedTab* const lifted  = _motion->lifted.get();
     lifted->wanted           = false;
     const D2D1_RECT_F tab    = GetTabRect(_selectedIndex.value());
     const D2D1_RECT_F header = GetHeaderRect();
@@ -13134,7 +13144,7 @@ void TabControl::CaptureLiftedTab(ControlHost& host) noexcept
         return; // over the budget or not drawable: the drag shows the tab in its slot
     dc->GetDevice(lifted->device.put());
     lifted->dpi          = host.GetDpi();
-    lifted->theme        = TabPageThemeMark(host.GetTheme());
+    lifted->theme        = LiftedTabThemeMark(host.GetTheme());
     lifted->highContrast = host.GetTheme().highContrast;
     lifted->tabRect      = tab;
     lifted->moved        = true;
@@ -13529,21 +13539,24 @@ void TabControl::Paint(ControlHost& host) const
     std::optional<D2D1_RECT_F> indicator;
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
-    // The dragged tab's picture, made for this device, scale and theme. One made under another is released: this frame draws the
-    // tab in its slot, and the next tick makes the picture again.
+    // The dragged tab's picture, made for this device, scale and theme and with the tab's selected look. One that no longer
+    // matches is released, and this frame draws the tab in its slot.
     const LiftedTab* lifted = GetShownLiftedTab();
-    if (lifted)
+    if (_motion && _motion->lifted && _motion->lifted->shot.bitmap)
     {
+        const LiftedTab& made = *_motion->lifted;
         wil::com_ptr_nothrow<ID2D1Device> device;
         dc->GetDevice(device.put());
-        if (device.get() != lifted->device.get() || lifted->dpi != host.GetDpi() || lifted->highContrast != theme.highContrast ||
-            ! SameTabPageThemeMark(lifted->theme, TabPageThemeMark(theme)))
+        if (! lifted || device.get() != made.device.get() || made.dpi != host.GetDpi() || made.highContrast != theme.highContrast ||
+            ! SameTabPageThemeMark(made.theme, LiftedTabThemeMark(theme)))
         {
             _motion->lifted->ReleasePicture();
             lifted = nullptr;
-            host.RequestAnimation(*this);
         }
     }
+    // A picture released here, by a lost device or by a hidden window comes back with a still pointer: the next tick makes it.
+    if (! lifted && CanMakeLiftedPicture(host))
+        host.RequestAnimation(*this);
     // The lifted tab leaves a gap: neither its chrome nor its ring is drawn at its slot, and the separators close across it.
     if (lifted)
         indicator.reset();
@@ -13782,6 +13795,15 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
     {
         return false;
     }
+    if (IsTabReorderPreviewShown())
+    {
+        // The left button pressed again during a drag: its release never came. The drag ends first, as a lost capture ends it,
+        // where the application may destroy the control or move it to another host.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        OnCaptureLost(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
 
     // Where the pressed tab is now, found by its identity: nowhere once it is gone or hidden, or once the control is disabled,
     // hidden or at another host.
@@ -13828,7 +13850,6 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
-            ReleaseLiftedTab(); // no picture outlives the drag it was made for
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
             _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
             _headerGesture.index         = pressedIndex.value();
@@ -13870,7 +13891,6 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
-            ReleaseLiftedTab(); // no picture outlives the drag it was made for
             _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
             _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
             _headerGesture.index         = pressedIndex.value();
@@ -14330,6 +14350,9 @@ void TabControl::OnDensityChanged() noexcept
 
 void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
 {
+    // W5.9: a DPI change ends a reorder drag, also where the control keeps its bounds in DIPs; every glide lands with it.
+    if (! CancelTabReorderDrag(GetHost()))
+        return;
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnHostDpiChanged(host);
     if (ownerLifetime.expired())
@@ -14337,8 +14360,6 @@ void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
         return;
     }
     InvalidateTabTitleMeasurements();
-    // W5.5: the tabs are measured again: a reorder glide lands (a drag in flight ends through the bounds change).
-    LandReorderGlide();
     LandSelectionPosition();
     if (ownerLifetime.expired())
         return;
