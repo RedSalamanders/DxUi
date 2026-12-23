@@ -7,7 +7,8 @@
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
 //   width 200, and of width 0, 2, 7 and 8 with height 40: every pixel outside the bounds grown by the reach equals the same
-//   pixel of the view without the swatch. The picture of each size is hashed (the hashes of 8 and 40 DIP do not change).
+//   pixel of the view without the swatch, with the keyboard's focus and its mark too. The picture of each size is hashed (the
+//   hashes of 8 and 40 DIP do not change).
 // - scene: a StackPanel with its layout transition on, a Button of extent 64 and a ColorSwatch given no extent (laid out with
 //   height 0 under the Button); the Button is taken out and the panel laid out again: the frame verifier reports nothing and,
 //   after the last frame, the view equals a whole repaint of it.
@@ -165,6 +166,9 @@ struct Outside
     return hash;
 }
 
+using Tint = void (*)(DxUi::ThemePalette&, D2D1_COLOR_F);
+[[nodiscard]] inline std::vector<uint8_t> RenderFocused(GraphicsFixture& gpu, Maker make, Tint tint, D2D1_RECT_F bounds, D2D1_COLOR_F accent);
+
 inline void TestSwatchStaysInsideItsReach(GraphicsFixture& gpu)
 {
     struct Size
@@ -174,7 +178,8 @@ inline void TestSwatchStaysInsideItsReach(GraphicsFixture& gpu)
     };
     constexpr Size kSizes[]{
         {200.0f, 0.0f}, {200.0f, 2.0f}, {200.0f, 7.0f}, {200.0f, 8.0f}, {200.0f, 40.0f}, {0.0f, 40.0f}, {2.0f, 40.0f}, {7.0f, 40.0f}, {8.0f, 40.0f}};
-    size_t failing = 0u;
+    size_t failing  = 0u;
+    size_t unmarked = 0u;
     for (const Size& size : kSizes)
     {
         const float left                     = 240.0f - size.width * 0.5f;
@@ -191,10 +196,31 @@ inline void TestSwatchStaysInsideItsReach(GraphicsFixture& gpu)
                                  Hash(shown),
                                  outside.count != 0u ? "; " : "",
                                  outside.first);
-        if (outside.count != 0u)
+        // With the keyboard's focus its ring is around the bounds, whatever their size.
+        const Maker focusable = [](DxUi::Panel& parent)
+        {
+            DxUi::Control* const swatch = MakeSwatch(parent);
+            swatch->SetFocusable(true);
+            return swatch;
+        };
+        const std::vector<uint8_t> focused = RenderFocused(gpu, focusable, [](DxUi::ThemePalette&, D2D1_COLOR_F) {}, rect, D2D1::ColorF(0.0f, 0.0f, 0.0f));
+        const Outside beyond               = CountOutside(focused, reference, rect);
+        const bool marked                  = focused != shown;
+        std::cout << std::format("  [small bounds] ColorSwatch {} x {} DIP focused: {} pixel(s) outside bounds + reach, box {}; focus mark drawn {}{}{}\n",
+                                 size.width,
+                                 size.height,
+                                 beyond.count,
+                                 BoxText(beyond),
+                                 marked,
+                                 beyond.count != 0u ? "; " : "",
+                                 beyond.first);
+        if (outside.count != 0u || beyond.count != 0u)
             ++failing;
+        if (! marked)
+            ++unmarked;
     }
-    Check(failing == 0u, "a ColorSwatch smaller than its inner margin draws nothing outside its bounds grown by the paint reach");
+    Check(unmarked == 0u, "a focused ColorSwatch shows its focus mark at every size");
+    Check(failing == 0u, "a ColorSwatch smaller than its inner margin draws nothing outside its bounds grown by the paint reach, focused or not");
     std::cout << "PASS a ColorSwatch smaller than its inner margin stays inside its bounds and the paint reach\n";
 }
 
@@ -258,8 +284,6 @@ struct AccentInk
     size_t aside   = 0u; // of those, left or right of the bounds
     RECT box{LONG_MAX, LONG_MAX, LONG_MIN, LONG_MIN};
 };
-
-using Tint = void (*)(DxUi::ThemePalette&, D2D1_COLOR_F);
 
 [[nodiscard]] inline std::vector<uint8_t> RenderFocused(GraphicsFixture& gpu, Maker make, Tint tint, D2D1_RECT_F bounds, D2D1_COLOR_F accent)
 {
