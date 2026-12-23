@@ -4,6 +4,7 @@
 #include "Controls/DxUi.LayoutTransition.h"
 #include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PreparedFlowchart.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <DxUi/RichImage.h>
 
@@ -2903,8 +2904,12 @@ const GalleryTheme& LightGalleryTheme()
 
 // When two captures of one sheet differ: the rectangle the differing pixels span, every tile they fall in with its count,
 // and both crops of that rectangle under .build/test-artifacts/gallery-determinism/<process>, so the next failure names its
-// source. Printed only when the captures differ.
-void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const WindowHostBitmapCapture& second, std::span<const GalleryTileRecord> records)
+// source. Printed only when the captures differ. Without `keepPictures` it only prints.
+void ReportGallerySheetDifference(const WindowHostBitmapCapture& first,
+                                  const WindowHostBitmapCapture& second,
+                                  std::span<const GalleryTileRecord> records,
+                                  UINT dpi          = USER_DEFAULT_SCREEN_DPI,
+                                  bool keepPictures = true)
 {
     if (first.widthPx != second.widthPx || first.heightPx != second.heightPx)
         return;
@@ -2924,7 +2929,7 @@ void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const Wi
             bool inTile = false;
             for (size_t index = 0u; index < records.size(); ++index)
             {
-                const RECT tile = GalleryTileRectPx(records[index].outerDip, USER_DEFAULT_SCREEN_DPI);
+                const RECT tile = GalleryTileRectPx(records[index].outerDip, dpi);
                 if (static_cast<LONG>(x) >= tile.left && static_cast<LONG>(x) < tile.right && static_cast<LONG>(y) >= tile.top &&
                     static_cast<LONG>(y) < tile.bottom)
                 {
@@ -2942,6 +2947,8 @@ void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const Wi
             std::wcerr << L"  [GALLERY]   " << perTile[index] << L" differing pixels in tile \"" << records[index].label << L"\"\n";
     if (outsideTiles != 0u)
         std::cerr << "  [GALLERY]   " << outsideTiles << " differing pixels outside every tile\n";
+    if (! keepPictures)
+        return;
     const std::filesystem::path directory =
         FindRepoRootForDxUiTests() / L".build" / L"test-artifacts" / L"gallery-determinism" / std::to_wstring(GetCurrentProcessId());
     std::error_code ec;
@@ -2953,10 +2960,55 @@ void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const Wi
         std::cerr << "  [GALLERY]   crops and sheets written to " << directory.string() << '\n';
 }
 
+// Windows can draw some glyphs of a face and size a little differently just after the machine first uses them, and switch once
+// within about a second (Specs/Testing/Testing_Validation.md). A verified capture that spans the switch reports pixels no
+// control changed, and two captures around it differ. So the sheet is painted first with nothing verified, each time on a
+// device stack of its own (no glyph image a device holds passes to the next capture), until two captures in a row are equal.
+// Past the bound the real capture judges: nothing fails here.
+void PaintGallerySheetBeforeCapture(const GalleryTheme& theme, UINT dpi)
+{
+    constexpr unsigned kMaximumCaptures = 5u;
+    const bool verified                 = Detail::GetPaintRegionVerificationForTest();
+    Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerification = wil::scope_exit([&]() noexcept { Detail::SetPaintRegionVerificationForTest(verified); });
+
+    WindowHostBitmapCapture previous;
+    unsigned captures = 0u;
+    bool equal        = false;
+    while (! equal && captures < kMaximumCaptures)
+    {
+        std::vector<GalleryTileRecord> records;
+        WindowHostBitmapCapture current = CaptureThemeSection(theme, dpi, &records);
+        static_cast<void>(ReleaseRetainedNativeDeviceStack());
+        Require(! HasSharedDeviceStackForTest(GetCurrentThreadId()), "a gallery sheet painted before its capture leaves no device stack behind");
+        ++captures;
+        if (captures > 1u)
+        {
+            const BitmapComparisonStats stats = CompareWindowHostBitmapCapturesForTest(current, previous, 0u);
+            equal                             = stats.totalPixels > 0u && stats.differingPixels == 0u;
+            if (! equal)
+            {
+                std::cerr << std::format("  [GALLERY] sheet at {} DPI: paints {} and {} before its capture differ in {} pixels, by at most {} levels\n",
+                                         dpi,
+                                         captures - 1u,
+                                         captures,
+                                         stats.differingPixels,
+                                         stats.maxChannelDelta);
+                ReportGallerySheetDifference(previous, current, records, dpi, false);
+            }
+        }
+        previous = std::move(current);
+    }
+    std::cerr << std::format(
+        "  [GALLERY] sheet at {} DPI painted {} times before its capture, the last two {}\n", dpi, captures, equal ? "equal" : "still different");
+}
+
 // A tile captured at 100% through the scale option is today's sheet, cropped: the option adds no second capture path.
 void TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet()
 {
     const GalleryTheme& theme = LightGalleryTheme();
+    // In every configuration: the two captures below are compared with each other, verified or not.
+    PaintGallerySheetBeforeCapture(theme, USER_DEFAULT_SCREEN_DPI);
     std::vector<GalleryTileRecord> records;
     const WindowHostBitmapCapture today   = CaptureThemeSection(theme, USER_DEFAULT_SCREEN_DPI, &records);
     const std::vector<std::wstring> named = {L"StatusStrip", L"TextField"};
@@ -2984,12 +3036,18 @@ void TestGalleryTileCapturesAtScaleHaveScaledPixelSizes()
     const GalleryTheme& theme             = LightGalleryTheme();
     const std::vector<std::wstring> named = {L"StatusStrip", L"TextField / Multiline"};
     std::vector<bool> matched;
+    // Nothing here compares pixels: only the frame verifier, where it is on, can see a font's switch.
+    const bool verified = Detail::GetPaintRegionVerificationForTest();
+    if (verified)
+        PaintGallerySheetBeforeCapture(theme, USER_DEFAULT_SCREEN_DPI);
     const std::vector<GalleryTileCapture> base = CaptureGalleryTiles(theme, USER_DEFAULT_SCREEN_DPI, named, matched);
     Require(base.size() == 2u, "the filters select one StatusStrip tile and the multiline TextField tile");
 
     for (const UINT percent : {125u, 150u})
     {
         const UINT dpi = GalleryDpiForScalePercent(percent);
+        if (verified)
+            PaintGallerySheetBeforeCapture(theme, dpi);
         WindowHostBitmapCapture sheet;
         const std::vector<GalleryTileCapture> scaled = CaptureGalleryTiles(theme, dpi, named, matched, &sheet);
         Require(scaled.size() == base.size(), "a scaled capture selects the same tiles");
