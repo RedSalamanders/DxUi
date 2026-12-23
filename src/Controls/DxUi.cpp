@@ -5041,18 +5041,22 @@ void Control::PropagateHost(ControlHost* host) noexcept
     Detail::HostChange move(Detail::g_hostMoves, *this, lifetime, previousHost, host);
     // Asked after each step that runs application code: whether the change ends there. The control may be gone, on another host, or
     // to stay where it is; a host that is gone is not read again (ReleaseHostChanges).
-    const auto ended = [this, &lifetime, &move, previousHost]() noexcept
+    std::optional<bool> caretEditable; // of the caret the departing host blinks for this control
+    const auto ended = [this, &lifetime, &move, &caretEditable, previousHost]() noexcept
     {
         if (lifetime.expired())
             return true;
         if (! move.superseded)
             return false;
-        // It stays on the host it was leaving, which has forgotten its requests.
+        // It stays on the host it was leaving, which has forgotten its requests and its caret: the caret blinks again from now. A rich
+        // title tooltip shown for it stays closed until the pointer next rests there.
         if (! move.arrived && previousHost && _host == previousHost)
         {
             RequestVisualContentPreparation(false);
             if (std::exchange(_tickRequestPending, false))
                 previousHost->RequestAnimationOnce(*this);
+            if (caretEditable && ! lifetime.expired() && _host == previousHost)
+                previousHost->RestartCaret(*this, *caretEditable);
         }
         return true;
     };
@@ -5074,6 +5078,8 @@ void Control::PropagateHost(ControlHost* host) noexcept
     {
         // The departing host forgets this control's frame-schedule request before anything can call back; the host it
         // joins next ticks it once instead, so a transition in flight lands or resumes there.
+        if (previousHost->IsCaretOwner(*this))
+            caretEditable = previousHost->_caretClock.editable;
         if (previousHost->ForgetControl(*this))
             _tickRequestPending = true;
         previousHost->InvalidateRichTitleTooltip(this);

@@ -1048,6 +1048,51 @@ inline void TestRequestOfAnEndingTransitionDestroysTheHost(GraphicsFixture& gpu,
     Check(request > 0u && request < 16u, "the ending makes a request, and an end of them");
 }
 
+// Whether the caret of a focused field is hidden one blink later.
+[[nodiscard]] inline bool CaretBlinks(DxUi::ControlHost& host, const DxUi::Control& field)
+{
+    static_cast<void>(DxUi::CaretClockAccess::Tick(host, field, host.GetAnimationTickMs() + GetCaretBlinkTime() + 1u));
+    return ! DxUi::CaretClockAccess::Shown(host, field);
+}
+// A panel put back on its host by a request made as its field leaves: the field has not left, and stays as it was.
+inline void TestPanelPutBackAsItLeavesKeepsItsCaret(GraphicsFixture& gpu)
+{
+    std::string failures;
+    bool blinks    = false; // of a field that nothing moves; a system whose caret does not blink shows it steady in both
+    size_t request = 0u;
+    for (bool moves = false; request < 16u; moves = true)
+    {
+        Scene scene(gpu);
+        DxUi::ControlHost& host = scene.view.Controls();
+        auto* const moved       = scene.Branch<MovedPanel>();
+        auto* const field       = moved->AddChild<DxUi::TextField>();
+        field->SetBounds(D2D1::RectF(0.0f, 0.0f, 100.0f, 30.0f));
+        scene.Settle();
+        host.SetFocusControl(field);
+        scene.Settle();
+        if (! moves)
+        {
+            blinks = CaretBlinks(host, *field);
+            continue;
+        }
+        scene.act   = [&] { moved->PropagateHost(&host); };
+        scene.pass  = request;
+        scene.armed = true;
+        moved->PropagateHost(nullptr);
+        const bool ran = ! scene.armed;
+        scene.armed    = false;
+        scene.act      = nullptr;
+        if (! ran)
+            break;
+        if (! StandsWholeOn(*moved, &host) || CaretBlinks(host, *field) != blinks)
+            failures += " " + std::to_string(request + 1u);
+        ++request;
+    }
+    std::cout << "attach, a panel put back as it leaves: " << request << " requests, the caret blinks " << blinks << "\n";
+    Check(request > 0u && request < 16u, "the panel that leaves makes a request, and an end of them");
+    Check(failures.empty(), ("a panel put back as it leaves is whole, with its caret; the requests:" + failures).c_str());
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -1081,6 +1126,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestRequestOfClearChildrenDestroysTheHost", &TestRequestOfClearChildrenDestroysTheHost},
     {L"TestTransitionEndsWhenThePageHostGoesStraightToAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, false); }},
     {L"TestTransitionEndsWhenItsPagePutsThePageHostOnAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, true); }},
+    {L"TestPanelPutBackAsItLeavesKeepsItsCaret", &TestPanelPutBackAsItLeavesKeepsItsCaret},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 
