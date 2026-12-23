@@ -17,6 +17,7 @@
 #include "Controls.Tests.TextInputSyncOnce.h"
 #include "Controls.Tests.VideoMemory.h"
 #include "Controls.Tests.WindowFrameVerifier.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.Typography.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.PerformanceCapture.h"
@@ -6204,6 +6205,71 @@ void TestWindowHostRestoreFromMinimizeRearmsSuspendedAnimation()
     Require(window.Host().DebugHasActiveAnimationSubscription(), "SIZE_RESTORED re-arms a suspended animation for an effectively visible host");
 }
 
+// A window that other windows only cover is shown: with every present reporting DXGI_STATUS_OCCLUDED, a page change of a PageHost
+// and of a TabControl made after such a present animates as in a window in view, and lands. The status is given to the host by the
+// present's test seam; no second window is made.
+void TestWindowHostPageChangesAnimateWhileOccluded()
+{
+    using namespace DxUi;
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    WindowHost& host    = window.Host();
+    ThemePalette theme  = host.GetTheme();
+    theme.reducedMotion = false;
+    host.SetTheme(theme);
+    auto root         = std::make_unique<Panel>();
+    auto* const pages = root->AddChild<PageHost>();
+    pages->SetBounds(D2D1::RectF(0.0f, 0.0f, 140.0f, 160.0f));
+    const auto makePage = [](const wchar_t* text)
+    {
+        auto page = std::make_unique<Panel>();
+        page->AddChild<Button>(text)->SetBounds(D2D1::RectF(10.0f, 20.0f, 120.0f, 50.0f));
+        return page;
+    };
+    pages->SetPage(makePage(L"First"));
+    auto* const tabs = root->AddChild<TabControl>();
+    for (const wchar_t* title : {L"One", L"Two"})
+        tabs->AddTab<Panel>(title)->AddChild<Button>(title)->SetBounds(D2D1::RectF(160.0f, 60.0f, 280.0f, 90.0f));
+    tabs->SetBounds(D2D1::RectF(150.0f, 0.0f, 300.0f, 160.0f));
+    host.SetRoot(std::move(root));
+    Require(TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{320, 200}), "the scene is shown off-screen without activation");
+    constexpr uint64_t kStartMs = 1'000'000u;
+    host.DebugSetAnimationClockForTest(kStartMs);
+    host.DebugSetAnimationClockOwnsWakesForTest(true);
+    const auto restore = wil::scope_exit([&host]() noexcept
+    {
+        DxUi::Detail::SetNextPresentResultForTest(S_OK);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    window.PumpMessages();
+    const auto paintCovered = [&]
+    {
+        Require(AwaitFrameCreditForTest(host), "the window has a frame credit");
+        DxUi::Detail::SetNextPresentResultForTest(DXGI_STATUS_OCCLUDED);
+        host.Invalidate();
+        Require(UpdateWindow(window.Hwnd()) != FALSE && host.DebugGetLastPresentResult() == DXGI_STATUS_OCCLUDED, "the present reports a covered window");
+    };
+    paintCovered();
+    static_cast<void>(host.DebugAnimationTickForTest(kStartMs));
+    paintCovered();
+
+    pages->SetPage(makePage(L"Second"));
+    tabs->SetSelectedIndex(1u);
+    Require(pages->HasActiveTransition(), "a PageHost's page change animates in a covered window");
+    Require(PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u, "a TabControl's page change animates in a covered window");
+    size_t pageFrames = 0u, tabFrames = 0u;
+    for (uint64_t elapsed = 16u; elapsed <= 1'600u && (pages->HasActiveTransition() || PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u); elapsed += 16u)
+    {
+        host.DebugSetAnimationClockForTest(kStartMs + elapsed);
+        static_cast<void>(host.DebugAnimationTickForTest(kStartMs + elapsed));
+        paintCovered();
+        pageFrames += pages->HasActiveTransition() ? 1u : 0u;
+        tabFrames += PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u ? 1u : 0u;
+    }
+    std::cout << "  page changes in a covered window: " << pageFrames << " frames of the PageHost's, " << tabFrames << " of the TabControl's\n";
+    Require(pageFrames >= 3u && tabFrames >= 3u, "both page changes go on over several covered frames");
+    Require(! pages->HasActiveTransition() && PageTransitionAccess::TabPagePictureBytes(*tabs) == 0u, "both land in the covered window");
+}
+
 void TestWindowHostApplicationVisibilitySuspendsNativePresentation()
 {
     using namespace DxUi;
@@ -8602,6 +8668,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestNativeMenuConversionKeepsAmpersandsForThePopupToDecode);
     DXUI_RUN_TEST(TestWindowHostHiddenAnimationTickDropsSubscriptionUntilShown);
     DXUI_RUN_TEST(TestWindowHostRestoreFromMinimizeRearmsSuspendedAnimation);
+    DXUI_RUN_TEST(TestWindowHostPageChangesAnimateWhileOccluded);
     DXUI_RUN_TEST(TestWindowHostApplicationVisibilitySuspendsNativePresentation);
     DXUI_RUN_TEST(TestWindowHostVisibilityChangedDuringPaintRequiresFreshFrame);
     DXUI_RUN_TEST(TestNoninteractiveWindowActivationBlockerRejectsFocusStealing);
