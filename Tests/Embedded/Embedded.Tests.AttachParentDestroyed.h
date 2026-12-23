@@ -1093,6 +1093,76 @@ inline void TestPanelPutBackAsItLeavesKeepsItsCaret(GraphicsFixture& gpu)
     Check(failures.empty(), ("a panel put back as it leaves is whole, with its caret; the requests:" + failures).c_str());
 }
 
+// Ticks the view until it asks for nothing: a control that joins with a tick asked elsewhere is then the first to ask it for one, and
+// that request reaches the application too.
+inline void Quiet(Scene& scene)
+{
+    uint64_t now = scene.view.Controls().GetAnimationTickMs();
+    scene.Settle();
+    for (int turn = 0; turn < 8 && scene.view.Controls().DebugGetTickRequestCountForTest() != 0u; ++turn)
+        AdvanceView(scene, now, 1000u);
+    Check(scene.view.Controls().DebugGetTickRequestCountForTest() == 0u, "a view at rest asks for no tick");
+}
+// How a PageHost with a transition running goes straight from one host to another.
+enum class StraightMove : uint8_t
+{
+    HoldsRetiredPage,  // its panel stays on the next host when it is told to be on none; a retarget kept a page
+    HoldsOutgoingPage, // the same, with the page that leaves alone
+};
+// Each request of the host that is joined destroys the host that is left, while the PageHost joins: the transition has ended before
+// its page joins, and no page of it is left on the destroyed host (a read of freed memory under the sanitizer).
+inline void TestHostLeftGoesAsThePageHostJoinsAnother(GraphicsFixture& gpu, StraightMove move)
+{
+    DxUi::Detail::SetPageSnapshotBudgetForTest(1000u); // the page that leaves is painted live, so a retarget keeps it
+    const auto budget = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+    std::string failures;
+    size_t request = 0u;
+    for (; request < 32u; ++request)
+    {
+        Scene other(gpu);
+        DxUi::ControlHost* const joined = &other.view.Controls();
+        auto left                       = std::make_unique<Scene>(gpu);
+        auto* const middle              = left->Branch<DxUi::Panel>();
+        auto* const holder              = middle->AddChild<MovedPanel>();
+        auto* const pages               = holder->AddChild<DxUi::PageHost>();
+        holder->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
+        pages->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+        std::vector<std::weak_ptr<int>> leaving;
+        for (size_t page = 0u; page < (move == StraightMove::HoldsOutgoingPage ? 1u : 2u); ++page)
+        {
+            pages->SetPage(std::make_unique<Family>());
+            leaving.push_back(DxUi::GetControlLifetimeToken(*pages->GetPage()));
+            left->Settle();
+        }
+        auto last          = std::make_unique<WalkedPanel>(0u);
+        auto* const walked = last.get();
+        pages->SetPage(std::move(last));
+        left->Settle();
+        const auto alive = [](const std::weak_ptr<int>& page) noexcept { return ! page.expired(); };
+        Check(pages->HasActiveTransition() && std::ranges::all_of(leaving, alive), "a PageHost that goes straight to another host holds the pages that leave");
+        bool joinedEarly     = false;
+        walked->hook->onJoin = [&] { joinedEarly = pages->HasActiveTransition(); };
+        Quiet(other);
+        other.act                                  = [&left] { left.reset(); };
+        other.pass                                 = request;
+        other.armed                                = true;
+        holder->instead                            = joined;
+        const std::unique_ptr<DxUi::Control> taken = left->root->TakeChild(0u);
+        other.armed                                = false;
+        other.act                                  = nullptr;
+        const bool whole                           = DxUi::AssignAccess::Host(*pages) == joined && pages->GetPage() == walked && StandsWholeOn(*walked, joined);
+        if (joinedEarly || ! whole || pages->HasActiveTransition() || std::ranges::any_of(leaving, alive))
+            failures += " " + std::to_string(request + 1u);
+        holder->instead = nullptr;
+        holder->PropagateHost(nullptr);
+        if (left)
+            break;
+    }
+    std::cout << "attach, the host left destroyed as a PageHost joins another (" << static_cast<int>(move) << "): " << request << " requests\n";
+    Check(request > 0u && request < 32u, "the host that is joined makes a request, and an end of them");
+    Check(failures.empty(), ("a PageHost that goes straight to another host ends its transition before its page joins; the requests:" + failures).c_str());
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestAddChildLetsTheApplicationDestroyTheParent", &TestAddChildLetsTheApplicationDestroyTheParent},
     {L"TestAttachedSubtreeCallbackDestroysTheParent", &TestAttachedSubtreeCallbackDestroysTheParent},
@@ -1127,6 +1197,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTransitionEndsWhenThePageHostGoesStraightToAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, false); }},
     {L"TestTransitionEndsWhenItsPagePutsThePageHostOnAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, true); }},
     {L"TestPanelPutBackAsItLeavesKeepsItsCaret", &TestPanelPutBackAsItLeavesKeepsItsCaret},
+    {L"TestHostLeftGoesAsAPageHostWithARetiredPageJoins",
+     [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsRetiredPage); }},
+    {L"TestHostLeftGoesAsAPageHostWithAnOutgoingPageJoins",
+     [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsOutgoingPage); }},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
 

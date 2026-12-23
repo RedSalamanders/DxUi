@@ -2696,8 +2696,10 @@ void PageHost::PropagateHost(ControlHost* host) noexcept
             _transitionState.reset();
         return true;
     };
-    // Before a page joins the next host: the pages that leave go off the host they are still on, and join no other.
-    if (host && leaves && standsOnHost() && ! endTransition())
+    // Before a page joins the next host: the pages that leave go off the host they are still on, and join no other. The PageHost may
+    // have reached that host before them, in a change that is still running: the host they are on is then being destroyed.
+    const auto standsElsewhere = [host](const Control* page) noexcept { return page && page->_host && page->_host != host; };
+    if (host && standsOnHost() && (leaves || standsElsewhere(_outgoingPage.get()) || standsElsewhere(_retiredPage.get())) && ! endTransition())
         return;
     if (standsOnHost())
     {
