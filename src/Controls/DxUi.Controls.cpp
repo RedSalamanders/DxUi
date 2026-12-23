@@ -13241,9 +13241,9 @@ bool TabControl::TravelLiftedTab() noexcept
         return ReleaseLiftedTab();
     const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
     lifted.travel.Snap(from);
+    // A probe gets no field to read later: it goes with the picture, before the block that a probe is told to forget.
     lifted.travel.Retarget(0.0f, Detail::MotionToken::SpringSpatial, nowUs, Detail::HostMotionPolicy(*host));
-    Detail::NoteMotion(
-        *this, &lifted.travel, &lifted.travel, Detail::MotionToken::SpringSpatial, nowUs, lifted.travel.IsAtRest(), Detail::MotionFieldKind::Scalar);
+    Detail::NoteMotion(*this, &lifted.travel, nullptr, Detail::MotionToken::SpringSpatial, nowUs, lifted.travel.IsAtRest(), Detail::MotionFieldKind::Scalar);
     if (lifted.travel.IsAtRest())
         return ReleaseLiftedTab();
     // Its frames, as the reorder glide asks its own: held while the control cannot be seen, and woken once at the settle instant
