@@ -3588,46 +3588,122 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               right, and the cost small (one thread-local read at each host change of a control, a push and a pop for
               each real change and each walk, no allocation, nothing per paint, tick or pointer move). Its points, the
               first two confirmed by the conductor in the code, with a fourth worker since 23 December 2026:
-              - [ ] Medium, NEW: destroying the host a panel has left can cancel the panel's running move to another
+              - [x] Medium, NEW: destroying the host a panel has left can cancel the panel's running move to another
                 host. The panel leaves host A; a child's detach shows it in another view; while it joins that view, a
                 request of the view destroys A; A's end finds the panel's outer walk, sees it on no host yet and tells
                 it "no host", which ends the move in progress: the panel is the other view's root with no host, a dead
                 view. The same cancels a move to no host (`TakeChild` then returns a child still on its host). Before
                 these commits the sequence read freed memory, so it is better, but the fragment's "ends where it was
-                told last" is false there.
+                told last" is false there. Corrected by the fourth worker (below).
               - [ ] Medium, OLDER: a `PageHost` that goes directly from one host to another keeps its retired page, and
                 its snapshots, on the first: its walk moves the current and the outgoing page and ends the transition
                 only when it leaves to no host. The first host, destroyed later, is read at the release of the retired
-                page.
-              - [ ] Medium, OLDER, seen by the worker too: `Panel::ClearChildren` holds every child out of the tree in
+                page. Corrected in part by the fourth worker: the transition now ends at a direct change. The third
+                review found the retired page still left on the first host when that host dies during the join (below).
+              - [x] Medium, OLDER, seen by the worker too: `Panel::ClearChildren` holds every child out of the tree in
                 a local list; if the first child's detach destroys the host, the next child's detach reads it. A
                 certain read of freed memory on a public, common call (`FlexPanel`, `ScrollPanel` and `TabControl` go
-                through it).
+                through it). Corrected by the fourth worker (below).
               - [ ] Medium, NEW, the texts: "the new page follows it" is false while a transition is running (the
                 `PageHost`'s own detach ends the transition and the page is then refused and destroyed), in the
                 specification, the guide and the upgrade notes; "None of the pages the `PageHost` holds ... is then
                 left on that host" is false for the retired page; the fragment's "This holds for every panel" and "is
                 not read again" are too strong (`ClearChildren`, `ControlHost::SetRoot`), and it describes what the
                 hosting guide forbids, a callback that destroys its own host: to be said as hardening, not as a
-                permission.
+                permission. Reworded by the fourth worker, in two commits; two sentences are still false or too strong
+                (the third review, below).
               - [ ] Low, NEW: a control can end ON the host it joins without the rest of its join (the count of
                 controls whose hit testing the host cannot see, the preparation marks, the measure invalidation) when
                 its pending tick request runs application code that takes its container out and back. The count and the
-                marks are to come first, the tick request last.
+                marks are to come first, the tick request last. Not made by the fourth worker: its test of the order
+                passed on the unchanged code, in one case only. The third review reads the same gap when the host left
+                dies after the arrival (below).
               - [ ] Low, NEW: the branch "it stays on the host it was leaving" gives back the visual preparation and
                 one tick, not the caret clock nor a rich title tooltip, and no test reaches it. An override that
                 swallows the re-entrant "no host" call keeps a pointer to the destroyed host, which that branch then
-                reads.
+                reads. The caret is given back by the fourth worker and a test reaches the branch; the rich title
+                tooltip is not given back (its text and its owner are erased by then); the override that swallows the
+                detach is not made.
               - [ ] Low, OLDER: `ControlHost::SetRoot` is not protected when the host is destroyed while the new root
                 joins; the library overrides that read the control after their base call (the earlier review's point,
                 now verified by reading: `ColorPicker`, `ProgressBar`, and the sites of `TagPicker`, `MenuBar`,
                 `ComboBox`, `TextField`, `Grid` and `Tree` that release a motion at the next tick);
                 `ScrollPanel::ApplyScrollMotion` reads its extent after a repaint request and before its lifetime
-                check.
+                check. Not made by the fourth worker.
               - Suspected only: a scroller released from a host's end stops its fling against another clock (after an
                 embedded host's detach). Reached by no test: the "stays" branch, the release of a walk whose container
                 stands on another live host, a native window host (every test is on the embedded host), a retired page
                 moved between two hosts; the second pass of `AttachPagesWhole` probably has no test left.
+            - [ ] Built by a fourth worker and picked onto this branch on 23 December 2026, six commits (`2eb3bef5e`,
+              `d9167e1fe`, `b4dc2c461`, `b6d789dc9`, `06e194f1d`, `2882b6738`: "Keep a control's move to another host
+              when the host it left is destroyed", "Take the children a panel is clearing off a host that is destroyed
+              meanwhile", "End a PageHost's transition when it goes from one host straight to another", "Give a control
+              that stays on the host it was leaving its caret back", "Say what a host change survives and what it does
+              not", "Name the callback that may not destroy its view"); the six apply with no conflict and change no
+              public function. How: a destroyed host sends a container's walk to the host the container's running move
+              is joining, else to where the container stands; a walk also records the children it holds out of the tree
+              itself (one more pointer on the stack); a `PageHost` that changes host ends its transition, its leaving
+              pages gone before the current page joins; the "stays" branch restarts the caret. Read by the conductor in
+              the worker's logs: on the code before, two tests read freed memory under the sanitizer (`ClearChildren`)
+              and five fail a check by name. The worker ran the suites on its third commit only (Debug `Animation`,
+              `WindowHost`, `NewControls`, `Control`; the seven embedded groups in Debug and under the sanitizer;
+              Release in part) and the seven groups on its last code; its two first commits were built with later tests
+              present. The conductor's own run on `a13a58bc7` in Debug on 23 December 2026, with five workers building,
+              passes: the suites `Animation`, `WindowHost`, `NewControls`, `Control`, `Accessibility` and `TextField`
+              whole, and the embedded groups for page transitions, a parent destroyed during an attach, the panel
+              glide, the `Expander`, the control motion catalog, unseen motion and animation requests, each with exit 0
+              and no failed line. The `Tree` suite stopped in that run at a test of the motion fixture, for a fault of
+              a test fixture that an earlier part of the gate introduced (recorded with the gate, corrected since); it
+              is run again whole with the next picks. OWED: Release and the sanitizer in the proof round.
+              - What an application can see: a move to another view, or a removal, completes when the host left first
+                is destroyed; `ClearChildren` no longer reads a destroyed host and every child is told that it left; a
+                `PageHost` that goes straight to another host lands its transition there; a transition the application
+                starts on the new host while the old detach is still returning is no longer ended by that detach; a
+                focused field put back as it leaves keeps blinking; a page attached during a running transition is
+                refused (read in the code, said in the texts, no test).
+              - Not made by the fourth worker, in its order: `ControlHost::SetRoot` with the host destroyed while the
+                new root joins; an override that swallows the detach; the join's order (the tick last); the library's
+                overrides that read the control after their base host change; `ScrollPanel::ApplyScrollMotion`, a test
+                on a native window host; the second pass of `AttachPagesWhole`. Not read: the retired root of the
+                active paint tree, the popups' and the menus' contents. Branches no test reaches: a held child
+                destroyed by its own detach; a move whose control is gone; a leaving page that starts another
+                transition or destroys the `PageHost`; the caret's second lifetime check.
+            - [ ] A third independent review by reading (23 December 2026, nothing built or run) said "integrate with
+              follow-up": the walk, the held children and the transition's order hold in the ordinary cases (no child
+              attached twice, none leaked or destroyed twice); no regression in an add, a removal, a clear, a page
+              change or a window that closes; nothing is added to a paint, a tick or a layout pass and nothing is
+              allocated; all seven new tests fail on the code before for the reason they name. Its points, not yet
+              checked by the conductor in the code, with a fifth worker since 23 December 2026:
+              - [ ] Medium, the dangling page is OLDER and its correction incomplete: a `PageHost` that holds a retired
+                page goes straight from A to B; once it has arrived on B, the join's animation request reaches the
+                application, which destroys A; A's end calls the `PageHost` again for B, where nothing "leaves", so the
+                transition is not ended and the retired page stays on A; the outer call then takes the retired page off
+                A, which is freed. It needs B to notify twice in one join (an application that prepares inside the
+                callback, which the guide forbids and the tests' own scene does). No override is needed: a panel put on
+                B by its first child's detach sends a later `PageHost` child straight from A to B. To build: end the
+                transition also when the outgoing or the retired page stands on another host; a test that destroys A at
+                each request of B.
+              - [ ] Low, NEW: the caret can be given to a field that no longer has the focus (the application puts the
+                leaving field's panel back and focuses another field in the same request; the restart then takes the
+                caret from the focused field, whose caret stops blinking). `ClearChildren` reaches it. To build:
+                restart only for a focused control when the caret clock has no owner.
+              - [ ] Low, NEW: a child that `ClearChildren` holds and that is destroyed inside its own detach is read if
+                the host is destroyed next (its lifetime token; it needs an owned control deleted by the application).
+                To build: the walk records the leaving child's lifetime and skips an expired slot.
+              - [ ] Low, OLDER: when the host left dies after the control has arrived on the next, the move is marked
+                superseded and the rest of the join is skipped (the hit controls not reported, the preparations, the
+                measure request). To build: an arrived move is not superseded when only the host it left died.
+              - [ ] Low, texts: "ends its transition before a page of it joins the next host" and "None of the pages
+                the `PageHost` holds… is then left on that host" are contradicted by the first point; "a control on its
+                way to another host still ends there" is too strong alone (the host that dies must be neither the one
+                it leaves nor the one it joins).
+              - [ ] Tests: the caret test proves nothing where the caret does not blink (it must set the caret settings
+                seam) and has never run in Release; neither transition test destroys A during the join; not reached:
+                the focus moved during the put-back, a `PageHost` that goes direct as a later sibling, a leaving page
+                that moves the `PageHost` to a third host.
+              - The conductor's choice, to tell the developer: these corrections are one condition or a few lines each,
+                as the review names them; the conductor reads the fifth worker's diff itself and asks no fourth review
+                for them.
             - Left by that worker, stated: the general case in `Panel::PropagateHost` outside `PageHost` (a control
               that destroys the host while its siblings are being attached or detached; the new repair walks an attach
               and has the same exposure); a `PageHost` moved once more during the repair's second pass can still leave
@@ -4059,6 +4135,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           requests, render effects, the panel glide, the `Expander` and the High Contrast colours, each with exit 0 and
           no failed line. Release and the sanitizer are owed to the proof round. OWED: Release and the sanitizer in the
           proof round, and the whole `Embedded` program.
+          - [x] A fault of that part's fixture commit, found by the conductor's run on `a13a58bc7` on 23 December 2026
+            and corrected (`66a81c1c1`, "Reduce motion in the motion fixture only for its two reduced variants"): the
+            fixture's scene turned reduced motion on for every variant not named "default", so the two tests that build
+            their own "scaled" variant of it (the `Tree`'s nominal text box, on a window in the `Tree` suite and on the
+            embedded host in the tree data paths) saw the rows land at once and failed ("50 frames, 1 moving", where 16
+            are required). The library is not concerned. Neither the worker nor the conductor had run the `Tree` suite
+            or the tree data paths after that part: the conductor's lesson is to run every suite that uses a fixture
+            when the fixture changes. The scene now reduces motion for its variants `reduce` and `remove` only.
         - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the tick's
           correction is right on every path it read (no tick that is needed is lost; nothing of the control is read
           after the repaint request). Its points, the three first confirmed by the conductor in the code (for the
@@ -4207,18 +4291,20 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             once, every state colour fade it found is covered, nothing changes in Light or Dark, no repaint is lost, no
             colour can stay between its ends, and the catalog is at least as strict as before. Its points, with a third
             worker since 23 December 2026:
-            - [ ] Low, new: a `TagPicker` hovered through its inner box learns of it in its paint, draws the landed
+            - [x] Low, new: a `TagPicker` hovered through its inner box learns of it in its paint, draws the landed
               look and still asks one tick and one more identical frame, in High Contrast under full motion and under
-              `Reduce`: against "a change that lands asks no tick".
-            - [ ] Low, new, texts: the controls specification still says the `MenuBar`'s highlight moves in High
+              `Reduce`: against "a change that lands asks no tick". Corrected by the third worker (below).
+            - [x] Low, new, texts: the controls specification still says the `MenuBar`'s highlight moves in High
               Contrast (it lands); the new clause "one landing per field" is too strong for the lists, which make one
               landing per change or per row; private comments of the public header, fourteen component pages of the
               design system, two comments of the `Grid` and the `Tree` and one fragment of this branch still say or
-              imply that only the focus lands there.
+              imply that only the focus lands there. Corrected by the third worker in nineteen files (below); one page
+              is still short (the `ColorSwatch` page omits the press, which lands too).
             - [ ] Low, new, tests: the `TagPicker`'s inner hover in High Contrast; a turn of the theme AWAY from High
               Contrast in flight (a travel then gets its in-between colours back for the rest of the travel: cosmetic,
               to say in the text); the releases of the `Toggle`, `Checkbox` and `RadioButton` press rows; the token of
-              the travel a release starts.
+              the travel a release starts. Made by the third worker: the `TagPicker`'s inner hover. Not made: the three
+              others, and the temporary faults asked above (its fourth commit, tests only, was not started).
             - [ ] Low to medium, OLDER (since the first import, on `main` too), the cause verified by the review: a
               control loses its hover after a click on a window. The host releases its own capture at the button's
               release and its handler of the capture change ends the hover whatever took the capture; nothing hovers
@@ -4226,7 +4312,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               click with the pointer still on it; in High Contrast it now drops in one frame instead of fading. No text
               says it is intended. The conductor's choice, to tell the developer: corrected with the follow-up as a
               commit of its own (the hover is resolved again at the pointer's place when the host's own release ends
-              the capture), with the catalog's count of landings at a release brought to what is then true.
+              the capture), with the catalog's count of landings at a release brought to what is then true. Built by
+              the third worker as a commit of its own ("Keep a control hovered when a click ends under a pointer that
+              has not moved", on its branch `pm2/high-contrast-colors-land-3`) and HELD by the conductor: it is NOT on
+              this branch. An independent review of it (below) found three medium points, and it changes the window
+              host's hover for every application. Whether it is finished here or in a later plan waits for the
+              developer's answer on older faults.
             - [ ] Older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered `TextField`
               or `ComboBox` mixes its border and its fill a little toward the focus and hover colours). The rule was
               decided for fades, and the follow-up words its text for changes.
@@ -4242,6 +4333,55 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 halo, the `Checkbox`'s and the `RadioButton`'s indicator borders, the tooltip's border, and the
                 palette's own hover fills, which are the focus colour at an opacity). The worker lists them, changes
                 none, and the list becomes a question to the developer.
+          - [ ] Built by the third worker and picked onto this branch on 23 December 2026, two of its three commits
+            (`cbe1d5315`, `f96ba0973`: "Land a TagPicker's inner hover in High Contrast without asking a tick", "Say
+            exactly what lands in High Contrast"); they apply with no conflict without the held one. The `TagPicker`'s
+            inner box now tells the picker of its hover last in its own hover change (an internal access, one private
+            friend line in the header); a change that lands is recorded as the picker's own hover is, and the paint
+            still writes no state. The same correction removes the same extra tick and the same redundant repaint
+            (22,820 pixels in the worker's log) under `Remove`. From a tag to the box the frame's hover lands off, then
+            on: two landings, one frame, no tick. The texts say the rule for changes ("The rule is about changes, not
+            about looks at rest") and call no look at rest a known limit. Read by the conductor in the worker's logs:
+            the new `TagPicker` test fails on the code before. The conductor's own run on `a13a58bc7` in Debug on 23
+            December 2026, with five workers building, passes: the suites `Control`, `Accessibility`, `Animation`,
+            `NewControls`, `ComboBox`, `Theme`, `Tooltip` and `TextField` whole, and the embedded groups of the High
+            Contrast colours, the `TagPicker` frame (all of it), the control motion catalog, unseen motion and
+            animation requests, each with exit 0 and no failed line. OWED: Release and the sanitizer in the proof
+            round.
+            - The new `TagPicker` test checks the first frame, the ticks and the starts, not the count of landings (the
+              review). A sentence of the new texts rests on reading only: a theme turn away from High Contrast in
+              mid-travel gives the travel its in-between colours back.
+          - [ ] The hover kept after a click, HELD (see above). An independent review by reading (23 December 2026,
+            nothing built or run) said "integrate with follow-up": the flag that marks the host's own capture release
+            cannot go stale, no real input state is read (the last message's state is used), the host, the window and
+            the controls are tested again after each call that can run the application, and the motion catalog is not
+            weaker (a release expects exactly its landings on both hosts). Its points, none checked by the conductor in
+            the code yet:
+            - [ ] Medium, new: a hover change that the leaving control's own callback interrupts counts as done. Press
+              on A, release over B; A's hover callback changes a visibility, bounds or the tree; the hover update
+              returns early with A still recorded as hovered, and the handler skips its cleanup: A gets no mouse-leave,
+              B is not hovered, and the next move tells A that its hover ended a second time. Before, the hover ended
+              completely.
+            - [ ] Medium, new effect, read and not reproduced: a touch tap that reaches the host as promoted mouse
+              messages (an application whose window procedure does not forward the pointer messages) can leave the
+              control hovered after the finger lifts. Contacts the host routes itself are safe.
+            - [ ] Medium, new, a test: the test of a capture taken by another window keeps the button down in its three
+              cases, so the conditions "the host's own release" and "no other window" could be dropped and it would
+              still pass.
+            - [ ] Low, new on a window: the `Tree`'s hovered row stays where a reorder drag began, away from the
+              pointer, until a move (the leave at the release used to clear it); the same for the `Grid`'s hovered
+              column after a header reorder or a column resize. A `TabControl` close button: the release no longer
+              clears the hovered tab and a removal does not adjust it, so the tab that takes the index looks hovered. A
+              `Button` that its click moves stays hovered away from the pointer; one whose click opens a drop-down or a
+              modal dialog keeps its hover until Windows reports the leave. Suspected: a release over a child window
+              that covers the client area.
+            - [ ] Low, texts of the held commit: the hover ends "on `WM_CANCELMODE`" is false without a capture; "when
+              a touch or pen contact lifts" is false for the promoted tap; the fragment's "hovered at once, without
+              waiting for a move" is false for a `ScrollPanel`'s child, a row or a tab, and "stays hovered while the
+              pointer is still on it" is too strong.
+            - In the worker's log on the code before, the line of a third failing test ("a pressed finger hovers its
+              control") comes from a check that the final test no longer holds: no log shows the added touch check
+              passing before the change. Two of the new tests are guards (they pass on the code before).
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
@@ -4919,12 +5059,33 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - [x] Decided by the developer on 23 December 2026 ("Yes, ignore it"): while a `Grid` column edge or a scroll
             thumb is dragged with the left button, the release of the right button no longer ends the drag; only the
             left release ends it, as in the other controls.
-            - [ ] To build, by a small worker: today a right release cancels EVERY pointer gesture of the `Grid` (one
-              condition of `Grid::OnMouseUp`), whatever button began it. The conductor's reading, to tell the
-              developer: the rule is applied to the `Grid`'s other left-button gestures too (a header press, a header
-              reorder drag, a cell or row press), and a gesture that the right button began is still ended by the right
-              release. Tests on a window with sent messages; the texts. The worker also lists every other control whose
-              right release ends a left-button gesture, and changes none.
+            - [x] Built by a worker and picked onto this branch on 23 December 2026 (`4c1fbd329`, `b9596c445`: "Leave a
+              Grid gesture alone when another mouse button is released", "State that a Grid gesture ends with the left
+              button's release"): `Grid::OnMouseUp` returns at once for the right button, before any gesture code, as
+              the `TabControl` does. Before, a right release cancelled EVERY pointer gesture of the `Grid` (one
+              condition), whatever button began it; so the rule now holds for a column resize, both thumb drags, a
+              header press and a header reorder drag. No gesture begins under the right button, and a cell or row press
+              has no gesture (it acts at the press), so nothing changed there. Six tests on a window with sent
+              messages; five fail by name on the code before and the sixth guards the plain right click (the same
+              selection, the same menu request). The conductor's own run on `a13a58bc7` in Debug on 23 December 2026,
+              with five workers building, passes: the suites `Grid`, `Control`, `Accessibility`, `Animation` and
+              `WindowHost` whole, and the embedded group of the `Grid`'s rows glide; the quick checks pass. The `Tree`
+              suite stopped in that run at a test of the motion fixture, for a fault of a test fixture that an earlier
+              part of the gate introduced (recorded with the gate, corrected since); it is run again whole with the
+              next picks. OWED: the whole suite under the sanitizer in the proof round (the worker ran the six tests
+              there, and `Grid` whole in Debug and Release).
+              - What an application can see: a left drag or a header press outlives a right click and its left release
+                gives the whole result; `Grid::OnMouseUp` answers false, not true, for a right release during a drag; a
+                right click no longer clears a left gesture whose own release never arrived (a lost capture still ends
+                it).
+              - [ ] Open, to put to the developer: a right PRESS over a row during a left drag still selects that row
+                and asks for its context menu, and a real menu takes the capture and so ends the drag. The `TabControl`
+                ignores that press. The decision named the release, so the press is left as it was.
+              - The worker's reading of every other control, nothing changed: the `Tree` cancels a row press, a reorder
+                drag and a single-click invoke at a right release, and already at the right press, as its specification
+                asks; the menu popup ends a scroll thumb drag at either button's release, and a right release over a
+                slider item invokes the stop under the pointer (read in the code, no menu suite run); every other
+                control leaves a left gesture alone.
         - [ ] Built by a fourth worker and picked onto this branch on 23 December 2026, five commits (`0246295e9`,
           `98c7ae684`, `648857e4f`, `d9eb86f4c`, `dd5294d9c`: "Start no tab gesture on a tab that is hidden or gone
           once the press has run the application", "Do nothing at a release whose own capture message disabled or hid
