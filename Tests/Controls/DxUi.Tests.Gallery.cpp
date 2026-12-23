@@ -679,7 +679,7 @@ struct GalleryDraggedTabCapture
 // Each of these tiles shows one motion of a control at half its progress, in a host of its own. The gallery's themes remove
 // motion, which lands every change at once, so the host's theme plays motion in full; its animation clock is stopped, and the
 // motion probe holds what a paint samples at one half, so no time enters the picture. In High Contrast a colour lands at once
-// (W5.14): the tile shows the look after the change.
+// (W5.14), and so do the row looks of a list, a Tree and a Grid in rainbow mode: there the tile shows the look after the change.
 
 // A place in a moving part, named, with its colour before the change, held half way, and once the change has settled.
 struct GalleryMotionPoint
