@@ -17,8 +17,10 @@ at a viewport edge content is scrolled past; `MakeThemePalette` sets it to 0 (no
 the fades off in any theme. No fade is painted in high contrast whatever its value (a palette whose `highContrast` is set,
 hand-built ones included). It is the struct's last field, so positional initialisation of the fields before it is
 unchanged ([Scrolling feel](UI_InputAndAccessibility.md#scrolling-feel)).
-In high contrast a hovered `TextField` or `ComboBox` takes palette colours whole, with no mix: its fill stays `inputFill`
-and its border is the `text` colour ("Hovered fields in High Contrast" in [Controls and layout](UI_ControlsAndLayout.md)).
+In high contrast the hover of a `TextField` or `ComboBox` takes palette colours whole, with no mix: its fill stays
+`inputFill`; unfocused, the border of a `TextField` and of a Window or Edit box is the `text` colour, and focused it stays
+`focusStroke`; a Modern box draws no outer border and shows the hover by its drop button's border ("Hovered fields in High
+Contrast" in [Controls and layout](UI_ControlsAndLayout.md)).
 Outside high contrast, `MakeThemePalette` uses an alert pair the consumer supplies as given. In high contrast it uses
 the user's `text` on `windowBackground` for every severity, even when application alert colors were supplied. Severity
 remains available through labels and icons. Slider touch feedback uses the system Highlight (`selectionFill`), and
