@@ -32,6 +32,8 @@ implemented; an unticked item is not.
 `F1` first: it is the one a user sees, and it is already built. `F2` next (reads of freed memory, each reached only
 when an application destroys a host or moves a control inside a callback). `F3`, `F4` and `F7` wait for a decision.
 `F5` and `F8` are verified before anything is changed. `F6` is a test. `F9` goes with `F2`: one line and its test.
+`F10` to `F19` came from the reconciliation of the part 2 plan on 23 December 2026, which still listed them as open:
+`F10` is the one a user pays for at every focus move; `F18` waits for a decision; the others are low.
 
 ## Items
 
@@ -100,6 +102,10 @@ when an application destroys a host or moves a control inside a callback). `F3`,
   - [ ] Every test of a host change is on the embedded host: one on a native window host.
   - **Gate**: each point shown by a test under the sanitizer before its correction, or reported as read only with
     the reason no test can show it; no cost added to a paint, a tick, a layout pass or an ordinary add or removal.
+  - **Also here** (from the part 2 plan, 23 December 2026): the library overrides that use the control after their base
+    attach or detach ran application code (`ColorPicker`, `MenuBar`, `ProgressBar`, and the sites of `ComboBox`,
+    `TextField`, `TagPicker`, `Grid`, `Tree` and `MenuBar` that release a motion at the next tick without a lifetime
+    test); verified by a review by reading, not started.
 
 - [ ] **F3 A host destroyed inside the callback of an input it is dispatching.** Low. DECISION.
   - **Today**: the host reads itself after the control returns (the window host after the control's release handler;
@@ -158,6 +164,9 @@ when an application destroys a host or moves a control inside a callback). `F3`,
     states are made pure, or the derived colours stay.
   - **First step, whatever is decided**: the gallery's High Contrast sheets read colour by colour, so that the list
     above is checked in pictures.
+  - **Also here** (from the part 2 plan, 23 December 2026): the `Slider` touch halo has no test from pixels (the rule
+    is tested where the colour is resolved); in the gallery the rich text view's search highlight outline stays in the
+    selection fill.
 
 - [ ] **F8 A disabled `ComboBox` under the pointer shows its hover fill.** Low. To verify first.
   - **Read by the review of the hovered fields, not reproduced**: `ResolveComboBoxVisualStyle` gives a disabled
@@ -183,3 +192,63 @@ when an application destroys a host or moves a control inside a callback). `F3`,
     description.
   - **To check first**: what else of a container reads itself after its children are painted (the `Panel`'s own paint
     survived in the worker's run; other containers are not read).
+
+- [ ] **F10 A focus move or a hover change of the host repaints the whole view.** Medium.
+  - **Today, on `main` too**: `ControlHost::SetFocusControl` ends with an invalidation that names no control, on a
+    window host too, with or without a focus ring fade: every Tab key press or click that moves the focus is a whole
+    frame (seen on a window host: 1 present, none partial, a far control painted). The host's own hover change
+    (`PaintExtentAccess::AddHoverChange`) repaints the whole control the pointer enters or leaves (seen on a `Tree`).
+  - **First step**: find what else draws from the focus (a selection shown as inactive, a default button, a container
+    that shows the focus inside it), then name the two controls in the invalidation. Two tests of the part 2 branch
+    leave the focus fade out for this reason.
+
+- [ ] **F11 A `ComboBox` popup's change that lands repaints the whole view.** Low.
+  - **Today, as before part 2**: a highlight change that lands (reduced motion, High Contrast, a blurred material)
+    repaints the whole view, where one that fades repaints the popup alone. A narrower repaint was tried and taken
+    back: it made `TestAttachedComboBoxPopupMouseLeaveRestoresKeyboardHighlightedItem` fail (a popup never painted; the
+    cause was not found).
+  - **First step**: find that cause.
+
+- [ ] **F12 A Ctrl+click on a `Tree` with multiple selection copies the whole selection.** Low.
+  - **Today, older than the selection fade**: the toggle collects every visible row's id and copies the selection
+    several times: 57 allocations of about 3.46 MB for 100,000 selected rows (13 in Release), measured by a worker of
+    part 2.
+  - **First step**: a test that counts the allocations of one toggle, then the correction.
+
+- [ ] **F13 A `Grid`'s held want asks a wake that is already past.** Low.
+  - **Read, not shown by a test**: in `Grid::AdvanceRowAvailability`, a held want whose scroll offset no longer matches
+    asks a wake already past until the next paint. A test needs a fast scroll fixture.
+
+- [ ] **F14 UI Automation raises no bounds-changed event for rich elements.** Low.
+  - **Today, older than part 2**: a move of a `RichTextEditor` by a transform or a scroll raises the event for the
+    control's own fragment and the password reveal button only, not for its semantic and annotation elements: a client
+    that keeps their rectangles is not told (they are right when asked).
+
+- [ ] **F15 The `Grid`'s pending and failed texts publish nothing when they change.** Low.
+  - **Read in the code, not tested**: `Grid::SetPendingStateText` and `SetFailedStateText` store their text and publish
+    nothing, so a text changed while pending or failed rows are shown keeps the old accessible name until something
+    else publishes. The `Tree`'s setters are alike.
+  - **To decide first**: correct it, or state as the contract that the texts are set before rows are shown.
+
+- [ ] **F16 Tests that a resting pointer can disturb.** Low. Tests.
+  - **Not established**: `TestAttachedComboBoxSentMouseHoverAndOutsideDismiss` (suite `ComboBox`) shows its window at
+    120, 120 on the screen and requires the hovered list row after a move it delivers itself; a pointer resting inside
+    that rectangle may receive a real move when the host releases the capture. Not assessed: the tests of the
+    focus-taking `Menu` suite one by one, the `InteractiveLease` tests, and menus opened indirectly (a `MenuBar` opened
+    by a key).
+
+- [ ] **F17 `PageHost::SetPage` decides once whether it animates.** Low.
+  - **Today, older, and one callback wider with part 2**: the application code that `SetPage` runs afterwards (a
+    detach, a focus callback, the early landing that part 2 added) can turn the theme to `Remove`; a transition then
+    starts, asks one tick and is landed by it.
+  - **Correction**: read the form again after that code.
+
+- [ ] **F18 A resting `Button` cannot be told from its card in the light theme.** Low. A design decision.
+  - **Seen in the gallery's pictures, not new**: in the light theme a standard `Button` at rest has no fill or border
+    that the eye tells from the card under it (the tile `Button / Standard`).
+
+- [ ] **F19 The `MenuBar` activates at Space and Enter while Alt is held.** Low.
+  - **Today, on `main` too**: `MenuBar::OnKeyDown` ignores the modifiers. Part 2 corrected the same gap in the
+    `Button`, the `Toggle` and the `Expander` (the system keeps Alt+Space and Alt+F4).
+  - **Proof**: its keys belong to the menu suites, which take the keyboard focus: the developer's agreement is needed
+    to run them.

@@ -498,10 +498,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           of them whole; under the three blurred materials no fade and no frame asked.
         - [ ] Not done: the sanitizer, which the worker did not run (its budget); the frozen pictures
           in the gallery.
-        - [ ] Open: a change that lands (reduced motion, High Contrast, a blurred material) repaints
-          the whole view, as before this work, where a change that fades repaints the popup alone. The
-          worker's narrower repaint for a landing made
-          `TestAttachedComboBoxPopupMouseLeaveRestoresKeyboardHighlightedItem` fail (a popup never
+        - Moved to the plan of older faults (`F11`) on 23 December 2026, by the developer's decision on older faults.
+          Open: a change that lands (reduced motion, High Contrast, a blurred material) repaints the whole view, as
+          before this work, where a change that fades repaints the popup alone. The worker's narrower repaint for a
+          landing made `TestAttachedComboBoxPopupMouseLeaveRestoresKeyboardHighlightedItem` fail (a popup never
           painted; the cause was not found) and was taken back.
         - Landings: one for each row moved under the motion core's rule (reduced motion, hidden,
           disabled, before the first paint), one for the change under the popup's own rule (High
@@ -796,9 +796,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         it, and its lines read in both logs: 50,400 pixels for a change from one row to another, 25,200 to
         or from no row, 37,800 with a row half out of view, in the light and the dark theme; 921,600 (the
         whole view) when the pointer enters or leaves the `Tree`, the point left open below.
-      - [ ] Open, found by the worker: when the pointer enters or leaves the `Tree` as a control, the host's
-        own hover change (`PaintExtentAccess::AddHoverChange`) still repaints the whole `Tree`. Removing it
-        is a change of the host, for every control, not of the `Tree`.
+      - Moved to the plan of older faults (`F10`) on 23 December 2026, by the developer's decision on older faults.
+        Open, found by the worker: when the pointer enters or leaves the `Tree` as a control, the host's own hover
+        change (`PaintExtentAccess::AddHoverChange`) still repaints the whole `Tree`. Removing it is a change of the
+        host, for every control, not of the `Tree`.
       - [x] The second point, built by a second worker and on this branch since 20 December 2026
         (`36652b809`): the hover fill of the row left fades out and that of the row entered fades in under
         `spring.micro` (about 220 ms), each in one of four slots of the motion block with its item, as the
@@ -902,10 +903,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
             made with the three rows in view).
           - Checked by the conductor: the library change, read whole; the worker's kept logs; the quick
             checks on the merged tip.
-          - [ ] The brief was wrong on one point, and the rest of the cost is older than the fade: the
-            toggle itself allocates. A pointer's Ctrl+click on a `Tree` with multiple selection collects
-            every visible row's id and copies the selection several times: the 57 allocations of about
-            3.46 MB above (13 in Release) for 100,000 selected rows. Not corrected; not assigned.
+          - Moved to the plan of older faults (`F12`) on 23 December 2026, by the developer's decision on older faults.
+            The brief was wrong on one point, and the rest of the cost is older than the fade: the toggle itself
+            allocates. A pointer's Ctrl+click on a `Tree` with multiple selection collects every visible row's id and
+            copies the selection several times: the 57 allocations of about 3.46 MB above (13 in Release) for 100,000
+            selected rows. Not corrected; not assigned.
           - [ ] With a multiple selection, a change whose ids are not already collected (a plain click,
             the setter of one item, a removal through UI Automation) reads the rows around the view from
             the model once more, before the repaint reads them. Bounded by the view; a model that does not
@@ -1985,9 +1987,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         over-reports a run, a selected ready row far below the view was published as "Loading". It now cuts the run
         to the count asked, as the paint's cursor does
         (`TestAccessibilityGridRowStateCursorClampsAnOverReportedRun`).
-      - [ ] A held want whose scroll offset no longer matches asks a wake already past until the next paint
-        (`Grid::AdvanceRowAvailability`). Read again by the author of the corrections, not shown by a test (it
-        needs a fast scroll fixture), not changed.
+      - Moved to the plan of older faults (`F13`) on 23 December 2026, by the developer's decision on older faults. A
+        held want whose scroll offset no longer matches asks a wake already past until the next paint
+        (`Grid::AdvanceRowAvailability`). Read again by the author of the corrections, not shown by a test (it needs a
+        fast scroll fixture), not changed.
       - [x] The pulse step's repaint was not declared (found on 18 December 2026 by reading the code):
         `Grid::AdvanceRowAvailability` and the `Tree`'s same step gave their declaration
         `ReportsOwnAccessibilityChanges(*this)`, which is false for both controls, while their comment says that
@@ -2318,12 +2321,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
     6,972 and 6,972 of 48,000 pixels, 0 for the tick), and the window-host test passes in Release. In Debug the
     window-host test did not run in the conductor's round (the suite `Animation` stopped before it on a slow
     test's time limit, see "The window-host motion catalog" below); the worker ran it in Debug.
-  - [ ] Seen by the same worker, not corrected: a focus change repaints the whole view by itself
-    (`ControlHost::SetFocusControl` ends with an invalidation that names no control), on a window host too, with
-    or without a focus ring fade. Every Tab key press or click that moves the focus is a whole frame. Seen on a
-    window host: 1 present, none partial, a far control painted. Both new tests leave the focus fade out for
-    that reason. Older than part 2. A correction has to find first what else draws from the focus (a selection
-    shown as inactive, a default button, a container that shows the focus inside it).
+  - Moved to the plan of older faults (`F10`) on 23 December 2026, by the developer's decision on older faults. Seen by
+    the same worker, not corrected: a focus change repaints the whole view by itself (`ControlHost::SetFocusControl`
+    ends with an invalidation that names no control), on a window host too, with or without a focus ring fade. Every
+    Tab key press or click that moves the focus is a whole frame. Seen on a window host: 1 present, none partial, a far
+    control painted. Both new tests leave the focus fade out for that reason. Older than part 2. A correction has to
+    find first what else draws from the focus (a selection shown as inactive, a default button, a container that shows
+    the focus inside it).
 - [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
   same day; the second is a fault of its test and is corrected, the first waits for a decision.
@@ -2645,10 +2649,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
       tests of the delivery come after the paste test at which the suite `Embedded` stops, so the conductor
       ran their group alone (`--test-pointer-hit`) in Debug and in Release: exit 0, "embedded pointer move
       reaches its control once" passed. Not run by the conductor: the sanitizer.
-- [ ] UI Automation raises no bounds-changed event for rich elements: a move of a `RichTextEditor` by a transform
-  or a scroll raises the event for the control's own fragment and the password reveal button only, not for its
-  semantic and annotation elements, so a client that keeps their rectangles is not told (they are right when
-  asked). Older than this work. Not assigned.
+- Moved to the plan of older faults (`F14`) on 23 December 2026, by the developer's decision on older faults. UI
+  Automation raises no bounds-changed event for rich elements: a move of a `RichTextEditor` by a transform or a scroll
+  raises the event for the control's own fragment and the password reveal button only, not for its semantic and
+  annotation elements, so a client that keeps their rectangles is not told (they are right when asked). Older than this
+  work. Not assigned.
 - [ ] Thumb sizes at 150 and 175%.
 - [ ] Found while proving part 1 with the sanitizer (13 December 2026):
   - [x] The `Grid` asked its model from its pointer leave (`Grid::OnMouseLeave` (`src/Controls/DxUi.Grid.cpp:6948`))
@@ -2680,9 +2685,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
   anchors (this plan now anchors 16 open points to code). The reduced validation run before a push does not
   include these tests, and the workers skip the tooling tests: the WHOLE tooling list runs before a pull request is
   called ready.
-- [ ] `Grid::SetPendingStateText` and `SetFailedStateText` store their text and publish nothing: a text changed
-  while pending or failed rows are shown keeps the old accessible name until something else publishes (read in the
-  code, not tested). Set the texts before rows are shown; to correct or to state as the contract.
+- Moved to the plan of older faults (`F15`) on 23 December 2026, by the developer's decision on older faults.
+  `Grid::SetPendingStateText` and `SetFailedStateText` store their text and publish nothing: a text changed while
+  pending or failed rows are shown keeps the old accessible name until something else publishes (read in the code, not
+  tested). Set the texts before rows are shown; to correct or to state as the contract.
 - [x] A fault older than this plan, seen in the regenerated gallery and corrected in part 1 (14 December 2026): in a
   high-contrast theme, marks were drawn straight on the window in the selection fill or in a colour derived from it,
   which only promises that the selection text reads on it. With a dark selection colour on a black window they stood
@@ -2705,7 +2711,8 @@ and the tab drag picture. Two items that edit the same source file do not run at
   `WindowHost`), seen failing without the correction (one pixel on each side at 144 dpi) and passing with it. The
   gallery's theme sheets were regenerated: their menu pictures no longer carry the two extra pixels. With the
   correction the `Menu` suite passes whole on a desktop: see the focus-taking suites above.
-- [ ] Left as they are in a high-contrast theme, to decide (14 December 2026):
+- Moved to the plan of older faults (`F7`) on 23 December 2026, by the developer's decision on older faults. Left as
+  they are in a high-contrast theme, to decide (14 December 2026):
   - the border colours of a palette made by `MakeThemePalette` are about a fifth of the text colour (1.8 to 1 with
     the gallery's colours, computed), so the outline of an unchecked `Toggle`, `Checkbox` or `Radio` is weaker than
     the checked one, which is a selection fill under the selection text;
@@ -2802,15 +2809,17 @@ and the tab drag picture. Two items that edit the same source file do not run at
     pointer is inside it, or assert nothing a pointer message changes. The two tests that failed under load on that day
     (`TestPointerPacingInputToPresentOnHardware`, `TestPointerContactsTouchAndMouseRaiseTheSameAutomationEvents`) keep
     their window off screen: a resting pointer explains neither.
-    - [ ] Not established, one test of `main`: `TestAttachedComboBoxSentMouseHoverAndOutsideDismiss` (suite `ComboBox`)
-      shows its window at 120, 120 on the screen and requires the hovered list row after a move it delivers itself and
-      a message pump. A pointer resting inside that rectangle may receive a real move when the host releases the
-      capture after the posted click; whether that move can arrive after the test's own is not established. The
-      conductor confirmed the placement and the clause by reading; nothing was run. Low: it concerns a developer's
-      machine with the pointer resting there.
-    - [ ] Not assessed: the tests of the focus-taking `Menu` suite one by one (they show popups on the screen, and the
-      seam is set by the gallery alone), the `InteractiveLease` tests, and menus opened indirectly (a `MenuBar` opened
-      by a key).
+    - Moved to the plan of older faults (`F16`) on 23 December 2026, by the developer's decision on older faults. Not
+      established, one test of `main`: `TestAttachedComboBoxSentMouseHoverAndOutsideDismiss` (suite `ComboBox`) shows
+      its window at 120, 120 on the screen and requires the hovered list row after a move it delivers itself and a
+      message pump. A pointer resting inside that rectangle may receive a real move when the host releases the capture
+      after the posted click; whether that move can arrive after the test's own is not established. The conductor
+      confirmed the placement and the clause by reading; nothing was run. Low: it concerns a developer's machine with
+      the pointer resting there.
+    - Moved to the plan of older faults (`F16`) on 23 December 2026, by the developer's decision on older faults. Not
+      assessed: the tests of the focus-taking `Menu` suite one by one (they show popups on the screen, and the seam is
+      set by the gallery alone), the `InteractiveLease` tests, and menus opened indirectly (a `MenuBar` opened by a
+      key).
 - [x] The conductor's early proof round of 23 December 2026 on `b5c09d4fe`, in the verification folder, with up to two
   workers building meanwhile. Release: all fifteen suites pass (`Animation`, `Control` with its 2 capability skips,
   `NewControls`, `Accessibility`, `WindowHost`, `Grid`, `Tree`, `ComboBox`, `TextField`, `Theme`, `Tooltip`,
@@ -3281,10 +3290,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           landing makes C the page at rest and the cross-fade goes from C, never shown, to D: the user sees the frame
           of A and B jump to C. No choice avoids every jump there (the frame is at an offset); the specification now
           says it. Not tested.
-        - [ ] Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides
-          once whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the
-          early landing) can turn the theme to `Remove`; a transition then starts, asks one tick and is landed by it.
-          Neither correction worker reached it: the follow-up worker below did not start this optional point.
+        - Moved to the plan of older faults (`F17`) on 23 December 2026, by the developer's decision on older faults.
+          Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides once
+          whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the early
+          landing) can turn the theme to `Remove`; a transition then starts, asks one tick and is landed by it. Neither
+          correction worker reached it: the follow-up worker below did not start this optional point.
         - [x] Tests the review asks for (`85f62156b`, 22 December 2026; tests only, 592 lines added in the page
           transitions group and the control motion group of `Embedded`). Each case was run against a temporary change
           of the library that breaks it, and its first failing line is kept as a log: the two branches of the early
@@ -3583,7 +3593,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 specification's "every control of that page is on the host the `PageHost` ends in" names no such case.
                 Built on 23 December 2026 (below): a walk stops when its container is no longer on the host it was
                 walking to, and the change that moved the container has walked every child.
-              - [ ] Medium, older, NOT checked by the conductor: library overrides that use the control after their
+              - Moved to the plan of older faults (`F2`) on 23 December 2026, by the developer's decision on older
+                faults. Medium, older, NOT checked by the conductor: library overrides that use the control after their
                 base attach or detach ran application code, which can have destroyed it (`ColorPicker`, `MenuBar`,
                 `ProgressBar`, and the sites of `ComboBox`, `TextField`, `TagPicker`, `Grid`, `Tree` and `MenuBar` that
                 release a motion at the next tick in the form without a lifetime). Verified by the second review by
@@ -5029,8 +5040,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         at Alt: corrected with the open look (`90d1512e7`). Its test was seen failing first on the
         worker's base (Alt+Space and Alt+Enter each opened the list) and passes; the rule and the changelog
         fragment name the `ComboBox`.
-      - [ ] The same gap in the `MenuBar`, which activates at Space and Enter (its keys belong to the menu
-        suites, which take the focus: not assigned).
+      - Moved to the plan of older faults (`F19`) on 23 December 2026, by the developer's decision on older faults. The
+        same gap in the `MenuBar`, which activates at Space and Enter (its keys belong to the menu suites, which take
+        the focus: not assigned).
       - [ ] Found by the conductor on 21 December 2026, read in the code and not run: Alt+F4 does not reach
         the system while a `ComboBox` with items or a `Button` with a drop-down has the focus. Both open
         their list at F4 whatever the modifiers (`ComboBox::OnKeyDown`, `Button::OnKeyDown`), the window
@@ -5071,10 +5083,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       - [ ] Not done: the pictures at 125, 150 and 175% opened by nobody (hashes and the two-run comparison
         only); the suite `Gallery`, which takes the focus (with the developer's agreement); the focus
         mark in High Contrast, which no tile shows.
-      - [ ] Seen in the pictures, not new: in the light theme a standard `Button` at rest has no fill or
-        border that the eye tells from the card under it (the tile `Button / Standard` shows the same), so
-        the cut through the content's button at 0.5 shows in dark and in High Contrast only. A matter of
-        the light theme, not of this item; not assigned.
+      - Moved to the plan of older faults (`F18`) on 23 December 2026, by the developer's decision on older faults.
+        Seen in the pictures, not new: in the light theme a standard `Button` at rest has no fill or border that the
+        eye tells from the card under it (the tile `Button / Standard` shows the same), so the cut through the
+        content's button at 0.5 shows in dark and in High Contrast only. A matter of the light theme, not of this item;
+        not assigned.
     - [ ] The gallery under `docs` is republished once by the conductor, on the final tip of this branch (the
       count above; other changes of this branch alter the sheets too). The suite `Gallery` takes the focus
       and is owed for the new tile (with the developer's agreement).
