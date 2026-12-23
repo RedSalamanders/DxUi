@@ -2513,6 +2513,34 @@ void TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures()
     }
 }
 
+// The application disables or hides the TabControl in the focus callback of a press on a close button, and undoes it before the release:
+// the press ends in the callback with its capture, and nothing closes. A window would end it only at its next message; an embedded host
+// not at all (TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab).
+void TestTabControlClosePressEndsWhenItsFocusCallbackHidesTheTabs()
+{
+    for (const bool disable : {true, false})
+    {
+        TabCaptureScene scene;
+        std::wstring closed;
+        EqualClosableTabs(*scene.tabs, true, closed);
+        const auto reach = [&](bool reachable) { disable ? scene.tabs->SetEnabled(reachable) : scene.tabs->SetVisible(reachable); };
+        bool changed     = false;
+        scene.window.Host().SetOnFocusChanged([&](DxUi::Control*)
+        {
+            if (! std::exchange(changed, true))
+                reach(false);
+        });
+        const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, true);
+        static_cast<void>(scene.tabs->OnMouseDown(scene.window.Host(), over, false, 0u)); // no message: the window takes no focus
+        scene.window.Host().SetOnFocusChanged({});
+        const bool held = scene.window.Host().GetCapturedControl() || GetCapture() == scene.window.Hwnd();
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, over);
+        reach(true);
+        SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+        Require(changed && ! held && closed.empty(), "tab close press: it ends when its focus callback disables or hides the control");
+    }
+}
+
 // The application disables or hides the TabControl, or the control that contains it, while its window is told that the release let
 // the capture go (WM_CAPTURECHANGED): the release closes, selects and drops nothing.
 void TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs()
@@ -5475,6 +5503,7 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlPressStartsNoGestureOnATabItsCallbackHid);
     DXUI_RUN_TEST(TestTabControlPressReadsTheTabsAfterItsCapture);
     DXUI_RUN_TEST(TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures);
+    DXUI_RUN_TEST(TestTabControlClosePressEndsWhenItsFocusCallbackHidesTheTabs);
     DXUI_RUN_TEST(TestTabControlPressNamesItsTabAfterTheSelectionCallback);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesAHostItLeft);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);

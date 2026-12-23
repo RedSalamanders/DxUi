@@ -13544,6 +13544,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
         case HeaderPart::CloseButton:
         {
             const uint64_t pressedId                   = _tabs[hit.index].id;
+            const std::weak_ptr<int> lifetime          = GetLifetimeToken();
             const std::optional<uint32_t> pressedIndex = capturePress(pressedId);
             if (! pressedIndex)
             {
@@ -13557,7 +13558,17 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
-            // The focus callbacks may have moved the control to another host: this one is asked nothing more.
+            // The focus callbacks may have left the pressed tab without a place: the press ends there, with its capture. An embedded
+            // host drops the capture of a control that is disabled or hidden without a word to it.
+            if (_headerGesture.kind == HeaderGesture::Kind::CloseButtonPress && ! pressedPlace(pressedId))
+            {
+                _headerGesture.Reset();
+                if (GetHost() == &host && host.GetCapturedControl() == this)
+                    host.ReleaseMouseCapture(); // tells this window
+                if (lifetime.expired())
+                    return true;
+            }
+            // They may have moved the control to another host: this one is asked nothing more.
             if (GetHost() == &host)
                 Invalidate(host);
             return true;

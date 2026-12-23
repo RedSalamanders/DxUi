@@ -942,6 +942,79 @@ inline void TestTabReorderGlideAsksNothingOfAHostTheControlLeft(GraphicsFixture&
     Check(failed.empty(), "tab reorder glide: a host the control left is asked nothing more");
 }
 
+// The application makes the pressed tab unreachable in the focus callback of a press on its close button, and reachable again before
+// the release. An embedded host drops the capture of such a control without a word to it: the press ends there all the same, and the
+// release over the close button closes nothing.
+inline void TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab(GraphicsFixture& gpu)
+{
+    struct Case
+    {
+        const char* what = "";
+        void (*change)(TabView&, DxUi::WindowHost&);
+        void (*undo)(TabView&);
+    };
+    static constexpr Case kCases[]{
+        {"the control disabled", [](TabView& v, DxUi::WindowHost&) { v.tabs->SetEnabled(false); }, [](TabView& v) { v.tabs->SetEnabled(true); }},
+        {"the control hidden", [](TabView& v, DxUi::WindowHost&) { v.tabs->SetVisible(false); }, [](TabView& v) { v.tabs->SetVisible(true); }},
+        {"its parent disabled",
+         [](TabView& v, DxUi::WindowHost&) { v.Host().GetRoot()->SetEnabled(false); },
+         [](TabView& v) { v.Host().GetRoot()->SetEnabled(true); }},
+        {"the pressed tab hidden",
+         [](TabView& v, DxUi::WindowHost&) { v.tabs->SetTabVisible(0u, false); },
+         [](TabView& v)
+    {
+        v.tabs->SetTabVisible(0u, true);
+        v.tabs->SetSelectedIndex(0u);
+    }},
+        {"the control moved to another host",
+         [](TabView& v, DxUi::WindowHost& other) { other.SetRoot(static_cast<DxUi::Panel*>(v.Host().GetRoot())->TakeChild(0u)); },
+         nullptr},
+    };
+    std::string failed;
+    for (const Case& at : kCases)
+    {
+        TabView view(gpu);
+        DxUi::WindowHost other;
+        view.tabs->SetTabClosable(0u, true);
+        view.tabs->SetSelectedIndex(0u);
+        view.Frame();
+        view.Settle();
+        size_t closed = 0u;
+        bool changed  = false;
+        view.tabs->SetOnTabClosed([&](size_t) { ++closed; });
+        view.Host().SetOnFocusChanged([&](DxUi::Control*)
+        {
+            if (! std::exchange(changed, true))
+                at.change(view, other);
+        });
+        const auto button = [&]
+        {
+            const D2D1_RECT_F rect = view.tabs->DebugGetCloseButtonRect(0u);
+            return D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
+        };
+        const D2D1_POINT_2F down = button();
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Down, down.x, down.y}));
+        view.Host().SetOnFocusChanged({});
+        if (at.undo)
+        {
+            at.undo(view);
+            view.Frame();
+            const D2D1_POINT_2F up = button();
+            static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Up, up.x, up.y}));
+        }
+        else
+        {
+            static_cast<void>(view.tabs->OnMouseUp(other, button(), false, 0u));
+        }
+        if (! changed || closed != 0u)
+            failed.append(failed.empty() ? "" : "; ").append(at.what);
+        other.SetRoot({});
+    }
+    if (! failed.empty())
+        std::cerr << "  tab close press, its focus callback: " << failed << '\n';
+    Check(failed.empty(), "tab reorder glide: a close-button press ends when its focus callback makes the tab unreachable");
+}
+
 // A right button's release in mid-glide leaves the drag's picture and its glide as they are: the frame after it is the frame of a
 // twin that never saw it, and the left release drops once.
 inline void TestTabReorderGlideRightReleaseLeavesTheGlide(GraphicsFixture& gpu)
@@ -1662,6 +1735,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
     {L"TestTabReorderGlideRestingRingStaysInTheStrip", &TestTabReorderGlideRestingRingStaysInTheStrip},
     {L"TestTabReorderGlideAsksNothingOfAHostTheControlLeft", &TestTabReorderGlideAsksNothingOfAHostTheControlLeft},
+    {L"TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab", &TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab},
     {L"TestTabReorderGlideRightReleaseLeavesTheGlide", &TestTabReorderGlideRightReleaseLeavesTheGlide},
     {L"TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing", &TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing},
     {L"TestTabReorderGlideReleaseClosesOnlyThePressedTab", &TestTabReorderGlideReleaseClosesOnlyThePressedTab},
