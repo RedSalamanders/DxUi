@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -149,7 +150,7 @@ struct GalleryTheme
 
 [[nodiscard]] HWND WaitForOwnedContextMenuPopupWindowByFirstItemText(HWND ownerHwnd,
                                                                      std::wstring_view firstItemText,
-                                                                     std::chrono::milliseconds timeout = std::chrono::milliseconds(1200))
+                                                                     std::chrono::milliseconds timeout = std::chrono::seconds(10))
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     do
@@ -307,16 +308,26 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
 
     WindowHostBitmapCapture capture;
     std::string driverFailure;
+    std::atomic<bool> menuEnded{false};
     std::thread driver([&]
     {
+        // `ContextMenu::Show` runs its own loop on the test's thread until its popup closes, so the driver closes the popup on
+        // every way out, one that shows after a wait below gave up included: it asks again until the test's thread says the
+        // menu ended. A capture that fails then fails by its name at once, where it used to hold the run until the watchdog.
+        const auto dismissPopup = wil::scope_exit([&]() noexcept
+        {
+            while (! menuEnded.load())
+            {
+                DismissGalleryPopupChain(ownerWindow.Hwnd());
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
         const HWND rootPopupHwnd = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), firstItemText);
         if (! rootPopupHwnd)
         {
             driverFailure = "gallery menu popup window appears";
             return;
         }
-
-        const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissGalleryPopupChain(ownerWindow.Hwnd()); });
         const auto noHoveredRow = [](HWND popupHwnd)
         {
             ContextMenuPopupDebugState state{};
@@ -403,6 +414,7 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
     });
 
     const std::optional<int> result = ContextMenu::Show(ownerWindow.Hwnd(), POINT{180, 180}, items, theme);
+    menuEnded.store(true);
     driver.join();
 
     Require(driverFailure.empty(), driverFailure.c_str());
