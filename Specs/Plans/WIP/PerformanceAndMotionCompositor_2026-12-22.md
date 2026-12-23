@@ -219,6 +219,10 @@ Each depends on an item of this plan and left part 2 with it on 22 December 2026
   that item's slice 3 (the picture in the main surface), which stays in part 2. Gate, from that item: the layer path
   equals the main surface path within "Yes, allow 1 level". Kill, from that item: if the layer path cannot meet the
   equality bound or shows a double shadow, the slice is dropped and the picture stays in the main surface.
+- [ ] From `W5.4` (the `ComboBox` list's row highlight), handed over on 23 December 2026: frames of the size of the two
+  rows that change (about 11,500 pixels against 77,559). They need the popup's shadow and backdrop extents not to
+  depend on the clip inside the pane, or the popup on a surface of its own (`W5.9`); that would also lift the limit
+  under Mica and Acrylic, where the highlight lands at once today.
 - Not an item, a reading to keep, from part 2's `W5.4` (a popup's open and close with motion, not built): a fade of the
   popup's content alone is possible without the compositor; a fade of the window itself needs `W5.9`; a close must not
   wait (the window is destroyed and the command sent at once), so a closing fade needs a surface that outlives the

@@ -563,10 +563,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           term `PopupMaterialBlurs`); the fade everywhere, at the cost above, is not taken. The
           conductor's reading: MicaAlt goes with Mica (the built term is true for any popup material
           that blurs what is behind it). Nothing to build.
-        - [ ] Open, not assigned: frames of the size of the two rows (about 11,500 pixels against
-          77,559), which need the popup's shadow and backdrop extents not to depend on the clip inside
-          the pane, or the popup on a surface of its own (`W5.9`); it would also lift the limit under
-          Mica and Acrylic.
+        - Moved to the compositor plan ("Points handed over from part 2") on 23 December 2026: it needs the popup on a
+          surface of its own. Open, not assigned: frames of the size of the two rows (about 11,500 pixels against
+          77,559), which need the popup's shadow and backdrop extents not to depend on the clip inside the pane, or the
+          popup on a surface of its own (`W5.9`); it would also lift the limit under Mica and Acrylic.
         - [x] Noted: this highlight lands at once in High Contrast (two system colours, no colour in between), where
           the `Tree`'s and the `Grid`'s row hover fade: one more difference for the High Contrast decision of `W5.14`.
           Reconciled on 23 December 2026: no longer a difference: every state colour lands at once in High Contrast
@@ -1099,9 +1099,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
           (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
           glide (not tested); a look on screen at rows that cross.
-        - [ ] Open: with several rows selected and dragged, only the dragged row and its children are
-          drawn above; the other selected rows glide in their order. The record, the key and the
-          landing are written twice (the `Grid`'s rows glide and this one): not factored.
+        - Moved to the audit simplifications plan (`SIM2`) on 23 December 2026: the one rows glide settles both points.
+          Open: with several rows selected and dragged, only the dragged row and its children are drawn above; the
+          other selected rows glide in their order. The record, the key and the landing are written twice (the `Grid`'s
+          rows glide and this one): not factored.
         - [ ] To put to the developer, with the choices above: the scroll anchor at a data change follows
           the first row of the last paint, as before this work. When that row is the dropped row the
           view scrolls with it, and the glide runs from the drawn places to the places on screen.

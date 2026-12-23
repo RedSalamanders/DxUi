@@ -59,6 +59,9 @@ at the same time: `SIM1` and `SIM2` both edit the `Grid` and the `Tree`.
   - **Guard**: the rows glide tests of both controls pass unchanged, the three cases of the audit among them (a second
     change in flight, after a landing, and after a landing by a disable); the `Grid`'s glide stays opt-in and off by
     default ("Yes, keep it"); the model reads of a frame do not grow.
+  - **To decide with it** (from part 2's `W5.5`, moved here on 23 December 2026): with several rows selected and
+    dragged in a `Tree`, only the dragged row and its children are drawn above; the other selected rows glide in their
+    order. The merged glide keeps that, or draws every selected row above: a choice to state, with a test.
   - **Size**: M.
 - [ ] **SIM3 One motion box in the public header.**
   - **Today**: sixteen copies of a deleter structure for the controls' motion blocks in `include/DxUi/DxUi.h` (counted
