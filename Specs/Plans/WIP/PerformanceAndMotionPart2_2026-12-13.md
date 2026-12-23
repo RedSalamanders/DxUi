@@ -4759,7 +4759,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         Alone the test passes four times of four, and with the test that runs just before it two of two; the number of
         frames the verifier checks varies from run to run. Its cause was found by a worker on 23 December 2026 (below);
         OWED until the test is corrected: a whole `Rendering` pass in Debug by the conductor; Release and the sanitizer
-        in the proof round.
+        in the proof round. Closed on 23 December 2026: with the correction of the gallery tests on the branch,
+        `Rendering` passes whole in Debug on `685e55a13` and on `e9a243e83`; on the second the two gallery tests print
+        that each sheet was painted twice before its capture, the last two paints equal, and take 23 s and 56 s.
         - The cause, established, and not a fault of the library: the 20 pixels are ClearType edge pixels of the four
           `$` characters of the two `$$` lines in the gallery tile that shows a formula as source text in the monospace
           font (five pixels a character). Windows draws some glyphs of a face and size a little differently just after
@@ -4777,10 +4779,28 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           of 22 tries; `Rendering` passed whole there twice). No commit of this branch is guilty; the check that can
           see it dates from 30 November 2026. A failure with these exact pixels and colours is this effect; another
           rectangle or colour is not covered by this finding.
-        - [ ] The correction is in the gallery test, the verifier untouched, as the testing specification's rule asks
-          ("a test that draws a face in verified frames soon after its first use paints it once first"): the sheet is
-          painted at its scale before the capture that is verified. With it, the specification's paragraph on the font
-          cause says what is now known. With a worker since 23 December 2026.
+        - [x] The correction is in the gallery test, the verifier untouched, as the testing specification's rule asks
+          ("a test that draws a face in verified frames soon after its first use paints it once first"). Built by a
+          worker and picked onto this branch on 23 December 2026 (`589a1fcdb`, `433410e91`: "Paint a gallery sheet once
+          before its verified capture, so a font first used cannot fail it", "Say what is known of a font first used in
+          verified frames"): before a capture the sheet is painted at its scale with nothing verified, each time on a
+          device stack of its own, until two paints in a row are equal (five at most), and one line per scale says how
+          many; in the scale test only where the verifier is on, in the 100% test in every configuration. Read by the
+          conductor in the worker's logs: in both of its whole Debug `Rendering` runs the real effect appeared (paints
+          1 and 2 of the 144 DPI sheet differ in 20 pixels, by at most 11 levels, in the rectangle and the tile of the
+          failures) and the run passed; a temporary fault of the library (a border that changes colour with no repaint
+          request) fails both tests by name; a first temporary fault (a slider) was not caught. Cost: the two tests
+          take about three times as long in Debug. Known loss: a fault that shows only in the first paint of a sheet in
+          a process is now printed, not failed. Not run by the worker: the sanitizer (the two tests took 18 s and 29 s
+          there on 22 December 2026). The worker also found that one sentence of the earlier notes (a Direct2D device
+          keeps a glyph's first image after the switch) is not supported by their logs; it is in no text.
+          - [x] Found with it, older, corrected by the conductor (`b7e335b86` "End a gallery menu capture whose popup
+            shows too late, instead of waiting for the watchdog"): the thread that drives a menu capture waited 1.2 s
+            for the popup and then returned without closing the menu, so a popup that showed later held the run until
+            the 300 s watchdog (seen once by the worker on the unchanged code; the correction above opens about three
+            times as many popups in Debug). The driver now closes the menu on every way out, until the test's thread
+            says the menu ended, and waits 10 s for a popup. Shown by a temporary wait of 1 ms: the scale test fails by
+            its name ("gallery menu popup window appears") instead of stalling.
       - [x] Independent review of the follow-up's three code commits (22 December 2026, by reading, nothing run):
         "integrate with follow-up". No blocker and no fault found in the new code: the key move reads everything again
         after its two calls that can run the application; no path leaves fields held but neither glided nor landed (a
@@ -4814,12 +4834,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           (the preview stays until something repaints, then jumps; in mid-glide tabs are drawn at wrong offsets). On
           `main` too. To build: a release of a button that did not start the gesture leaves the gesture, the capture
           and the preview alone, as the window host's own comment says. Built on 23 December 2026 (below).
-        - [ ] Low, new with the follow-up: the ring of the selected tab is clipped to the strip only while tabs glide,
-          so after a key move and a wheel scroll that cuts the tab it comes back over the scroll button at the landing
-          (the unclipped ring at rest is older). Asked as an optional last commit: the same clip whenever the strip
-          overflows, unless a frozen picture of the gallery would change. Not made by the third worker: its test is
-          written and fails on the code before, the one-condition correction was never run against it. With a fourth
-          worker since 23 December 2026, unless a frozen picture would change.
+        - [x] Low, new with the follow-up: the ring of the selected tab was clipped to the strip only while tabs glide,
+          so after a key move and a wheel scroll that cuts the tab it came back over the scroll button at the landing
+          (the unclipped ring at rest is older). Built by the conductor on 23 December 2026 (`a88e9b03b` "Cut a resting
+          selected tab's ring at the strip's edge"): one condition less in the paint, so the clip holds whenever the
+          strip overflows, at rest too; the fourth worker's test, which it saw failing on the code before ("over the
+          button 1"), is added to the tab reorder glide group; the specification's sentence and a fragment say it. NOT
+          compared: the gallery's pictures (a tile changes only if it shows a selected tab that a scrolled strip cuts
+          while the keyboard cue shows; the gallery is republished at the close).
         - [ ] Low, tests: the plain-arrow scene of the region-frames test samples no frame for the card's place; a
           comment of the ring test does not match its code; no test reaches the fallback where the prediction says "no
           scroll" and the layout scrolls (the move lands); no test reads the pixels of a pointer drag's chrome over the
@@ -4853,32 +4875,41 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           change of the tabs; the identity cannot collide in practice (a 64-bit counter per control, never reused);
           nothing is added to a paint, a tick or a pointer move, and the gesture's size is unchanged. Its points, the
           first four confirmed by the conductor in the code, with a fourth worker since 23 December 2026:
-          - [ ] Medium, a text, new: the specification now says that a press on a tab outlives a change of the tabs
+          - [x] Medium, a text, new: the specification now says that a press on a tab outlives a change of the tabs
             that leaves its tab shown. With reordering on, which is the default, that is false: such a press is a drag
             that has not started, and any change of the tabs, a retitle included, ends it (the release then does
             nothing). The conductor's choice, to tell the developer: the behaviour stays and the text is corrected, in
-            the specification and in the fragment.
-          - [ ] Low to medium, older: a drag can start on a hidden tab. A selection callback that hides the tab just
+            the specification and in the fragment. Corrected by the fourth worker in the specification, the guide, the
+            header and the fragment (below).
+          - [x] Low to medium, older: a drag can start on a hidden tab. A selection callback that hides the tab just
             pressed leaves a gesture on it; a move of 6 DIP starts a drag of a tab of no width and the drop reorders it
-            and calls the reorder callback.
-          - [ ] Low, partly new: the tabs are read after the press takes the capture, which tells at once another
+            and calls the reorder callback. Corrected by the fourth worker: a press starts no gesture on a tab that is
+            hidden or gone once the press has run the application (below).
+          - [x] Low, partly new: the tabs are read after the press takes the capture, which tells at once another
             window of the thread that held it (application code), with no test after it; the close-button case reads
-            the pressed tab there.
-          - [ ] Low, older: a press on a tab or on a close button still closes or selects when the application disabled
-            or hid the control in the release's own capture message.
-          - [ ] Low, older, NOT checked by the conductor: the host is used after application code with no test where a
+            the pressed tab there. Corrected by the fourth worker: the pressed tab is found again by its identity after
+            the capture, and without a place no gesture starts (below).
+          - [x] Low, older: a press on a tab or on a close button still closes or selects when the application disabled
+            or hid the control in the release's own capture message. Corrected by the fourth worker: such a release
+            closes, selects and drops nothing (below).
+          - [x] Low, older, NOT checked by the conductor: the host is used after application code with no test where a
             tab closes (after its two callbacks), where a close-button press takes the focus, and where a lost capture
             asks its glide. Library-wide and recorded apart: the host's own capture release reads the host after the
-            system call, so an application that destroys the HOST in that message is unsafe for every control.
+            system call, so an application that destroys the HOST in that message is unsafe for every control. The
+            three places were corrected by the fourth worker: the host the control left is asked nothing more (below).
+            The library-wide part stays as recorded, and the second review found its twin in the hosts' own dispatch
+            (below).
           - [ ] Possible, new with the other-button commit: if a left release never reaches the control, a later right
             release now leaves the gesture, and the window host releases the capture without telling the control; a
             pointer move could then go on with a drag. No ordinary route to that state was found. Asked of the fourth
-            worker only if a test can produce it.
+            worker only if a test can produce it. Not made by the fourth worker.
           - [ ] Low, tests and texts: the test of the host a key move left proves nothing; one glide test accepts zero
             callbacks; no test changes the tabs (rather than destroys the control) inside the release's own capture
             message, nor reaches the host tests of the release and of the drop; the fragment names a right click only
             during a drag (during a held press it used to cancel the press; now the left release acts) and overstates
-            what stayed on screen on a native window.
+            what stayed on screen on a native window. Partly made by the fourth worker: a test changes the tabs inside
+            the release's own capture message, every reorder callback is counted, and the fragment names the held
+            press. Still open: the host tests of the release and of the drop.
           - Differences an application can see that the review listed and the texts do not say, small: a right release
             no longer releases a capture held through an overflow button; hiding a tab changes the selection before the
             capture is released; the reorder callback is not called when the moved tab is removed in the drop's last
@@ -4894,6 +4925,62 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               reorder drag, a cell or row press), and a gesture that the right button began is still ended by the right
               release. Tests on a window with sent messages; the texts. The worker also lists every other control whose
               right release ends a left-button gesture, and changes none.
+        - [ ] Built by a fourth worker and picked onto this branch on 23 December 2026, five commits (`0246295e9`,
+          `98c7ae684`, `648857e4f`, `d9eb86f4c`, `dd5294d9c`: "Start no tab gesture on a tab that is hidden or gone
+          once the press has run the application", "Do nothing at a release whose own capture message disabled or hid
+          the control", "Ask nothing more of a host the control left while a tab closes or a drag loses its capture",
+          "Read the tabs changed in a release's capture message, and count each reorder callback" (tests only), "Say
+          that a tab press that can become a drag ends at a change of the tabs"); they apply with no conflict and
+          change no public function. Read by the conductor in the worker's logs: on the code before, two tests stop on
+          an out-of-range read, two fail by name, the sanitizer shows two reads of freed memory (in the press, and in a
+          repaint's region), and clauses of the glide group fail. The worker split its commits after its proof build:
+          no commit was built alone. `e9a243e83` formats the ring test and the gallery helper after them. The
+          conductor's own run on `e9a243e83` in Debug on 23 December 2026, with three workers building, passes: the
+          suites `NewControls`, `Control`, `Accessibility`, `Animation` and `Rendering` whole, and the embedded groups
+          for the tab reorder glide, the control motion catalog, unseen motion and animation requests, each with exit 0
+          and no failed line; the quick checks pass. OWED: Release and the sanitizer in the proof round.
+          - Not made by the fourth worker: the host tests in the release and in the drop; the removal by identity when
+            the same page goes during a cancel; the gesture that no capture carries.
+          - Two differences an application can see that the texts do not say: after a press that starts no gesture the
+            window host may still hold the capture until the release (one more capture message); and only an ANCESTOR
+            disabled inside the drop's last request still drops (read, not tested).
+        - [ ] A second independent review by reading (23 December 2026, nothing built or run) said "integrate with
+          follow-up": the three source commits do what their subjects say on both hosts; no regression was found in
+          ordinary use (a click, a close, a drag, a right or middle button, touch and pen, reordering on and off, the
+          scroll buttons); no capture is released twice or by the wrong owner. Its points, the third confirmed by the
+          conductor in the code, with a fifth worker since 23 December 2026:
+          - [ ] Medium, new, a test: the close-button half of `TestTabControlPressReadsTheTabsAfterItsCapture` cannot
+            fail (every release is on the first tab's body, and the capture is read after the release, which always
+            frees it), and two cases of its tab half are covered up by the release's own guard. To build: assert before
+            the release that no gesture exists; for the close button, undo the change and release over that tab's close
+            button; one temporary fault per case.
+          - [ ] Medium, older, on an embedded host only: a close-button press whose focus callback disables the control
+            or its parent keeps its gesture while the embedded host drops the capture without telling the control; once
+            the control is enabled again, a later release over that close button closes the tab with no press on it. A
+            window is said to be safe (a stale capture is cancelled at the next message). To build: after the focus
+            callbacks, end the gesture when the pressed tab has no place.
+          - [ ] Medium, older, in the HOSTS, which are not changed: a host destroyed inside the callback of an input it
+            is itself dispatching still reads itself afterwards (the window host after the control's release handler;
+            the embedded host's release path). The input specification says that this is not supported ("This does not
+            extend to destroying the owning host during its own callback"), so the fragment's sentence on a host
+            destroyed in a close callback is too strong: to reword. The control's own part is done (it asks nothing of
+            a host it left).
+          - [ ] Low, new: when the window that held the capture calls `ReleaseCapture()` in its own capture message,
+            the control's new capture goes, no gesture starts and the click on a close button does nothing (before, the
+            gesture started). To verify by a test on two windows, then to document.
+          - [ ] Low, a new gap: the release's guard runs before the drop's last request; an application that disables
+            only the parent there still gets the drop (through a direct call to the control only). To build: the guard
+            again after it, or the rule written down.
+          - [ ] Low, older: a pointer move reads the control after a request that can end it (the drag's scroll speed);
+            a selection tests the lifetime but not the host before it gives the focus.
+          - [ ] Tests that are guards only (they pass without the correction): the close button's focus callback; the
+            tabs read after the release's capture message. Not tested at all: the control moved to another live host
+            while the press takes the capture; the control destroyed by the message of its own capture release; a focus
+            callback that disables or hides; a second touch contact; an overflowing strip; a close through the host's
+            own dispatch with the host destroyed.
+          - [ ] Texts: "a change of the tabs ends it" is a little broad in the header, the guide and the fragment (a
+            tooltip change and a selection change do not end a press; the specification's list is exact); the
+            specification's "A press starts no gesture when…" omits a capture lost during the press.
   - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
     repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
     main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
