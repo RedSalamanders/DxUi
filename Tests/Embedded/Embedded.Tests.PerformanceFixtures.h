@@ -516,6 +516,7 @@ inline RunRecord RunEmbedded(const Definition& definition, const Variant& varian
     liveBytes      = 0;
     countLiveBytes = true;
     Hr(instance.Create(gpu.device.get(), variant), "performance fixture build");
+    run.motion = MotionModeOf(instance.View().Controls().GetTheme());
     sample("built", {}, true);
     uint64_t controls = 0u, editors = 0u, richEditors = 0u;
     CountControls(instance.View().Controls().GetRoot(), controls, editors, richEditors);

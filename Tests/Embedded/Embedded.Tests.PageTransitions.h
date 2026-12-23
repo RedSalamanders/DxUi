@@ -1977,7 +1977,9 @@ inline void TestLandingTickAsksWhatThePagesAsk(GraphicsFixture& gpu, LandedBy by
 
 inline void TestPageChangedInTheLandingTickGoesOn(GraphicsFixture& gpu)
 {
-    for (const bool direct : {true, false})
+    // Landed by its own end, or by a theme turned to Reduce in mid-change: PageHost::Tick returns from two places. Only the direct
+    // call shows what it answers: on the host's schedule the page change made inside the tick asks for its own.
+    for (const auto& [themed, direct] : {std::pair{false, true}, std::pair{false, false}, std::pair{true, true}, std::pair{true, false}})
     {
         PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
         auto first             = std::make_unique<ActingPage>();
@@ -1995,12 +1997,19 @@ inline void TestPageChangedInTheLandingTickGoesOn(GraphicsFixture& gpu)
             ++runs;
             view.Change(2u, false);
         };
+        const uint64_t stepMs = themed ? 16u : 1'000u;
+        if (themed)
+        {
+            SetMotionTheme(view, true, DxUi::MotionMode::Reduce);
+            view.Frame();
+            Check(runs == 0u && view.pages->HasActiveTransition(), "page changed in the landing tick: the turned theme waits for the tick");
+        }
         bool again = false;
         if (direct)
-            again = view.pages->Tick(view.view.Controls(), view.view.Controls().GetAnimationTickMs() + 1'000u);
+            again = view.pages->Tick(view.view.Controls(), view.view.Controls().GetAnimationTickMs() + stepMs);
         else
         {
-            view.clockMs += 1'000u;
+            view.clockMs += stepMs;
             again = view.view.AdvanceAnimation(view.clockMs).kind != DxUi::EmbeddedAnimationRequest::Kind::None;
         }
         Check(runs == 1u && view.pages->HasActiveTransition(), "page changed in the landing tick: its transition is in flight");

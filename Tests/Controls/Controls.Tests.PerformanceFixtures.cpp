@@ -398,6 +398,7 @@ RunRecord RunWindow(const Definition& definition, const Variant& variant, Window
     WindowInstance instance;
     instance.Instantiate(definition);
     instance.Create(variant);
+    run.motion = MotionModeOf(instance.Host().GetTheme());
     sample("built", {});
     {
         DxUi::Detail::ResourceLifetimeTracker tracker(storage);

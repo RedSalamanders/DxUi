@@ -341,6 +341,8 @@ struct RunRecord
     bool cppAllocationsCounted   = false;
     bool drawCallsCounted        = false; // counting COM wrappers installed: frame.drawCalls is meaningful
     AdapterRecord adapter;
+    // The form of motion the host's theme asks for once the scene is built: a variant may ask for another one than its definition.
+    DxUi::MotionMode motion = DxUi::MotionMode::Full;
     std::vector<PhaseRecord> phases;
     std::vector<MemorySample> memory;
     uint64_t entryPrivateBytes = 0u;
@@ -361,6 +363,21 @@ struct RunRecord
         return phases.at(index.value());
     }
 };
+
+[[nodiscard]] inline DxUi::MotionMode MotionModeOf(const DxUi::ThemePalette& theme) noexcept
+{
+    return theme.reducedMotion ? theme.reducedMotionForm : DxUi::MotionMode::Full;
+}
+[[nodiscard]] constexpr std::string_view MotionModeName(DxUi::MotionMode mode) noexcept
+{
+    switch (mode)
+    {
+        case DxUi::MotionMode::Reduce: return "reduce";
+        case DxUi::MotionMode::Remove: return "remove";
+        case DxUi::MotionMode::Full:
+        default: return "full";
+    }
+}
 
 // Every counter a record carries, by qualified name: "cppAllocations", "created" (resources over every kind), "churn",
 // then each W0.1 counter as "<group>.<name>" (resource kinds as "resources.<kind>.created" and ".destroyed").
@@ -1155,7 +1172,8 @@ inline void WriteReceiptJson(std::ostream& output, const RunRecord& run)
     output << "],\"host\":\"" << HostName(run.host) << "\",\"variant\":{\"name\":";
     WriteJsonString(output, variant.name);
     output << ",\"width\":" << variant.width << ",\"height\":" << variant.height << ",\"dpi\":" << variant.dpi
-           << ",\"hardwareOnly\":" << (variant.hardwareOnly ? "true" : "false") << "},\"reducedMotion\":" << (definition.reducedMotion ? "true" : "false")
+           << ",\"hardwareOnly\":" << (variant.hardwareOnly ? "true" : "false")
+           << "},\"reducedMotion\":" << (run.motion != DxUi::MotionMode::Full ? "true" : "false") << ",\"motionForm\":\"" << MotionModeName(run.motion) << "\""
            << ",\"renderer\":\"" << (run.hardware ? "Hardware" : "WARP") << "\",\"configuration\":\"" << ConfigurationName()
            << "\",\"iteratorDebugLevel\":" << _ITERATOR_DEBUG_LEVEL << ",\"compiler\":" << _MSC_FULL_VER << ",\"adapter\":{\"description\":";
     WriteJsonString(output, run.adapter.description);

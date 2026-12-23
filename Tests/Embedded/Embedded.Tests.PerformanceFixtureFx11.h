@@ -332,6 +332,37 @@ public:
         }
     }
 
+    // Whether every control holds the state that the changes made up to and including `step` of `phase` ask for, a page change
+    // landed. Read before the next change, by a gate that must know the change was made.
+    [[nodiscard]] bool Reached(size_t phase, size_t step) const noexcept
+    {
+        const auto pageShown = [this] { return _newestPage && _pageHost->GetPage() == _newestPage && ! _pageHost->HasActiveTransition(); };
+        if (phase == kWarm)
+            return true;
+        if (phase == kUnseen)
+            return _unseenSlider && _unseenSlider->GetValue() == (step < kUnseenStartStep ? 20.0 : 80.0) &&
+                   _unseenScroll->GetScrollOffset() == (step >= kUnseenOutStep && step < kUnseenBackStep ? 900.0f : 0.0f);
+        if (phase == kProgressSlide)
+            return pageShown() && _newestHasProgress == (step < (kProgressSteps - 1u) / 2u);
+        switch (static_cast<Transition>((phase - 1u) % kTransitions))
+        {
+            case Transition::PageSlide: return pageShown() && ! _newestHasProgress;
+            case Transition::TreeExpand: return _model.GetVisibleItemCount() == MotionTreeModel::kFolders * (1u + MotionTreeModel::kChildren);
+            case Transition::TreeCollapse:
+                return _model.GetVisibleItemCount() == MotionTreeModel::kFolders * (1u + MotionTreeModel::kChildren) - MotionTreeModel::kChildren;
+            case Transition::ToggleOn: return _toggle->IsChecked();
+            case Transition::ToggleOff: return ! _toggle->IsChecked();
+            case Transition::CheckboxOn: return _checkbox->IsChecked();
+            case Transition::CheckboxOff: return ! _checkbox->IsChecked();
+            case Transition::SliderUp: return _slider->GetValue() == 80.0;
+            case Transition::SliderDown: return _slider->GetValue() == 20.0;
+            case Transition::PopupOpen: return _comboBox->IsPopupOpen();
+            case Transition::PopupClose: return ! _comboBox->IsPopupOpen();
+            case Transition::Count:
+            default: return false;
+        }
+    }
+
 private:
     // A page of a title, a line of text and a button; with `progress`, an indeterminate ProgressBar too.
     std::unique_ptr<DxUi::Control> MakePage(bool progress)
@@ -346,6 +377,8 @@ private:
             bar->SetIndeterminate(true);
             bar->SetBounds(D2D1::RectF(8.0f, 120.0f, 216.0f, 136.0f));
         }
+        _newestPage        = page.get();
+        _newestHasProgress = progress;
         return page;
     }
 
@@ -361,6 +394,8 @@ private:
     DxUi::Slider* _slider            = nullptr;
     DxUi::ComboBox* _comboBox        = nullptr;
     size_t _pages                    = 0u;
+    DxUi::Control* _newestPage       = nullptr; // the last page made, given to the page host at once
+    bool _newestHasProgress          = false;
 };
 
 inline constexpr std::array kSources{std::string_view("Tests/Embedded/Embedded.Tests.PerformanceFixtureFx11.h")};

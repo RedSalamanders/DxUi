@@ -4,8 +4,9 @@
 // - TestMotionOffsetPaintsCount: under full motion every transition that moves something counts paints drawn away from their
 //   place, and the last frame of a popup's fade, when every movement before it has landed, counts none.
 // - TestReducedFormsOverFx11: under the variants "remove" and "reduce" nothing is drawn away from its place in any frame and no
-//   movement or loop starts; "remove" never ticks and asks for no frame after the change's own; "reduce" ticks and asks for
-//   frames only while a fade runs, the bound taken from the settle time of each fade's own token.
+//   movement or loop starts; "remove" never ticks and asks for no frame after the change's own; "reduce" runs the fades each
+//   phase owes (FadeMs), ticks once at every sample of them, the landing included, and asks for frames only while one runs. Under
+//   both, every change asks for a frame, paints in its own step and reaches the state it asks for.
 #include "Controls/DxUi.AnimatedAssignment.h"
 #include "Controls/DxUi.PageTransition.h"
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
@@ -80,6 +81,14 @@ struct MotionLog final
     };
     DxUi::Detail::MotionProbe probe;
     std::vector<Entry> entries;
+    // The scene's state, read before each change and at each phase's last step: whether the changes up to `step` were made.
+    struct State final
+    {
+        size_t phase = 0u;
+        size_t step  = 0u;
+        bool reached = false;
+    };
+    std::vector<State> states;
     bool overflowed = false;
     size_t phase    = 0u;
     size_t step     = 0u;
@@ -96,6 +105,13 @@ struct MotionLog final
     }
 };
 inline thread_local MotionLog* t_motionLog = nullptr;
+
+// The steps at which the scene changes something, whose own frame is asked for by the change.
+[[nodiscard]] constexpr bool ChangesAt(size_t phase, size_t step) noexcept
+{
+    return step == 0u || (phase == Fx11::kProgressSlide && step == (Fx11::kProgressSteps - 1u) / 2u) ||
+           (phase == Fx11::kUnseen && (step == Fx11::kUnseenStartStep || step == Fx11::kUnseenOutStep || step == Fx11::kUnseenBackStep));
+}
 
 // FX11's own scene; each step first files what the step before it recorded.
 class LoggedScene final : public PerformanceFixtures::Scenario
@@ -114,7 +130,11 @@ public:
     void Step(PerformanceFixtures::Context& context, size_t phase, size_t step) override
     {
         if (t_motionLog)
+        {
             t_motionLog->Enter(phase, step);
+            if (phase != Fx11::kWarm && step > 0u && (ChangesAt(phase, step) || step + 1u == Fx11::kPhases[phase].steps))
+                t_motionLog->states.push_back(MotionLog::State{phase, step - 1u, _scene.Reached(phase, step - 1u)});
+        }
         _scene.Step(context, phase, step);
     }
 
@@ -148,12 +168,6 @@ template <typename Run> void Play(std::string_view variant, FormRun& form, Run&&
 {
     return Fx11::FrameTimeMs(phase >= Fx11::kProgressSlide ? 60u : Fx11::kRates[(phase - 1u) / Fx11::kTransitions], step) * 1'000u;
 }
-// The steps at which the scene changes something, whose own frame is asked for by the change.
-[[nodiscard]] constexpr bool ChangesAt(size_t phase, size_t step) noexcept
-{
-    return step == 0u || (phase == Fx11::kProgressSlide && step == (Fx11::kProgressSteps - 1u) / 2u) ||
-           (phase == Fx11::kUnseen && (step == Fx11::kUnseenStartStep || step == Fx11::kUnseenOutStep || step == Fx11::kUnseenBackStep));
-}
 [[nodiscard]] constexpr bool ChangesPageAt(size_t phase, size_t step) noexcept
 {
     return phase == Fx11::kProgressSlide
@@ -168,10 +182,35 @@ template <typename Run> void Play(std::string_view variant, FormRun& form, Run&&
     return value.SettleUs();
 }
 
-// The gates of one form. A sample may tick, and a frame may be asked for, only while a fade runs: a fade allows every sample
+// The longest fade each phase owes under Reduce, in whole milliseconds: 140 for the cross-fade of two pages, 220 for the colors of
+// a toggle and a checkbox and the opacity of a popup, none for a tree, a slider and a scroll, whose changes only move. Stated here,
+// not read from the run: a control that landed at once would otherwise lower its own bound to the 0 ticks it makes.
+[[nodiscard]] constexpr uint64_t FadeMs(size_t phase) noexcept
+{
+    if (phase >= Fx11::kProgressSlide)
+        return phase == Fx11::kProgressSlide ? 140u : 0u;
+    switch (static_cast<Fx11::Transition>((phase - 1u) % Fx11::kTransitions))
+    {
+        case Fx11::Transition::PageSlide: return 140u;
+        case Fx11::Transition::ToggleOn:
+        case Fx11::Transition::ToggleOff:
+        case Fx11::Transition::CheckboxOn:
+        case Fx11::Transition::CheckboxOff:
+        case Fx11::Transition::PopupOpen:
+        case Fx11::Transition::PopupClose: return 220u;
+        case Fx11::Transition::TreeExpand:
+        case Fx11::Transition::TreeCollapse:
+        case Fx11::Transition::SliderUp:
+        case Fx11::Transition::SliderDown:
+        case Fx11::Transition::Count:
+        default: return 0u;
+    }
+}
+
+// The gates of one form. A sample ticks, and a frame may be asked for, only while a fade runs: a fade allows every sample
 // up to the first one at or after its end (the landing), also in the next phase's window when it outlasts its own. Without
 // fades (`fades` false) no sample may. A page's cross-fade is kept by the PageHost itself and no probe sees it: its token is
-// the one the policy selects (PageChangeToken).
+// the one the policy selects (PageChangeToken). The embedded view's count is one above the window's for each fade: it starts from idle.
 template <typename Check> void CheckForm(const FormRun& form, std::string_view variant, bool fades, Check&& check)
 {
     uint64_t startUs   = 0u; // the phase's first step on one clock over the whole run
@@ -187,8 +226,8 @@ template <typename Check> void CheckForm(const FormRun& form, std::string_view v
         const PhaseRecord& record = form.run.phases[phase];
         const std::string name    = "W5.14: FX11 " + std::string(variant) + " " + std::string(Fx11::kPhases[phase].name);
         uint64_t ticks = 0u, bound = 0u, lateTicks = 0u, asked = 0u, lateAsked = 0u, longestUs = 0u;
-        size_t moving = 0u;
-        std::string late; // the steps that ticked or asked with no fade in flight: "step:ticks/frames"
+        size_t moving = 0u, changes = 0u, answered = 0u; // the changes of the phase, and those that asked for a frame and painted
+        std::string late;                                // the steps that ticked or asked with no fade in flight: "step:ticks/frames"
         for (size_t step = 0u; step < record.steps.size(); ++step)
         {
             const auto& frame    = record.steps[step].work.frame;
@@ -197,6 +236,11 @@ template <typename Check> void CheckForm(const FormRun& form, std::string_view v
             bound += allowed ? 1u : 0u;
             ticks += frame.tickCalls;
             lateTicks += allowed ? 0u : frame.tickCalls;
+            if (ChangesAt(phase, step))
+            {
+                ++changes;
+                answered += frame.invalidations != 0u && frame.paintExecutions != 0u ? 1u : 0u;
+            }
             if (! ChangesAt(phase, step))
             {
                 asked += frame.invalidations;
@@ -229,17 +273,29 @@ template <typename Check> void CheckForm(const FormRun& form, std::string_view v
         }
         startUs += StepTimeUs(phase, record.steps.size() - 1u);
         const uint64_t paints = OffsetPaints(record);
-        std::cout << name << ": ticks " << ticks << " of at most " << bound << ", frames asked " << asked << ", paints away from their place " << paints
-                  << ", starts refused by the form " << moving << ", longest fade " << longestUs / 1'000u << " ms; late ticks " << lateTicks << ", late frames "
-                  << lateAsked << (late.empty() ? "" : ", at steps") << late << std::endl;
+        std::cout << name << ": ticks " << ticks << " of " << bound << ", frames asked " << asked << ", paints away from their place " << paints
+                  << ", starts refused by the form " << moving << ", longest fade " << longestUs / 1'000u << " ms, changes painted " << answered << " of "
+                  << changes << "; late ticks " << lateTicks << ", late frames " << lateAsked << (late.empty() ? "" : ", at steps") << late << std::endl;
         judge(paints == 0u, name + " draws nothing away from its place");
         judge(moving == 0u, name + (fades ? " starts no movement and no loop" : " starts no motion"));
         judge(lateTicks == 0u, name + (fades ? " ticks only while a fade runs" : " never ticks"));
-        judge(ticks <= bound, name + (fades ? " ticks at most once per sample of its fades, landing included" : " never ticks"));
+        judge(ticks == bound, name + (fades ? " ticks once at every sample of its fades, landing included" : " never ticks"));
+        judge(longestUs / 1'000u == (fades ? FadeMs(phase) : 0u), name + (fades ? " runs the fade it owes" : " runs no fade"));
+        judge(answered == changes, name + " asks for a frame and paints in the step of each change");
         judge(lateAsked == 0u, name + (fades ? " asks for frames only while a fade runs" : " asks for no frame after its change's own"));
     }
+    size_t changes = 0u;
+    for (size_t phase = 1u; phase < Fx11::kPhases.size(); ++phase)
+        for (size_t step = 0u; step < Fx11::kPhases[phase].steps; ++step)
+            changes += ChangesAt(phase, step) ? 1u : 0u;
+    for (const auto& state : form.log.states)
+        judge(state.reached,
+              "W5.14: FX11 " + std::string(variant) + " " + std::string(Fx11::kPhases[state.phase].name) + " is in the state it asks for after step " +
+                  std::to_string(state.step));
     for (const auto& [passed, what] : verdicts)
         check(passed, what);
+    check(form.log.states.size() == changes, "W5.14: the state after every change was read");
+    check(form.run.motion == (fades ? DxUi::MotionMode::Reduce : DxUi::MotionMode::Remove), "W5.14: the run records the form it ran under");
     check(entry == form.log.entries.size(), "W5.14: every recorded motion belongs to a step");
     check(! form.log.overflowed, "W5.14: the motion probe kept every record");
 }
