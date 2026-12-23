@@ -822,8 +822,8 @@ ComboBoxVisualStyle ComboBox::ResolveShownStyle(const ControlHost& host, ComboBo
         return style;
     // The frame follows the hover, open and focus progress: each progress mixes the style resolved at its two ends, each color
     // in the space of its ends at rest (every other field at its target), and a part drawn at one end only (the Modern drop
-    // button's background, its left focus accent) fades from or to its transparent form. In High Contrast focus does not fade:
-    // it is drawn at its target.
+    // button's background, its left focus accent) fades from or to its transparent form. In High Contrast none of them fades:
+    // each is drawn at its target.
     const auto resolve = [&](bool hovered, bool opened, bool focused) noexcept
     { return ResolveComboBoxVisualStyle(theme, variant, enabled, hovered, opened, focused, focused && keyboardFocus); };
     const auto mix = [](const ComboBoxVisualStyle& from,

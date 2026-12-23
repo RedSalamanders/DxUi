@@ -3106,7 +3106,7 @@ bool Tree::Tick(ControlHost& host, uint64_t nowTickMs)
                 chevronsTurning = chevronsTurning || ! chevron.IsAtRest();
                 chevronLanded   = chevronLanded || chevron.IsAtRest();
             }
-            // W5.4: the hover fills advance the same way (they land at once under reduced motion or in rainbow mode). A fill the
+            // W5.4: the hover fills advance the same way (they land at once under reduced motion, in High Contrast or in rainbow mode). A fill the
             // last paint drew repaints its row alone on each frame it moves and once more at its landing, then asks nothing.
             const bool hoverLands = Detail::ColorChangesLand(host.GetTheme()) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
             for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
@@ -3963,8 +3963,8 @@ void Tree::InvalidateHoverRows(ControlHost& host, std::optional<size_t> previous
 }
 
 // W5.4: a hover change lands at once (no fade) as any state change of a Tree that moves nothing does (reduced motion, before the
-// first paint, no host, disabled or hidden), in rainbow mode (the hovered row's text follows its fill) and while the host resets
-// its interaction state (which asks the model nothing, so no row is read for an item).
+// first paint, no host, disabled or hidden) and in High Contrast (Detail::ColorChangeLandsAtOnce), in rainbow mode (the hovered row's text follows its fill)
+// and while the host resets its interaction state (which asks the model nothing, so no row is read for an item).
 bool Tree::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();

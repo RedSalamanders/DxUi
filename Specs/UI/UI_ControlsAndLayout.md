@@ -326,14 +326,18 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   moves its indicator fill toward "checked or indeterminate", its check mark toward "checked and not indeterminate" and
   its dash toward "indeterminate", so a toggle of an indeterminate box leaves the fill at rest and moves the dash and the
   mark, and clearing "checked and indeterminate" draws no mark on the way.
-- **No color between two system colors** (W5.14). In High Contrast every colour change in place (hover, press, focus,
+- **No color between two system colors** (W5.14). In High Contrast no colour is shown between two colours while a state
+  changes. Every colour change in place (hover, press, focus,
   selection, highlight, a scroll bar's hot colour) lands at once under every form of motion, full motion included, with
-  the small size its field carries: no start, no tick, one landing per field. A field that travels (the `Toggle`'s
+  the small size its field carries: no start, no tick, and one landing per field (a list whose highlight or selection
+  moves notes one landing for the change, or one per row it touches). A field that travels (the `Toggle`'s
   knob, the `Checkbox`'s mark and dash, the `RadioButton`'s dot, the `PageIndicator`'s position) follows the form
   of motion, and every colour it carries is painted at its end from the first frame; a `RadioButton`'s dot that shrinks
   away, whose end look has no dot, is drawn in the text colour, as the `Checkbox`'s mark that leaves. A whole picture
   that appears or goes (a page's cross-fade, the tooltip, an opacity, the `Grid`'s sort glyph) still fades. When High
-  Contrast arrives while a colour is in flight, the next frame paints its end and the next tick lands it.
+  Contrast arrives while a colour is in flight, the next frame paints its end and the next tick lands it. When High
+  Contrast leaves while a travel is in flight, the colours the travel carries follow its progress again, in between, for
+  the rest of it. The rule is about changes, not about looks at rest.
 - In High Contrast the focus ring and the focus tint do not fade (W5.4, assumption A11): the Button family draws them
   opaque on the frame focus shows and removes them on the frame it leaves. Its focus field lands at once there, and a fade
   in flight when High Contrast arrives is drawn at its target from the next frame. The focus rings of the `Slider`,
@@ -486,7 +490,7 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   150% on the test view), then about 14 frames at 60 Hz of at most two rows (11,880 and 26,820 pixels). The highlight lands at once (one landing per row under the motion core's rule, one for the change
   otherwise) under reduced motion, before the content's first paint since the popup opened, without a host, in High
   Contrast (the fill and the text it turns are two system colours with nothing between them; the `MenuBar`'s highlight
-  moves there because its text does not change), in rainbow mode (the text follows its fill), on a scroll of the popup
+  lands there too), in rainbow mode (the text follows its fill), on a scroll of the popup
   and when its rows are built again (an item list, a DPI change, a measured description), and in a disabled content; a
   closed popup frees its block with it, and a content destroyed first (a host's detach) clears the popup's link and
   block. The popup holds 40 bytes more at rest: the block's pointer, its content control and the record of the look the

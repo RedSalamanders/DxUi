@@ -2727,7 +2727,7 @@ __declspec(noinline) static int RunFunctionalTests()
         MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
         return 0;
     }
-    // Plan W5.4 alone: the control motion catalog (its rows over FX11's rates on a WARP view, no window).
+    // Plan W5.14 alone: High Contrast shows no color between two system colors (pictures of the catalog's rows on a WARP view, no window).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-high-contrast-colors")
     {
         GraphicsFixture gpu;

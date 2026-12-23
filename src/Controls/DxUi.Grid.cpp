@@ -7133,7 +7133,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent())
             return false;
     }
-    // W5.4: the hover fills advance (they land at once under reduced motion or in rainbow mode). A fill the last paint drew
+    // W5.4: the hover fills advance (they land at once under reduced motion, in High Contrast or in rainbow mode). A fill the last paint drew
     // repaints its row alone on each frame it moves and once more at its landing, then asks nothing.
     // The selection looks advance the same way (they land at once under reduced motion, in High Contrast and in rainbow mode).
     std::array<size_t, Motion::kHoverSlots + Motion::kSelectionSlots> hoverRows{};
@@ -7970,8 +7970,8 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
 }
 
 // W5.4: a hover change lands at once (no fade) as any state change of a Grid that moves nothing does (reduced motion, before the
-// first paint, no host, disabled or hidden), in rainbow mode (a rainbow row's text follows its fill) and while the host resets
-// its interaction state (which asks the model nothing, so no row is read for its id).
+// first paint, no host, disabled or hidden) and in High Contrast (Detail::ColorChangeLandsAtOnce), in rainbow mode (a rainbow row's text follows its fill) and
+// while the host resets its interaction state (which asks the model nothing, so no row is read for its id).
 bool Grid::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
 {
     const ThemePalette& theme = host.GetTheme();

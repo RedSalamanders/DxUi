@@ -4248,7 +4248,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    // first paint on it, when hidden or disabled, under reduced motion, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     void SetPressed(bool pressed) noexcept;
 
@@ -5170,7 +5170,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    // first paint on it, when hidden or disabled, under reduced motion, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     // Lands every field (a disabled or hidden field, or one leaving its host); the block goes at the next tick.
     void LandMotion() noexcept;
@@ -5527,8 +5527,8 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, for focus in High Contrast, and for the open look of
-    // the Edit variant (which draws none).
+    // first paint on it, when hidden or disabled, under reduced motion, in High Contrast, and for the open look of the Edit
+    // variant (which draws none).
     void MoveMotion(MotionField field, bool on) noexcept;
     // Lands every field (a disabled or hidden box, or one leaving its host); the block goes at the next tick.
     void LandMotion() noexcept;
@@ -8342,7 +8342,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    // first paint on it, when hidden or disabled, under reduced motion, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     void NotifyChange(SplitterChangePhase phase) noexcept;
     bool _subtle        = false;
