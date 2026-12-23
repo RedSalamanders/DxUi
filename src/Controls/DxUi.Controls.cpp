@@ -13455,10 +13455,10 @@ void TabControl::Paint(ControlHost& host) const
         if (clip)
             dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host, transform, InflateRect(control, kLibraryPaintReachDip, kLibraryPaintReachDip)),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
-        // A tab gliding in from the edge of an overflowing strip is cut at the viewport, and so is its ring: the viewport and the
-        // ring's reach, which ends in the gap before each scroll button. At rest the ring is drawn as before.
-        const bool clipGlide = selectedLast && NeedsOverflowButtons() && transform._12 == 0.0f && transform._21 == 0.0f;
-        if (clipGlide)
+        // A selected tab that an overflowing strip cuts, gliding in from an edge or at rest after a scroll, has its ring cut with
+        // it: at the viewport and the ring's reach, which ends in the gap before each scroll button. No ring covers a button.
+        const bool clipStrip = NeedsOverflowButtons() && transform._12 == 0.0f && transform._21 == 0.0f;
+        if (clipStrip)
             dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host,
                                                                    transform,
                                                                    D2D1::RectF(GetHeaderViewportLeft() - kLibraryPaintReachDip,
@@ -13468,7 +13468,7 @@ void TabControl::Paint(ControlHost& host) const
                                     D2D1_ANTIALIAS_MODE_ALIASED);
         const TransitionBrushScope transition(host, _motion && ! _motion->focus.IsAtRest(), TransitionBrushScope::NotedColors{});
         PaintFocusRing(host, tab, 6.0f, focus);
-        if (clipGlide)
+        if (clipStrip)
             dc->PopAxisAlignedClip();
         if (clip)
             dc->PopAxisAlignedClip();

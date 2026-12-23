@@ -1371,6 +1371,62 @@ inline void TestTabReorderGlideKeyMoveRingStaysInTheStrip(GraphicsFixture& gpu)
     Check(frames.size() >= 6u && differing == 0, "tab reorder glide: the ring of a tab gliding in from the strip's edge is not drawn over the scroll button");
 }
 
+// At rest too: a selected tab the wheel cut at either edge of an overflowing strip has its focus ring cut there, so the scroll
+// button shows the same pixels with the ring and without it. A selected tab wholly in the strip, against its edge, keeps the ring
+// in the gap before the button.
+inline void TestTabReorderGlideRestingRingStaysInTheStrip(GraphicsFixture& gpu)
+{
+    for (const float dpi : {96.0f, 144.0f, 168.0f})
+    {
+        for (const bool cutAtEnd : {true, false})
+        {
+            TabView view(gpu, dpi);
+            for (size_t index = 0u; index < 10u; ++index)
+                static_cast<void>(view.tabs->AddTab<DxUi::Panel>(L"Another tab"));
+            const auto showRing = [&](bool shown)
+            {
+                view.Host().SetFocusControl(shown ? view.tabs : nullptr);
+                view.Frame();
+                view.Settle();
+            };
+            showRing(true);
+            static_cast<void>(view.view.DispatchKey(VK_HOME, true)); // a key through the view shows the keyboard cue
+            view.tabs->SetSelectedIndex(cutAtEnd ? 8u : 12u);
+            view.tabs->SetSelectedIndex(cutAtEnd ? 8u : 4u);
+            showRing(true);
+            const D2D1_RECT_F button = cutAtEnd ? view.tabs->DebugGetForwardButtonRect() : view.tabs->DebugGetBackButtonRect();
+            const auto overButton    = [&] { return Crop(view, view.Pixels(), button.left, 0.0f, button.right, button.bottom + 3.0f); };
+            const auto inGap         = [&]
+            {
+                const D2D1_RECT_F tab = view.tabs->DebugGetTabRect(cutAtEnd ? 8u : 4u);
+                const float middle    = (tab.top + tab.bottom) * 0.5f;
+                return cutAtEnd ? Crop(view, view.Pixels(), tab.right, middle, button.left, middle + 2.0f)
+                                : Crop(view, view.Pixels(), button.right, middle, tab.left, middle + 2.0f);
+            };
+            const auto wholeGap    = inGap();
+            const auto wholeButton = overButton();
+            Check(view.Host().IsKeyboardFocusVisible() && ! wholeGap.empty(), "tab ring at rest: the keyboard cue shows");
+            Check(view.tabs->OnMouseWheel(view.Host(), view.At(200.0f), cutAtEnd ? 120.0f : -120.0f, 0u), "tab ring at rest: the wheel scrolls the strip");
+            showRing(true);
+            const D2D1_RECT_F cut = view.tabs->DebugGetTabRect(cutAtEnd ? 8u : 4u);
+            Check(cutAtEnd ? cut.left < button.left && cut.right > button.left : cut.left < button.right && cut.right > button.right,
+                  "tab ring at rest: the selected tab is cut by the strip's edge");
+            const auto cutButton = overButton();
+            showRing(false);
+            const auto bareButton = overButton();
+            // Back where the tab was whole, without the ring.
+            view.tabs->SetSelectedIndex(cutAtEnd ? 7u : 5u);
+            view.tabs->SetSelectedIndex(cutAtEnd ? 8u : 4u);
+            showRing(false);
+            const bool gapHasRing = inGap() != wholeGap;
+            std::cout << "tab ring at rest (" << dpi << " dpi, cut at the " << (cutAtEnd ? "end" : "start") << "): over the button " << (cutButton != bareButton)
+                      << ", whole in the gap " << gapHasRing << '\n';
+            Check(cutButton == bareButton && wholeButton == bareButton && gapHasRing,
+                  "tab reorder glide: a resting selected tab's ring is cut at the strip's edge and whole inside it");
+        }
+    }
+}
+
 // ---- 13. What a move by key does besides its glide --------------------------------------------------------------------------------
 // A strip that overflows: a move whose tab must be scrolled into view lands at once, a glide already in flight included; the tab is
 // whole inside the strip's viewport and no tick is asked. A move inside the viewport glides.
@@ -1604,6 +1660,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideEveryEndLeavesNothing", &TestTabReorderGlideEveryEndLeavesNothing},
     {L"TestTabReorderGlideHitTestingReadsRest", &TestTabReorderGlideHitTestingReadsRest},
     {L"TestTabReorderGlideCausesLetTheApplicationRetireTheTabs", &TestTabReorderGlideCausesLetTheApplicationRetireTheTabs},
+    {L"TestTabReorderGlideRestingRingStaysInTheStrip", &TestTabReorderGlideRestingRingStaysInTheStrip},
     {L"TestTabReorderGlideAsksNothingOfAHostTheControlLeft", &TestTabReorderGlideAsksNothingOfAHostTheControlLeft},
     {L"TestTabReorderGlideRightReleaseLeavesTheGlide", &TestTabReorderGlideRightReleaseLeavesTheGlide},
     {L"TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing", &TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing},

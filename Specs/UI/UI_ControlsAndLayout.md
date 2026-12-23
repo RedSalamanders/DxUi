@@ -655,7 +655,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   from are held along the strip's content, so the tab would first be drawn going back by the scroll. Under reduced motion,
   either form, both tabs are there at once and no frame is asked for them.
   While tabs glide, a drag's included, the selected tab is painted last, so its card covers the titles it passes in either
-  direction, and the ring is clipped to the strip's viewport and the ring's own reach. A selection change during a glide
+  direction. On a strip that overflows, the selected tab's ring is clipped to the strip's viewport and the ring's own
+  reach, in a glide and at rest: it is never drawn over a scroll button. A selection change during a glide
   moves the chrome between the two tabs' drawn places, so it starts where it was drawn; between two tabs the chrome lies
   under the titles, as in any selection change.
   The hover names a place: after a move by key the hovered tab is the one now under the resting mouse, its close button
