@@ -17,7 +17,7 @@ outside its bounds. The content sits below the header, the Expander's width.
   runs during the motion. An expand always moves; a collapse moves only in a StackPanel, FlexPanel or FormPanel whose
   layout transition is on (the direct parent), and lands at the toggle elsewhere, where the siblings below move up at
   once. A reversal continues from what is shown. Hover and the focus ring move on `spring.micro`.
-  Reduced motion lands every change at once and asks for no tick. In High Contrast the reveal still moves and the focus
+  Under the `Remove` form of reduced motion every change lands at once and asks for no tick; under `Reduce` the hover and the focus ring still fade and the reveal lands. In High Contrast the reveal still moves and the focus
   ring draws at once.
 - **Collapsed**: the content is hidden once the collapse lands; it is not painted, ticked, hit or focused and has no
   UI Automation element. Focus inside a content that collapses moves to the header; when the application made the header
