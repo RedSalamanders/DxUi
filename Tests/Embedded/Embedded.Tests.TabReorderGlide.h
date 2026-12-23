@@ -1015,6 +1015,62 @@ inline void TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab(Gra
     Check(failed.empty(), "tab reorder glide: a close-button press ends when its focus callback makes the tab unreachable");
 }
 
+// The first request a drop, a drag's move or a press's selection makes of the host runs the application, which disables the parent,
+// destroys the TabControl or moves it to another host: nothing drops, and a control that is gone or a host it left is left alone. The move is seen
+// under the sanitizer; the selection is a guard (a host refuses its focus to a control that left it).
+inline void TestTabReorderGlideReadsTheControlAgainAfterEachRequest(GraphicsFixture& gpu)
+{
+    std::string failed;
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        const bool there = BringStripTo(view, StripState::Previewed);
+        changer.change   = [](TabChanger& c) { c.view->Host().GetRoot()->SetEnabled(false); };
+        changer.armed    = true;
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+        changer.armed = false;
+        std::cout << "tab reorder requests (a drop): there " << there << ", changed " << changer.changed << ", moves " << changer.moves.size() << '\n';
+        if (! there || ! changer.changed || ! changer.moves.empty() || view.tabs->GetTabTitle(0u) != L"Alpha")
+            failed = "a drop";
+    }
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        const bool there         = BringStripTo(view, StripState::Previewed);
+        const D2D1_POINT_2F back = view.At(view.rest[0].left + 4.0f); // the slot goes back to the first place
+        changer.change           = [](TabChanger& c) { static_cast<DxUi::Panel*>(c.view->Host().GetRoot())->TakeChild(0u).reset(); };
+        changer.armed            = true;
+        static_cast<void>(view.tabs->OnMouseMove(view.Host(), back, MK_LBUTTON));
+        changer.armed = false;
+        std::cout << "tab reorder requests (a move): there " << there << ", retired " << changer.changed << '\n';
+        if (! there || ! changer.changed)
+            failed.append(failed.empty() ? "" : "; ").append("a move");
+    }
+    {
+        TabChanger changer;
+        TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+        changer.Watch(view);
+        view.Frame();
+        view.Settle();
+        size_t focusChanges = 0u;
+        view.Host().SetOnFocusChanged([&](DxUi::Control*) { ++focusChanges; });
+        const D2D1_RECT_F at = view.tabs->DebugGetTabRect(2u);
+        changer.change       = [](TabChanger& c) { c.taken = static_cast<DxUi::Panel*>(c.view->Host().GetRoot())->TakeChild(0u); };
+        changer.armed        = true;
+        static_cast<void>(view.tabs->OnMouseDown(view.Host(), D2D1::Point2F(at.left + 12.0f, (at.top + at.bottom) * 0.5f), false, 0u));
+        changer.armed = false;
+        view.Host().SetOnFocusChanged({});
+        std::cout << "tab reorder requests (a selection): left " << changer.changed << ", focus changes " << focusChanges << '\n';
+        if (! changer.changed || focusChanges != 0u)
+            failed.append(failed.empty() ? "" : "; ").append("a selection");
+    }
+    if (! failed.empty())
+        std::cerr << "  tab reorder requests: " << failed << '\n';
+    Check(failed.empty(), "tab reorder glide: the control and its host are read again after each request");
+}
+
 // A right button's release in mid-glide leaves the drag's picture and its glide as they are: the frame after it is the frame of a
 // twin that never saw it, and the left release drops once.
 inline void TestTabReorderGlideRightReleaseLeavesTheGlide(GraphicsFixture& gpu)
@@ -1736,6 +1792,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideRestingRingStaysInTheStrip", &TestTabReorderGlideRestingRingStaysInTheStrip},
     {L"TestTabReorderGlideAsksNothingOfAHostTheControlLeft", &TestTabReorderGlideAsksNothingOfAHostTheControlLeft},
     {L"TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab", &TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab},
+    {L"TestTabReorderGlideReadsTheControlAgainAfterEachRequest", &TestTabReorderGlideReadsTheControlAgainAfterEachRequest},
     {L"TestTabReorderGlideRightReleaseLeavesTheGlide", &TestTabReorderGlideRightReleaseLeavesTheGlide},
     {L"TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing", &TestTabReorderGlideDropActsOnTheDraggedTabOrOnNothing},
     {L"TestTabReorderGlideReleaseClosesOnlyThePressedTab", &TestTabReorderGlideReleaseClosesOnlyThePressedTab},

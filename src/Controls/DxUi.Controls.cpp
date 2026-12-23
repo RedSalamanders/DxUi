@@ -12488,7 +12488,8 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     MoveSelectionPosition(from);
     if (! controlLifetime.expired())
         FinishPageChange(change);
-    if (controlLifetime.expired() || (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
+    // A control the application moved to another host in one of these requests asks this one for no focus.
+    if (controlLifetime.expired() || (focusSelf && GetHost() == &host && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
     {
         return false;
     }
@@ -13629,7 +13630,11 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
         if (_headerGesture.reorderActive)
         {
             _headerGesture.pressX = point.x; // the pointer's last x, for the auto-scroll between moves
+            // A slot change asks the host for frames, where the application may destroy the control or move it to another host.
+            const std::weak_ptr<int> lifetime = GetLifetimeToken();
             UpdateDragReorder(host, point);
+            if (lifetime.expired() || GetHost() != &host)
+                return true;
             // Near the strip's edge (or over an overflow button) the strip scrolls on the animation clock (also under reduced
             // motion: it follows the pointer, it is no transition).
             if (GetDragAutoScrollSpeed(point.x) != 0.0f)
@@ -13736,6 +13741,12 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
         EndReorderGlideDrag();
         if (lifetime.expired())
             return false;
+        // Disabled or hidden there, itself or with a control that contains it: nothing is dropped, as above.
+        if (GetHost() == &host && ! IsControlEffectivelyInteractive(host.GetRoot(), this))
+        {
+            OnCaptureLost(host);
+            return false;
+        }
     }
     // The application moved the control to another host, which this release is not for: the press ends there.
     if (GetHost() != &host)
