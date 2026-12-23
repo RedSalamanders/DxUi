@@ -4074,7 +4074,7 @@ private:
     void CaptureLiftedTab(ControlHost& host) noexcept;
     // Puts the picture under the pointer, the grab point kept, inside the strip's viewport; true when it is drawn elsewhere.
     [[nodiscard]] bool MoveLiftedTab(ControlHost& host) noexcept;
-    // Releases the picture and its state (and the motion block when nothing else needs it); true when there was one. Asks nothing.
+    // Releases the picture and its state, never the motion block (the next Tick does); true when there was one. Asks nothing.
     bool ReleaseLiftedTab() noexcept;
     // The picture Paint draws, or null: none, or its tab is gone, hidden or not the selected one.
     [[nodiscard]] const LiftedTab* GetShownLiftedTab() const noexcept;

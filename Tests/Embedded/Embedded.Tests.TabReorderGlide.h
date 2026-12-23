@@ -1948,6 +1948,54 @@ inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
     static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
 }
 
+// The application ends the drag, and keeps the control, inside the request a tick of the strip makes: at every tick from the
+// drag's start to rest, the one the press's focus ring lands at among them. The tick goes on with the control afterwards, and
+// the next one leaves nothing of the motion.
+inline void TestTabLiftedPictureDragEndsInsideATick(GraphicsFixture& gpu)
+{
+    using Change = void (*)(TabChanger&);
+    static constexpr std::pair<const char*, Change> kEnds[]{
+        {"disabled", [](TabChanger& c) { c.view->tabs->SetEnabled(false); }},
+        {"hidden", [](TabChanger& c) { c.view->tabs->SetVisible(false); }},
+        {"a tab retitled", [](TabChanger& c) { c.view->tabs->SetTabTitle(1u, L"Other"); }},
+        {"a tab removed", [](TabChanger& c) { c.view->tabs->RemoveTab(3u); }},
+        {"reordering turned off", [](TabChanger& c) { c.view->tabs->SetTabReorderingEnabled(false); }},
+    };
+    for (const auto& [what, change] : kEnds)
+    {
+        size_t ended = 0u;
+        for (size_t tick = 0u; tick < 300u; ++tick)
+        {
+            TabChanger changer;
+            TabView view(gpu, 96.0f, false, false, SIZE_MAX, changer.Callbacks());
+            changer.Watch(view);
+            changer.change = change;
+            Check(view.tabs->OnMouseDown(view.Host(), view.At(view.Mid(0u)), false, 0u) &&
+                      view.tabs->OnMouseMove(view.Host(), view.At(view.Mid(0u) + 8.0f), 0u),
+                  "tab lifted picture in a tick: a drag starts");
+            view.Frame();
+            for (size_t before = 0u; before < tick; ++before)
+                view.Advance(16u);
+            Check(LiftedBytes(view) != 0u, "tab lifted picture in a tick: a picture before");
+            if (! view.TickRequested())
+                break;
+            changer.armed = true;
+            view.clockMs += 16u;
+            static_cast<void>(view.view.AdvanceAnimation(view.clockMs));
+            changer.armed = false;
+            ended += changer.changed ? 1u : 0u;
+            std::cout << "tab lifted picture in a tick (" << what << "), tick " << tick << ": ended " << changer.changed << std::endl;
+            view.Frame();
+            if (! view.tabs->IsVisible())
+                view.tabs->SetVisible(true);
+            view.Settle();
+            Check(! changer.changed || (LiftedBytes(view) == 0u && ! view.TickRequested() && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs)),
+                  std::format("tab lifted picture in a tick ({}, tick {}): nothing is left", what, tick).c_str());
+        }
+        Check(ended >= 2u, std::format("tab lifted picture in a tick ({}): the drag ended inside ticks", what).c_str());
+    }
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -1983,6 +2031,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureLeavesAGap", &TestTabLiftedPictureLeavesAGap},
     {L"TestTabLiftedPictureMovesCostNothing", &TestTabLiftedPictureMovesCostNothing},
     {L"TestTabLiftedPictureEveryEndReleasesIt", &TestTabLiftedPictureEveryEndReleasesIt},
+    {L"TestTabLiftedPictureDragEndsInsideATick", &TestTabLiftedPictureDragEndsInsideATick},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

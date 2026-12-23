@@ -11501,10 +11501,10 @@ void TabControl::OnHidden() noexcept
 {
     // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag. W5.4: a page change's fade lands and
     // releases its picture (nothing is held for an unseen fade).
-    const bool heldGlide = _motion && ! _motion->glide.empty();
+    const bool heldDrag = _motion && (! _motion->glide.empty() || _motion->lifted);
     if (! CancelTabReorderDrag(GetHost()))
         return;
-    if (LandPageFade() || heldGlide)
+    if (LandPageFade() || heldDrag)
     {
         // The tick asked for the block's release can run the application's code.
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
@@ -11533,6 +11533,11 @@ void PageTransitionAccess::LandTabPageFade(TabControl& tabs) noexcept
 uint64_t PageTransitionAccess::TabLiftedPictureBytes(const TabControl& tabs) noexcept
 {
     return tabs._motion && tabs._motion->lifted ? tabs._motion->lifted->shot.Bytes() : 0u;
+}
+
+bool PageTransitionAccess::TabMotionHeld(const TabControl& tabs) noexcept
+{
+    return static_cast<bool>(tabs._motion);
 }
 
 D2D1_RECT_F PageTransitionAccess::TabLiftedPictureRect(const TabControl& tabs) noexcept
@@ -12981,6 +12986,10 @@ void TabControl::EndReorderGlideDrag() noexcept
         return;
     if (std::all_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return field.IsAtRest(); }))
         _motion->glide.clear();
+    // Under reduced motion a drag's end asks no tick (nothing glides): a block held for the drag's picture alone stays, small and
+    // still, until the control's next one.
+    if (const ControlHost* const host = GetHost(); host && ! Detail::HostMotionPolicy(*host).Allows(MotionClass::Spatial))
+        return;
     Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
@@ -13149,9 +13158,9 @@ bool TabControl::ReleaseLiftedTab() noexcept
 {
     if (! _motion || ! _motion->lifted)
         return false;
+    // The picture and its state only. The block goes in the control's next Tick: a drag can end inside a request that this
+    // control's own Tick makes, and that Tick reads the block afterwards.
     _motion->lifted.reset();
-    if (_motion->glide.empty())
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     return true;
 }
 
