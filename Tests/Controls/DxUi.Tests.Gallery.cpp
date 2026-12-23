@@ -600,6 +600,78 @@ constexpr float kGalleryTransitionHeightDip        = 50.0f; // what a tile of th
     return capture;
 }
 
+// A TabControl with its first tab held in mid-drag (W5.9), in a host of its own: one window has one mouse capture, and each
+// drag needs it. The tile's own calls press the tab and move it past the second one, so nothing depends on the machine's
+// pointer. The gallery's themes reduce motion: the passed tab is in its new place at once, and the lifted picture follows
+// the pointer without a tick, so no time enters the picture. A multiple of 4 DIP is a whole number of pixels at every
+// scale the gallery renders: with this size, at such a place, the sheet draws the capture pixel for pixel.
+constexpr float kGalleryDraggedTabsWidthDip   = 404.0f;
+constexpr float kGalleryDraggedTabsHeightDip  = 84.0f;
+constexpr float kGalleryDraggedTabPastSlotDip = 44.0f; // wider than the reach of the picture's shadow, so the gap shows the strip
+struct GalleryDraggedTabCapture
+{
+    WindowHostBitmapCapture pixels;
+    D2D1_RECT_F pictureDip = D2D1::RectF();
+    D2D1_RECT_F slotDip    = D2D1::RectF();
+};
+[[nodiscard]] GalleryDraggedTabCapture CaptureDraggedTabForGallery(const ThemePalette& theme, bool rightToLeft, UINT dpi)
+{
+    AttachedHostWindow window;
+    ApplyGalleryDpi(window, dpi);
+    ResizeClientArea(window, DipsToPixelsCeil(window.Host(), kGalleryDraggedTabsWidthDip), DipsToPixelsCeil(window.Host(), kGalleryDraggedTabsHeightDip));
+    window.Host().SetTheme(theme);
+
+    // The tile's card lies behind the tabs here too, its border outside the window.
+    const D2D1_RECT_F content = D2D1::RectF(0.0f, 0.0f, kGalleryDraggedTabsWidthDip, kGalleryDraggedTabsHeightDip);
+    auto root                 = std::make_unique<Panel>();
+    auto* card                = root->AddChild<CardPanel>();
+    card->SetBounds(D2D1::RectF(content.left - 12.0f, content.top - 10.0f, content.right + 12.0f, content.bottom + 36.0f));
+    auto* tabs = root->AddChild<TabControl>();
+    tabs->SetBounds(content);
+    tabs->AddTab<Label>(L"Overview", L"Overview page");
+    tabs->AddTab<Label>(L"Details", L"Details page");
+    tabs->AddTab<Label>(L"Activity", L"Activity page");
+    tabs->AddTab<Label>(L"Diagnostics", L"Diagnostics page");
+    tabs->SetTabReorderingEnabled(true);
+    tabs->SetFlowDirection(rightToLeft ? FlowDirection::RightToLeft : FlowDirection::LeftToRight);
+    window.Host().SetRoot(std::move(root));
+
+    // The picture is made only of a strip that was painted: a condition, with the test watchdog as its only limit.
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages(100u);
+    while (window.Host().DebugGetRenderCount() == 0u)
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    }
+    window.Host().SetFocusControl(tabs, false); // the press finds the focus there: no native focus transfer
+
+    const D2D1_RECT_F first  = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F second = tabs->DebugGetTabRect(1u);
+    // From the first slot to the second one, as the strip shows it once the second tab has moved aside, and on past it.
+    const float moved = rightToLeft ? second.left - first.left - kGalleryDraggedTabPastSlotDip : second.right - first.right + kGalleryDraggedTabPastSlotDip;
+    const D2D1_POINT_2F grab = D2D1::Point2F((first.left + first.right) * 0.5f, (first.top + first.bottom) * 0.5f);
+    static_cast<void>(tabs->OnMouseDown(window.Host(), grab, false, MK_LBUTTON));
+    static_cast<void>(tabs->OnMouseMove(window.Host(), D2D1::Point2F(grab.x + (moved * 0.5f), grab.y), MK_LBUTTON));
+    static_cast<void>(tabs->OnMouseMove(window.Host(), D2D1::Point2F(grab.x + moved, grab.y), MK_LBUTTON));
+    do
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    } while (PageTransitionAccess::TabLiftedPictureBytes(*tabs) == 0u);
+
+    GalleryDraggedTabCapture capture;
+    Require(window.Host().DebugCaptureBitmap(capture.pixels), "gallery TabControl / Reorder drag bitmap capture succeeds");
+    Require(capture.pixels.widthPx > 0u && capture.pixels.heightPx > 0u && ! capture.pixels.bgraPixels.empty(),
+            "gallery TabControl / Reorder drag capture is non-empty");
+    capture.pictureDip = PageTransitionAccess::TabLiftedPictureRect(*tabs);
+    capture.slotDip    = tabs->DebugGetTabRect(0u);
+    Require(std::abs(capture.pictureDip.left - first.left - moved) <= 1.0f, "gallery TabControl / Reorder drag tile shows its picture where the drag put it");
+    Require(std::abs(std::abs(capture.pictureDip.left - capture.slotDip.left) - kGalleryDraggedTabPastSlotDip) <= 1.0f,
+            "gallery TabControl / Reorder drag tile shows its picture past the slot it would drop in");
+    return capture;
+}
+
 struct GalleryMenuCaptures
 {
     WindowHostBitmapCapture buttonDropDown;
@@ -613,6 +685,8 @@ struct GalleryMenuCaptures
     WindowHostBitmapCapture textFieldFocused;
     WindowHostBitmapCapture textFieldFocusedReadOnly;
     WindowHostBitmapCapture reducedPageChange; // W5.14: a page change under the Reduce form, half way through its fade
+    WindowHostBitmapCapture draggedTab;        // W5.9: a tab held in mid-drag
+    WindowHostBitmapCapture draggedTabRightToLeft;
 };
 
 [[nodiscard]] GalleryMenuCaptures CaptureGalleryMenus(const ThemePalette& theme, UINT dpi)
@@ -642,6 +716,8 @@ struct GalleryMenuCaptures
     captures.textFieldFocused         = CaptureFocusedTextFieldBitmapForGallery(theme, false, dpi);
     captures.textFieldFocusedReadOnly = CaptureFocusedTextFieldBitmapForGallery(theme, true, dpi);
     captures.reducedPageChange        = CaptureReducedPageChangeBitmapForGallery(theme, dpi);
+    captures.draggedTab               = CaptureDraggedTabForGallery(theme, false, dpi).pixels;
+    captures.draggedTabRightToLeft    = CaptureDraggedTabForGallery(theme, true, dpi).pixels;
     return captures;
 }
 
@@ -1902,6 +1978,20 @@ void AddComboItems(ComboBox& combo)
         scene.revealStack = addExpanderTile(L"Expander / Half revealed", false, false);
         static_cast<void>(addExpanderTile(L"Expander / Expanded", true, false));
     }
+    {
+        // W5.9: a tab held in mid-drag, in a strip of each direction. Last on the sheet, so no earlier tile moves. The capture
+        // is as large as the preview, and its corner is on a multiple of 4 DIP: whole pixels at every scale, nothing resampled.
+        const auto addDraggedTabTile = [&](std::wstring label, WindowHostBitmapCapture capture)
+        {
+            const Tile tile  = flow.Next(*scene.root, std::move(label), 2u, 136.0f);
+            auto* preview    = scene.root->AddChild<GalleryBitmapPreview>(std::move(capture));
+            const float left = std::ceil(tile.content.left / 4.0f) * 4.0f;
+            const float top  = std::ceil(tile.content.top / 4.0f) * 4.0f;
+            preview->SetBounds(D2D1::RectF(left, top, left + kGalleryDraggedTabsWidthDip, top + kGalleryDraggedTabsHeightDip));
+        };
+        addDraggedTabTile(L"TabControl / Reorder drag", std::move(menuCaptures.draggedTab));
+        addDraggedTabTile(L"TabControl / Reorder drag (right to left)", std::move(menuCaptures.draggedTabRightToLeft));
+    }
     if (flow.rowHeight > 0.0f)
     {
         flow.NewRow();
@@ -3082,10 +3172,71 @@ void TestGalleryTileCapturesAtScaleHaveScaledPixelSizes()
         }
     }
 }
+
+// The two dragged tab tiles (W5.9), in both directions, in Light and in High Contrast, at 100% and 150%: captured twice they
+// are the same pixels, the gap shows the strip, and beside the lifted picture's edge there is its shadow, or in High Contrast
+// the strip itself, the edge being the border, square at its corner.
+void TestGalleryDraggedTabTiles()
+{
+    const std::vector<GalleryTheme> themes = BuildGalleryThemes();
+    for (const wchar_t* const slug : {L"light", L"high-contrast"})
+        for (const bool rightToLeft : {false, true})
+            for (const UINT percent : {100u, 150u})
+            {
+                const auto theme = std::ranges::find(themes, std::wstring_view(slug), &GalleryTheme::slug);
+                Require(theme != themes.end(), "the dragged tab's theme is one of the gallery's");
+                const UINT dpi                       = GalleryDpiForScalePercent(percent);
+                const GalleryDraggedTabCapture tile  = CaptureDraggedTabForGallery(theme->palette, rightToLeft, dpi);
+                const GalleryDraggedTabCapture again = CaptureDraggedTabForGallery(theme->palette, rightToLeft, dpi);
+                const BitmapComparisonStats repeated = CompareWindowHostBitmapCapturesForTest(tile.pixels, again.pixels, 0u);
+                const float scale                    = static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+                const auto device                    = [scale](float dip) { return std::lround(dip * scale); };
+                const auto pixel                     = [&tile](long x, long y)
+                {
+                    Require(x >= 0 && y >= 0 && x < static_cast<long>(tile.pixels.widthPx) && y < static_cast<long>(tile.pixels.heightPx),
+                            "a checked pixel of the dragged tab tile lies within it");
+                    const size_t offset       = (static_cast<size_t>(y) * tile.pixels.widthPx + static_cast<size_t>(x)) * 4u;
+                    const uint8_t* const bgra = tile.pixels.bgraPixels.data() + offset;
+                    return (static_cast<uint32_t>(bgra[2]) << 16u) | (static_cast<uint32_t>(bgra[1]) << 8u) | bgra[0];
+                };
+                // The picture's edge on the side of the gap, and the way from it into the gap.
+                const long out          = rightToLeft ? 1 : -1;
+                const long edge         = rightToLeft ? device(tile.pictureDip.right) - 1 : device(tile.pictureDip.left);
+                const long top          = device(tile.pictureDip.top);
+                const long middle       = device((tile.pictureDip.top + tile.pictureDip.bottom) * 0.5f);
+                const auto strip        = pixel(device(rightToLeft ? 2.0f : kGalleryDraggedTabsWidthDip - 2.0f), middle);
+                const auto gap          = pixel(device(rightToLeft ? tile.slotDip.right - 4.0f : tile.slotDip.left + 4.0f), middle);
+                const auto beside       = pixel(edge + (out * 3), middle);
+                const auto side         = pixel(edge, middle);
+                const auto corner       = pixel(edge - out, top);
+                const bool highContrast = theme->palette.highContrast;
+                std::cout << std::format("  gallery dragged tab ({}, {}, {}%): {} pixels differ between two captures; "
+                                         "strip {:06x}, gap {:06x}, beside {:06x}, edge {:06x}, corner {:06x}\n",
+                                         highContrast ? "high contrast" : "light",
+                                         rightToLeft ? "right to left" : "left to right",
+                                         percent,
+                                         repeated.differingPixels,
+                                         strip,
+                                         gap,
+                                         beside,
+                                         side,
+                                         corner);
+                Require(repeated.totalPixels > 0u && repeated.differingPixels == 0u, "the dragged tab tile is the same at every capture");
+                Require(gap == strip, "the dragged tab tile shows the strip in the dragged tab's slot");
+                Require((beside == strip) == highContrast, "the dragged tab tile shows a shadow beside its picture, and none in High Contrast");
+                if (highContrast)
+                {
+                    const uint32_t border = PackArgbForGallery(theme->palette.border) & 0xFFFFFFu;
+                    Require(border != strip && side == border && corner == border,
+                            "the dragged tab tile shows a square picture with its border in High Contrast");
+                }
+            }
+}
 } // namespace
 
 void RunGalleryScaleTests()
 {
+    DXUI_RUN_TEST(TestGalleryDraggedTabTiles);
     DXUI_RUN_TEST(TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet);
     DXUI_RUN_TEST(TestGalleryTileCapturesAtScaleHaveScaledPixelSizes);
 }
