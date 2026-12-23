@@ -1779,6 +1779,175 @@ inline void TestTabReorderGlideKeyMoveKeepsTheHover(GraphicsFixture& gpu)
     }
 }
 
+// ---- The dragged tab's picture -------------------------------------------------------------------------------------------------
+[[nodiscard]] inline uint64_t LiftedBytes(const TabView& view)
+{
+    return view.tabs ? DxUi::PageTransitionAccess::TabLiftedPictureBytes(*view.tabs) : 0u;
+}
+[[nodiscard]] inline float LiftedLeft(const TabView& view)
+{
+    return DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs).left;
+}
+
+// The picture keeps the grab point (whole device pixels) at four scales and in both flows, is held inside the strip, and never
+// leaves its row; the strip draws a gap at the tab's slot, and the picture over the tabs.
+inline void TestTabLiftedPictureFollowsThePointer(GraphicsFixture& gpu)
+{
+    for (const bool rtl : {false, true})
+        for (const float dpi : {96.0f, 120.0f, 144.0f, 168.0f})
+        {
+            const std::string at = std::format("tab lifted picture ({} DPI, {})", dpi, rtl ? "right to left" : "left to right");
+            TabView view(gpu, dpi, rtl);
+            view.Start(0u);
+            const float grab = view.Mid(0u) - view.rest[0].left;
+            Check(LiftedBytes(view) != 0u, (at + ": the drag holds a picture").c_str());
+            const float middle = (view.rest[1].left + view.rest[2].right) * 0.5f;
+            for (const float x : {middle, middle + 1.0f, middle + 7.3f, middle - 4.6f})
+            {
+                view.Move(x);
+                view.Frame();
+                Check(std::fabs((x - LiftedLeft(view) - grab) * dpi / 96.0f) <= 0.501f, (at + ": the grab point is kept to half a device pixel").c_str());
+                const float pixels = (LiftedLeft(view) - view.rest[0].left) * dpi / 96.0f;
+                Check(std::fabs(pixels - std::round(pixels)) < 0.01f, (at + ": the picture moves by whole device pixels").c_str());
+            }
+            Check(std::fabs(LiftedLeft(view) - view.Rest(0u)) > 2.0f, (at + ": the picture is away from the slot").c_str());
+            view.Move(-500.0f);
+            // The strip's viewport is inset alike on both sides, as the first tab at rest shows.
+            const float inset = rtl ? 400.0f - view.rest[0].right : view.rest[0].left;
+            Check(std::fabs(LiftedLeft(view) - inset) <= 1.0f, (at + ": far before the strip the picture is at its edge").c_str());
+            view.Move(900.0f);
+            Check(std::fabs(DxUi::PageTransitionAccess::TabLiftedPictureRect(*view.tabs).right - (400.0f - inset)) <= 1.0f,
+                  (at + ": far after the strip the picture is at its edge").c_str());
+            static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(900.0f), false, 0u));
+            view.Settle();
+            Check(LiftedBytes(view) == 0u && ! view.TickRequested(), (at + ": nothing is held after the drop").c_str());
+        }
+}
+
+// The frame of a drag held away from the slot: the slot shows the strip's own background, the picture's middle the card, and a
+// pointer that moves up or down changes no pixel. No pixel of the page changes in any move.
+inline void TestTabLiftedPictureLeavesAGap(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    view.Frame();
+    const std::vector<uint8_t> before = view.Pixels();
+    view.Move(view.Mid(0u) + 40.0f);
+    view.Settle();
+    view.Frame();
+    const std::vector<uint8_t> held = view.Pixels();
+    const auto pixel                = [&](const std::vector<uint8_t>& from, float x, float y)
+    {
+        const size_t offset = (static_cast<size_t>(y) * view.width + static_cast<size_t>(x)) * 4u;
+        return std::array<uint8_t, 3u>{from[offset], from[offset + 1u], from[offset + 2u]};
+    };
+    // An empty part of the strip, near its end.
+    const auto strip = pixel(held, 395.0f, view.y);
+    const float slot = view.Rest(0u);
+    const float left = LiftedLeft(view);
+    std::cout << "tab lifted picture: slot at " << slot << ", picture at " << left << ", " << LiftedBytes(view) << " bytes\n";
+    Check(left > slot + 30.0f, "tab lifted picture: the picture is past the slot's start");
+    size_t ink = 0u;
+    for (float x = slot + 1.0f; x < (std::min)(left - 30.0f, slot + 60.0f); x += 1.0f)
+        for (float y = view.rest[0].top + 1.0f; y < view.rest[0].bottom - 2.0f; y += 1.0f)
+            ink += pixel(held, x, y) != strip ? 1u : 0u;
+    Check(ink == 0u, "tab lifted picture: nothing of the tab is drawn in its slot");
+    const size_t pageStart = static_cast<size_t>(std::ceil(view.rest[0].bottom + 8.0f)) * view.width * 4u;
+    Check(std::equal(held.begin() + static_cast<ptrdiff_t>(pageStart), held.end(), before.begin() + static_cast<ptrdiff_t>(pageStart)),
+          "tab lifted picture: no pixel of the page changes");
+    Check(view.tabs->OnMouseMove(view.Host(), D2D1::Point2F(view.Mid(0u) + 40.0f, 300.0f), 0u), "the drag move is handled");
+    view.Frame();
+    Check(view.Pixels() == held, "tab lifted picture: a pointer that leaves the row leaves the picture in it");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(0u)), false, 0u));
+}
+
+// Moves inside a slot: 0 allocations, layouts, effects, brushes and command lists, and never a whole frame or a page paint.
+inline void TestTabLiftedPictureMovesCostNothing(GraphicsFixture& gpu)
+{
+    TabView view(gpu);
+    view.Start(0u);
+    view.Advance(16u);
+    const uint64_t builds = view.tabs->DebugGetHeaderLayoutBuildCount();
+    PagePaints page{view.deep, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&PagePaints::Observe, &page);
+    size_t made = 0u, layouts = 0u, whole = 0u, pictures = 0u;
+    const uint64_t creations = DxUi::PopupResourceCreations();
+    for (size_t step = 0u; step < 40u; ++step)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        const bool counting = std::exchange(countAllocations, true);
+        const size_t start  = allocations;
+        view.Move(view.Mid(0u) + 8.0f + static_cast<float>(step) * 4.0f); // slot changes among them
+        view.Advance(16u);
+        made += allocations - start;
+        countAllocations = counting;
+        const auto delta = scope.Delta();
+        layouts += delta.layout.measureCacheHits + delta.layout.measureCacheMisses + delta.layout.arrangedChildren + delta.layout.intrinsicArrangements;
+        whole += step != 0u && delta.frame.paintRegionFull != 0u ? 1u : 0u;
+        pictures += delta.memory.pageSnapshotBytes != 0u ? 1u : 0u;
+        page.paints = step == 0u ? 0u : page.paints;
+    }
+    DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
+    const uint64_t resources = DxUi::PopupResourceCreations() - creations;
+    std::cout << "tab lifted picture cost: 40 drag frames, " << made << " allocations, " << layouts << " layouts, " << resources << " resources, " << pictures
+              << " pictures, " << whole << " whole frames, " << page.paints << " page paints\n";
+    Check(LiftedBytes(view) != 0u, "tab lifted picture cost: the drag holds its picture");
+    Check(made == 0u && layouts == 0u && resources == 0u && pictures == 0u && view.tabs->DebugGetHeaderLayoutBuildCount() == builds,
+          "tab lifted picture cost: a drag frame allocates, lays out and creates nothing");
+    Check(whole == 0u && page.paints == 0u, "tab lifted picture cost: a drag frame repaints the header band, never the page");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(0u)), false, 0u));
+}
+
+// Each end of a drag releases the picture; a theme change in mid-drag makes it again; the control may be destroyed in mid-drag.
+inline void TestTabLiftedPictureEveryEndReleasesIt(GraphicsFixture& gpu)
+{
+    const auto ends = [&](const char* what, bool atOnce, auto&& end)
+    {
+        TabView view(gpu);
+        view.Start(0u);
+        view.Move(view.Past(2u));
+        view.Advance(16u);
+        Check(LiftedBytes(view) != 0u, std::format("tab lifted picture ends ({}): a picture before", what).c_str());
+        end(view);
+        Check(! atOnce || LiftedBytes(view) == 0u, std::format("tab lifted picture ends ({}): released at once", what).c_str());
+        view.Settle();
+        Check(LiftedBytes(view) == 0u && ! view.TickRequested(), std::format("tab lifted picture ends ({}): nothing is left", what).c_str());
+    };
+    ends("drop", false, [](TabView& v) { static_cast<void>(v.tabs->OnMouseUp(v.Host(), v.At(v.Past(2u)), false, 0u)); });
+    ends("Escape", false, [](TabView& v) { static_cast<void>(v.tabs->OnKeyDown(v.Host(), VK_ESCAPE, 0u)); });
+    ends("capture lost", false, [](TabView& v) { v.tabs->OnCaptureLost(v.Host()); });
+    ends("reordering off", false, [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); });
+    ends("tab removed", true, [](TabView& v) { v.tabs->RemoveTab(3u); });
+    ends("dragged tab removed", true, [](TabView& v) { v.tabs->RemoveTab(0u); });
+    ends("title", true, [](TabView& v) { v.tabs->SetTabTitle(1u, L"Other"); });
+    ends("disabled", true, [](TabView& v) { v.tabs->SetEnabled(false); });
+    ends("hidden", true, [](TabView& v) { v.tabs->SetVisible(false); });
+    ends("bounds", true, [](TabView& v) { v.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 390.0f, 120.0f)); });
+    ends("direction", true, [](TabView& v) { v.tabs->SetFlowDirection(DxUi::FlowDirection::RightToLeft); });
+    ends("left its host",
+         true,
+         [](TabView& v)
+    {
+        std::unique_ptr<DxUi::Control> taken = static_cast<DxUi::Panel*>(v.Host().GetRoot())->TakeChild(0u);
+        Check(LiftedBytes(v) == 0u, "tab lifted picture ends: released as the control leaves its host");
+        v.tabs = nullptr;
+    });
+
+    TabView view(gpu);
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Advance(16u);
+    const float left        = LiftedLeft(view);
+    DxUi::ThemePalette dark = DxUi::MakeDefaultThemePalette(true);
+    const DxUi::Detail::WorkCounterScope scope;
+    view.Host().SetTheme(dark);
+    for (size_t frame = 0u; frame < 4u; ++frame)
+        view.Advance(16u);
+    Check(LiftedBytes(view) != 0u && scope.Delta().memory.pageSnapshotBytes != 0u && std::fabs(LiftedLeft(view) - left) <= 1.0f,
+          "tab lifted picture: a theme change in mid-drag makes the picture again, where it was");
+    static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlidePassedTabGlidesAndLands", &TestTabReorderGlidePassedTabGlidesAndLands},
     {L"TestTabReorderGlideTurnsRoundWithoutAStep", &TestTabReorderGlideTurnsRoundWithoutAStep},
@@ -1810,6 +1979,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabReorderGlideKeyMoveEveryStrip", &TestTabReorderGlideKeyMoveEveryStrip},
     {L"TestTabReorderGlideKeyMoveDuringADropsGlide", &TestTabReorderGlideKeyMoveDuringADropsGlide},
     {L"TestTabReorderGlideKeyMoveKeepsTheHover", &TestTabReorderGlideKeyMoveKeepsTheHover},
+    {L"TestTabLiftedPictureFollowsThePointer", &TestTabLiftedPictureFollowsThePointer},
+    {L"TestTabLiftedPictureLeavesAGap", &TestTabLiftedPictureLeavesAGap},
+    {L"TestTabLiftedPictureMovesCostNothing", &TestTabLiftedPictureMovesCostNothing},
+    {L"TestTabLiftedPictureEveryEndReleasesIt", &TestTabLiftedPictureEveryEndReleasesIt},
 };
 
 inline void RunAll(GraphicsFixture& gpu)

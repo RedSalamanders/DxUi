@@ -184,6 +184,9 @@ struct PageTransitionAccess final
     // (DxUi.Controls.cpp, beside the fade).
     [[nodiscard]] static uint64_t TabPagePictureBytes(const TabControl& tabs) noexcept;
     static void LandTabPageFade(TabControl& tabs) noexcept;
+    // The picture of a TabControl's dragged tab: its pixel bytes (0 without one), and the place the strip draws the tab at in it.
+    [[nodiscard]] static uint64_t TabLiftedPictureBytes(const TabControl& tabs) noexcept;
+    [[nodiscard]] static D2D1_RECT_F TabLiftedPictureRect(const TabControl& tabs) noexcept;
     // The implementation (DxUi.PageTransition.cpp): a member of the friend, so it reads the PageHost's pages and state.
     struct Impl;
 };

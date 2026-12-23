@@ -933,14 +933,21 @@ inline bool TestTabControlDragRepaintsTheHeaderBandOnly(GraphicsFixture& gpu)
     // The press focuses the control: its focus ring fades in (W5.4) before the frames are counted.
     TabsFrames(scene, 60u);
 
+    // A move within the slot moves the dragged tab's picture, which repaints the strip and not the page; one that leaves the
+    // picture where it is repaints nothing.
+    PaintCount slotPagePaints{deep, 0u};
+    DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &slotPagePaints);
+    require(tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 10.0f, y), 0u), "a move within the slot is handled");
+    TabsFrames(scene, 1u);
+    require(slotPagePaints.paints == 0u, "a drag move within the slot does not repaint the page");
     PaintCount tabPaints{tabs, 0u};
     DxUi::Detail::SetPaintObserverForTest(&PaintCount::Observe, &tabPaints);
-    require(tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 10.0f, y), 0u), "a move within the slot is handled");
+    require(tabs->OnMouseMove(host, D2D1::Point2F(mid0 + 10.0f, y + 1.0f), 0u), "a move across the strip is handled");
     TabsFrames(scene, 1u);
     DxUi::Detail::SetPaintObserverForTest(nullptr, nullptr);
     if (tabPaints.paints != 0u)
         std::cout << "  TabControl drag move within the slot: " << tabPaints.paints << " paints\n";
-    require(tabPaints.paints == 0u, "a drag move that does not change the slot repaints nothing");
+    require(tabPaints.paints == 0u, "a drag move that moves neither the slot nor the picture repaints nothing");
 
     PaintCount pagePaints{deep, 0u};
     const uint64_t fullBefore = DxUi::Detail::Work().frame.paintRegionFull;

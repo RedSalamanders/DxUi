@@ -644,8 +644,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   button alone holds a gesture: a second button pressed and released during one changes nothing, and the gesture, its
   capture and its preview go on to the left button's release. During an active drag no hover highlight follows the
   pointer, no tooltip is scheduled (a
-  shown one starts its hide delay), a move allocates nothing, a move within the slot invalidates nothing and a slot
-  change invalidates the header band only: the selected chrome is drawn where the strip shows its tab without a
+  shown one starts its hide delay), a move allocates nothing, and a move that shifts the dragged tab's picture and a slot
+  change invalidate the header band only; where there is no picture, a move within the slot invalidates nothing and the
+  selected chrome is drawn where the strip shows its tab without a
   preparation pass, which would repaint the whole control. While the pointer rests within 24 DIP of an overflowing
   strip's viewport edge, or beyond it over an overflow button, the control's `Tick` on the host's animation clock scrolls
   the strip toward that edge in proportion to the depth, at most 600 DIP per second, also under reduced motion (it follows
@@ -657,7 +658,17 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   passed tab at its slot translated by the field's distance to it, snapped to whole device pixels; no frame lays out,
   measures, arranges or builds geometry, and a glide frame invalidates the header band only. Hit testing, the slot
   arithmetic and UI Automation read the tabs' slots, never the gliding places. A tab passed and passed back turns round
-  from the place and speed it has; the dragged tab is in its slot at once and a hidden tab has no place to glide. Escape,
+  from the place and speed it has; a hidden tab has no place to glide. The dragged tab is lifted: from the drag's start its
+  slot shows the strip's own background, with the lines under the strip closed across it, and one opaque picture of the tab
+  (its selected look, its title, its close button) with the popup shadow is drawn above every tab, the focus ring and those
+  lines. The picture stays in the strip's row, keeps the distance from the pointer to the tab's leading edge that the press
+  had, is drawn on whole device pixels, also while the strip scrolls, and is held inside the strip's viewport, whose clip
+  cuts its shadow: it covers no overflow button and no pixel of the page. In High Contrast it has no shadow, and a popup's
+  square corners and border. The picture and its shadow are one bitmap made at the drag's start (a drag frame makes no
+  effect, brush or picture), counted while it is held and released at every end of the drag. It follows the pointer under
+  reduced motion too. A change of the theme or a lost device makes it again at the next tick; a window hidden during the
+  drag releases it until a move on the shown window. Without a picture (over the snapshot budget, or not painted yet) the
+  tab is drawn in its slot. Hit testing, the slots and UI Automation never read the picture. Escape,
   losing the capture and `SetTabReorderingEnabled(false)` glide the passed tabs back; the drop goes on with the glides
   in flight from where they are drawn; every other end lands every tab at once and leaves no glide state. Under reduced
   motion every tab lands at once and no frame is asked; a window that cannot be seen holds the glide as it holds the

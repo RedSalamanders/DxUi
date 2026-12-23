@@ -4064,6 +4064,25 @@ private:
     [[nodiscard]] float GetReorderGlideOffsetDip(size_t index) const noexcept;
     // One glide frame on the animation clock: repaints the header band, lands what has arrived; true while a tab moves.
     [[nodiscard]] bool TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // The dragged tab's picture (defined in DxUi.Controls.cpp): an opaque copy of the tab as the strip draws it, with the popup
+    // shadow in the same bitmap. It is held in the motion block from the drag's start to its end; the strip draws a gap at the
+    // tab's slot and the picture above everything, in the strip's row, its place following the pointer.
+    struct LiftedTab;
+    // A drag that starts: holds the state; the picture is made by the first MoveLiftedTab.
+    void LiftDraggedTab(ControlHost& host) noexcept;
+    // Makes the picture when there is none (the start, or after its device, its scale, the theme or the window's hide released it).
+    void CaptureLiftedTab(ControlHost& host) noexcept;
+    // Puts the picture under the pointer, the grab point kept, inside the strip's viewport; true when it is drawn elsewhere.
+    [[nodiscard]] bool MoveLiftedTab(ControlHost& host) noexcept;
+    // Releases the picture and its state (and the motion block when nothing else needs it); true when there was one. Asks nothing.
+    bool ReleaseLiftedTab() noexcept;
+    // The picture Paint draws, or null: none, or its tab is gone, hidden or not the selected one.
+    [[nodiscard]] const LiftedTab* GetShownLiftedTab() const noexcept;
+    // Makes a picture again that a paint released; true while more ticks are needed.
+    [[nodiscard]] bool TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // What the picture holds; a tab's title and close button, at its slot.
+    void PaintLiftedTabPicture(ControlHost& host, size_t index) const;
+    void PaintTabHeaderContent(ControlHost& host, size_t index) const;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
     // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
     // moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated

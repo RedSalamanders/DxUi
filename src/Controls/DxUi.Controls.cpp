@@ -11011,8 +11011,44 @@ TabControl::TabControl()
 // (made by the PageHost's snapshot mechanism on `pageContext`, a device context of its own). The picture and the context are
 // released when the fade lands, at once or at its end; `pageDpi` and `pageTheme` are what the picture was made under (a frame
 // under another DPI, theme or device lands the fade).
+// `lifted` is the dragged tab's picture, from a reorder drag's start to its end; the block is not released before.
+struct TabControl::LiftedTab final
+{
+    uint32_t tabId = 0u;       // the tab, by the low 32 bits of its identity, as the gesture names it
+    bool wanted    = true;     // a picture may be made; false once one could not be
+    bool moved     = false;    // made since the last MoveLiftedTab
+    float leftDip  = 0.0f;     // where the tab's left edge is held, before Paint puts it on whole device pixels
+    D2D1_RECT_F tabRect{};     // the tab's rectangle when the picture was made
+    Detail::PageSnapshot shot; // the tab and its shadow
+    // What the picture was made under: a paint under another releases it.
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    float dpi = 0.0f;
+    std::array<D2D1_COLOR_F, 3u> theme{};
+    bool highContrast = false;
+
+    void ReleasePicture() noexcept
+    {
+        shot = Detail::PageSnapshot{};
+        device.reset();
+        wanted = true;
+    }
+    // How far from where it was made the picture is drawn, on whole device pixels (as a gliding tab is).
+    [[nodiscard]] float DrawnOffsetDip(float pixelScale) const noexcept
+    {
+        const float offset = leftDip - tabRect.left;
+        return pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(offset * pixelScale) / pixelScale : offset;
+    }
+};
+
 struct TabControl::Motion final
 {
+    Motion()                         = default;
+    Motion(const Motion&)            = delete;
+    Motion& operator=(const Motion&) = delete;
+    Motion(Motion&&)                 = delete;
+    Motion& operator=(Motion&&)      = delete;
+    ~Motion()                        = default;
+    std::unique_ptr<LiftedTab> lifted;
     Detail::AnimatedFloat position;
     Detail::AnimatedFloat focus;
     Detail::AnimatedFloat page{1.0f, Detail::MotionToken::CurvePage};
@@ -11401,6 +11437,9 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
         more                                   = TickReorderGlide(host, nowTickMs) || more;
         if (glideLifetime.expired())
             return false;
+        more = TickLiftedTab(host, nowTickMs) || more;
+        if (glideLifetime.expired())
+            return false;
     }
     if (_motion)
     {
@@ -11425,8 +11464,8 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
         more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus) || more;
         if (lifetime.expired())
             return false;
-        // W5.5: the block holds the reorder glide until it is dropped.
-        if (_motion->glide.empty())
+        // W5.5: the block holds the reorder glide, and the dragged tab's picture, until they are dropped.
+        if (_motion->glide.empty() && ! _motion->lifted)
             static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
     return Panel::Tick(host, nowTickMs) || more;
@@ -11483,9 +11522,27 @@ uint64_t PageTransitionAccess::TabPagePictureBytes(const TabControl& tabs) noexc
 
 void PageTransitionAccess::LandTabPageFade(TabControl& tabs) noexcept
 {
+    // A drag goes on without its picture, which the next move of a shown window makes again.
+    if (tabs._motion && tabs._motion->lifted)
+        tabs._motion->lifted->ReleasePicture();
     // W10.1: what OnHidden lands of a page change, for a window hidden or minimized around a shown tab control.
     if (tabs.LandPageFade())
         Detail::ReleaseMotionAtNextTick(tabs, tabs._motion);
+}
+
+uint64_t PageTransitionAccess::TabLiftedPictureBytes(const TabControl& tabs) noexcept
+{
+    return tabs._motion && tabs._motion->lifted ? tabs._motion->lifted->shot.Bytes() : 0u;
+}
+
+D2D1_RECT_F PageTransitionAccess::TabLiftedPictureRect(const TabControl& tabs) noexcept
+{
+    const auto* const lifted      = tabs.GetShownLiftedTab();
+    const ControlHost* const host = tabs.GetHost();
+    if (! lifted || ! host)
+        return D2D1::RectF();
+    const float offset = lifted->DrawnOffsetDip(PaintExtentAccess::PixelScale(*host));
+    return D2D1::RectF(lifted->tabRect.left + offset, lifted->tabRect.top, lifted->tabRect.right + offset, lifted->tabRect.bottom);
 }
 
 float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
@@ -11602,7 +11659,7 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
     // W5.9: a tab removed ends a reorder drag. The control is not told that its capture is released, but its window is
     // (WM_CAPTURECHANGED), where the application may destroy the control or change the tabs. The removal repaints the strip; one
     // refused below does not, so where a drag or a glide ended the strip is repainted then.
-    const bool endsReorder = _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag || (_motion && ! _motion->glide.empty());
+    const bool endsReorder = _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag || (_motion && (! _motion->glide.empty() || _motion->lifted));
     auto repaintRefused    = wil::scope_exit([&]() noexcept
     {
         if (! endsReorder || controlLifetime.expired())
@@ -12655,7 +12712,10 @@ bool TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
     // That path asks no repaint and no tick: each caller's cause repaints the whole control after it (a hidden one needs none),
     // and asks the tick that releases the motion block. Its capture's release alone can run the application's code.
     if (! glideBack)
+    {
         LandReorderGlide();
+        ReleaseLiftedTab();
+    }
     if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
         return true;
     const bool previewed              = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index;
@@ -12678,6 +12738,7 @@ bool TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
         GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
         return false;
+    const bool lifted = ReleaseLiftedTab();
     const bool landed = wasGliding && (! _motion || _motion->glide.empty());
     // The window is told here too.
     CancelPointerGesture(host);
@@ -12688,7 +12749,7 @@ bool TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcep
         return false;
     // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints, last. Tabs that
     // landed instead of gliding back (reduced motion) moved too, with the slot back at the dragged tab's own place as well.
-    if (! previewed && ! landed)
+    if (! previewed && ! landed && ! lifted)
         return true;
     RequestVisualContentPreparation(false);
     RequestInvalidate();
@@ -12707,6 +12768,8 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     {
         return;
     }
+    // The dragged tab's picture follows the pointer inside the slot too, which then repaints the header band.
+    const bool lifted = MoveLiftedTab(host);
     // W5.9: a drag moves the target slot only; the model changes once, at the drop. The dragged tab passes a visible neighbor
     // once the pointer crosses that neighbor's midpoint as the strip shows it (the slots as they will be after the move),
     // toward the neighbor; a fast drag passes several. A passed neighbor shifts by the dragged tab's width toward its old
@@ -12745,6 +12808,8 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
             _headerGesture.targetIndex = static_cast<uint32_t>(next.value() > dragIndex ? next.value() - 1u : next.value());
     if (_headerGesture.targetIndex == before)
     {
+        if (lifted)
+            InvalidateHeaderBand(host);
         return;
     }
     // W5.5: the tabs the slot passed glide to their new places; the dragged tab is in its slot at once. Asking the host for
@@ -12983,6 +13048,133 @@ bool TabControl::TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcep
     return true;
 }
 
+// --- The dragged tab's picture ---
+//
+// One bitmap (Motion::lifted) holds the tab as the strip draws it, opaque, over the popup shadow: the shadow's effect passes are
+// drawn once into it, so a drag frame makes no effect and no brush, only draws the bitmap at its place. The place (leftDip) and
+// the bitmap are the whole state. The model, the slots, hit testing and UI Automation never read it.
+
+void TabControl::LiftDraggedTab(ControlHost& host) noexcept
+{
+    if (! IsTabReorderPreviewShown() || GetHost() != &host || ! PaintExtentAccess::HasPainted(*this))
+        return;
+    if (! _motion)
+    {
+        const float position = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f;
+        EnsureSelectionMotionBlock(_motion, position, HasFocus());
+        _motion->painted = position;
+    }
+    try
+    {
+        _motion->lifted = std::make_unique<LiftedTab>();
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    _motion->lifted->tabId = _headerGesture.tabId;
+}
+
+void TabControl::CaptureLiftedTab(ControlHost& host) noexcept
+{
+    LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    if (! lifted || ! lifted->wanted || lifted->shot.bitmap)
+        return;
+    // Nothing is made for a strip that is not shown; a move once it is makes it. The dragged tab is the selected one: the
+    // picture has its selected look.
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc || GetHost() != &host || ! _selectedIndex || ! IsPressedTab(_selectedIndex.value()) || PageTransitionAccess::IsNotShown(host, *this) ||
+        ! MotionScheduleAccess::IsSeen(host, *this) || ! std::isfinite(_paintOrigin.x) || ! std::isfinite(_paintOrigin.y))
+        return;
+    lifted->wanted           = false;
+    const D2D1_RECT_F tab    = GetTabRect(_selectedIndex.value());
+    const D2D1_RECT_F header = GetHeaderRect();
+    // The shadow's reach on both sides (three standard deviations of its blur); above and below, the header band cuts it.
+    const float reach = host.GetTheme().highContrast ? 1.0f : std::ceil(PopupMaterialStyle{}.shadowSpreadDip * 3.0f);
+    struct Paint final
+    {
+        const TabControl* tabs;
+        size_t index;
+    };
+    const Paint paint{this, _selectedIndex.value()};
+    bool made = false;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    {
+        const TextLayoutPaintScope textScope(host, true); // outside a frame, as a page change's picture
+        static_cast<void>(TryControlCallback([&]
+        {
+            made = PageTransitionAccess::RenderSnapshot(*this,
+                                                        host,
+                                                        *dc,
+                                                        D2D1::Matrix3x2F::Translation(_paintOrigin.x, _paintOrigin.y),
+                                                        context,
+                                                        D2D1::RectF(tab.left - reach, header.top, tab.right + reach, header.bottom),
+                                                        _motion->pageShot.Bytes(),
+                                                        Detail::PageSnapshotBudget(),
+                                                        [](ControlHost& target, const void* data)
+            {
+                const auto& what = *static_cast<const Paint*>(data);
+                what.tabs->PaintLiftedTabPicture(target, what.index);
+            },
+                                                        &paint,
+                                                        lifted->shot,
+                                                        false);
+        }));
+    }
+    if (! made)
+        return; // over the budget or not drawable: the drag shows the tab in its slot
+    dc->GetDevice(lifted->device.put());
+    lifted->dpi          = host.GetDpi();
+    lifted->theme        = TabPageThemeMark(host.GetTheme());
+    lifted->highContrast = host.GetTheme().highContrast;
+    lifted->tabRect      = tab;
+    lifted->moved        = true;
+}
+
+bool TabControl::MoveLiftedTab(ControlHost& host) noexcept
+{
+    CaptureLiftedTab(host);
+    LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    if (! lifted || ! lifted->shot.bitmap)
+        return false;
+    const float scale    = PaintExtentAccess::PixelScale(host);
+    const float was      = lifted->DrawnOffsetDip(scale);
+    const float leftmost = GetHeaderViewportLeft();
+    const float width    = lifted->tabRect.right - lifted->tabRect.left;
+    lifted->leftDip      = std::clamp(_headerGesture.pressX - _headerGesture.grabOffsetDip, leftmost, (std::max)(leftmost, GetHeaderViewportRight() - width));
+    return std::exchange(lifted->moved, false) || lifted->DrawnOffsetDip(scale) != was;
+}
+
+bool TabControl::ReleaseLiftedTab() noexcept
+{
+    if (! _motion || ! _motion->lifted)
+        return false;
+    _motion->lifted.reset();
+    if (_motion->glide.empty())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return true;
+}
+
+const TabControl::LiftedTab* TabControl::GetShownLiftedTab() const noexcept
+{
+    const LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    if (! lifted || ! lifted->shot.bitmap || ! IsTabReorderPreviewShown() || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
+        return nullptr;
+    const TabItem& tab = _tabs[_selectedIndex.value()];
+    return tab.visible && static_cast<uint32_t>(tab.id) == lifted->tabId ? lifted : nullptr;
+}
+
+bool TabControl::TickLiftedTab(ControlHost& host, uint64_t /*nowTickMs*/) noexcept
+{
+    LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    if (! lifted || lifted->shot.bitmap || ! IsTabReorderPreviewShown())
+        return false;
+    // A paint released the picture (another theme, scale or device): made again here, outside the frame.
+    if (MoveLiftedTab(host))
+        InvalidateHeaderBand(host);
+    return false;
+}
+
 float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
 {
     // W5.9: within 24 DIP of the viewport's edge the strip scrolls toward that edge, in proportion to the depth, at most
@@ -13209,7 +13401,8 @@ void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
         }
     };
 
-    if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
+    // Closed while the selected tab is lifted: its slot is a gap in the strip.
+    if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size() && ! GetShownLiftedTab())
     {
         // The divider opens under the chrome where it is drawn (W5.4): between two tabs while the selection position moves.
         const std::optional<float> shownPosition = GetShownSelectionPosition();
@@ -13223,6 +13416,73 @@ void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
     }
 
     drawSegment(dividerRect.left, dividerRect.right);
+}
+
+void TabControl::PaintTabHeaderContent(ControlHost& host, size_t index) const
+{
+    const auto& theme           = host.GetTheme();
+    const D2D1_RECT_F tabRect   = GetTabRect(index);
+    const D2D1_RECT_F closeRect = GetCloseButtonRect(index);
+    const float closeSide       = _tabs[index].closable ? kTabHeaderCloseButtonSizeDip + 12.0f : kTabHeaderPaddingXDip;
+    const D2D1_RECT_F textRect  = IsRightToLeft() ? D2D1::RectF(tabRect.left + closeSide, tabRect.top, tabRect.right - kTabHeaderPaddingXDip, tabRect.bottom)
+                                                  : D2D1::RectF(tabRect.left + kTabHeaderPaddingXDip, tabRect.top, tabRect.right - closeSide, tabRect.bottom);
+    DrawCenteredText(host,
+                     _tabs[index].title,
+                     textRect,
+                     FontRole::Body,
+                     theme.text,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, // The format reads in the flow direction, so leading is the start side.
+                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                     false,
+                     GetFlowDirection());
+
+    if (IsCloseButtonVisible(index))
+    {
+        DrawCenteredText(host,
+                         L"\xE711",
+                         closeRect,
+                         FontRole::Icon,
+                         theme.subduedText,
+                         DWRITE_TEXT_ALIGNMENT_CENTER,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                         false,
+                         FlowDirection::LeftToRight);
+    }
+}
+
+void TabControl::PaintLiftedTabPicture(ControlHost& host, size_t index) const
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return;
+    const auto& theme      = host.GetTheme();
+    const D2D1_RECT_F rect = GetTabRect(index);
+    // Opaque: the card's color over the strip's background.
+    const D2D1_COLOR_F card   = theme.cardBackground;
+    const D2D1_COLOR_F under  = theme.windowBackground;
+    const D2D1_COLOR_F opaque = D2D1::ColorF(std::lerp(under.r, card.r, card.a), std::lerp(under.g, card.g, card.a), std::lerp(under.b, card.b, card.a));
+    // The strip's own tab shape: rounded above, its sides running down to the strip's edge, which cuts them. High Contrast has the
+    // popups' square corners and full border there, and no shadow.
+    const float radius            = theme.highContrast ? 0.0f : kTabCornerRadiusDip;
+    const float below             = theme.highContrast ? 0.0f : kTabAttachFillExtensionDip + radius;
+    const D2D1_RECT_F shape       = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom + below);
+    const HairlineBorder hairline = ResolveHairlineBorder(host, shape, radius);
+    if (! theme.highContrast)
+    {
+        const PopupMaterialStyle popup{};
+        DrawDropShadow(host,
+                       InflateRect(rect, -popup.shadowInsetDip, -popup.shadowInsetDip),
+                       (std::max)(0.0f, radius - popup.shadowInsetDip),
+                       popup.shadowYOffsetDip,
+                       popup.shadowSpreadDip,
+                       popup.shadowOuterOpacity,
+                       popup.shadowInnerOpacity);
+    }
+    if (auto* const brush = host.GetSolidBrush(opaque))
+        dc->FillRoundedRectangle(D2D1::RoundedRect(SnapRectToPixel(host, shape), radius, radius), brush);
+    if (auto* const brush = host.GetSolidBrush(theme.highContrast ? theme.border : theme.borderDefault))
+        dc->DrawRoundedRectangle(hairline.stroke, brush, hairline.widthDip);
+    PaintTabHeaderContent(host, index);
 }
 
 void TabControl::Paint(ControlHost& host) const
@@ -13260,6 +13520,24 @@ void TabControl::Paint(ControlHost& host) const
     std::optional<D2D1_RECT_F> indicator;
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
+    // The dragged tab's picture, made for this device, scale and theme. One made under another is released: this frame draws the
+    // tab in its slot, and the next tick makes the picture again.
+    const LiftedTab* lifted = GetShownLiftedTab();
+    if (lifted)
+    {
+        wil::com_ptr_nothrow<ID2D1Device> device;
+        dc->GetDevice(device.put());
+        if (device.get() != lifted->device.get() || lifted->dpi != host.GetDpi() || lifted->highContrast != theme.highContrast ||
+            ! SameTabPageThemeMark(lifted->theme, TabPageThemeMark(theme)))
+        {
+            _motion->lifted->ReleasePicture();
+            lifted = nullptr;
+            host.RequestAnimation(*this);
+        }
+    }
+    // The lifted tab leaves a gap: neither its chrome nor its ring is drawn at its slot, and the separators close across it.
+    if (lifted)
+        indicator.reset();
     // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
     // prepares nothing (a preparation repaints the whole control, the page under the strip included).
     Detail::NoteMotionOffsetPaint(indicatorMoving && indicator && shownPosition.value() != static_cast<float>(_selectedIndex.value()));
@@ -13402,7 +13680,7 @@ void TabControl::Paint(ControlHost& host) const
         size_t index = step;
         if (selectedLast && step >= _selectedIndex.value())
             index = step + 1u < _tabs.size() ? step + 1u : _selectedIndex.value();
-        if (! _tabs[index].visible)
+        if (! _tabs[index].visible || (lifted && _selectedIndex == index))
         {
             continue;
         }
@@ -13417,10 +13695,8 @@ void TabControl::Paint(ControlHost& host) const
             if (glideOffset != 0.0f)
                 dc->SetTransform(stripTransform);
         });
-        const D2D1_RECT_F tabRect      = GetTabRect(index);
         const bool selected            = _selectedIndex.has_value() && _selectedIndex.value() == index;
         const bool hovered             = _hoveredTabIndex.has_value() && _hoveredTabIndex.value() == index;
-        const bool closeVisible        = IsCloseButtonVisible(index);
         const D2D1_COLOR_F fill        = selected ? theme.cardBackground : (hovered ? theme.headerHovered : theme.windowBackground);
         const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
         if (restChrome && restChromeIndex == index)
@@ -13437,43 +13713,12 @@ void TabControl::Paint(ControlHost& host) const
             DrawPreparedTopRoundedAttachedRect(host, _hoveredHeaderGeometry, fill, transparent);
         }
 
-        const D2D1_RECT_F closeRect = GetCloseButtonRect(index);
-        const D2D1_RECT_F textRect = IsRightToLeft()
-                                         ? D2D1::RectF(tabRect.left + (_tabs[index].closable ? (kTabHeaderCloseButtonSizeDip + 12.0f) : kTabHeaderPaddingXDip),
-                                                       tabRect.top,
-                                                       tabRect.right - kTabHeaderPaddingXDip,
-                                                       tabRect.bottom)
-                                         : D2D1::RectF(tabRect.left + kTabHeaderPaddingXDip,
-                                                       tabRect.top,
-                                                       tabRect.right - (_tabs[index].closable ? (kTabHeaderCloseButtonSizeDip + 12.0f) : kTabHeaderPaddingXDip),
-                                                       tabRect.bottom);
-        DrawCenteredText(host,
-                         _tabs[index].title,
-                         textRect,
-                         FontRole::Body,
-                         theme.text,
-                         DWRITE_TEXT_ALIGNMENT_LEADING, // The format reads in the flow direction, so leading is the start side.
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         GetFlowDirection());
-
-        if (closeVisible)
-        {
-            DrawCenteredText(host,
-                             L"\xE711",
-                             closeRect,
-                             FontRole::Icon,
-                             theme.subduedText,
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                             false,
-                             FlowDirection::LeftToRight);
-        }
+        PaintTabHeaderContent(host, index);
     }
     dc->PopAxisAlignedClip();
 
     // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
-    if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
+    if (const float focus = GetShownFocusRing(host); ! lifted && (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
     {
         // W4.10: a selected tab can lie outside the control (one long title, or more tabs than fit); its ring is clipped to the
         // control's painted extent (its bounds plus the library's 3 DIP reach, snapped outward to whole device pixels, so a ring
@@ -13510,6 +13755,16 @@ void TabControl::Paint(ControlHost& host) const
     if (! PaintPageFade(host))
         Panel::Paint(host);
     PaintHeaderDivider(host);
+
+    // The lifted tab is above every tab, the ring and the lines, inside the strip's viewport: it covers no overflow button and no
+    // pixel of the page.
+    if (lifted)
+    {
+        const PaintExtentAccess::HostScaleScope hostScale(host); // the picture is at the surface's DPI (W5.13)
+        const float offset    = lifted->DrawnOffsetDip(glideScale);
+        const D2D1_RECT_F& at = lifted->shot.rectDip;
+        PageTransitionAccess::DrawSnapshot(*dc, *lifted->shot.bitmap, D2D1::RectF(at.left + offset, at.top, at.right + offset, at.bottom), 1.0f, clipRect);
+    }
 }
 
 bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
@@ -13564,6 +13819,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
+            ReleaseLiftedTab(); // no picture outlives the drag it was made for
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
             _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
             _headerGesture.index         = pressedIndex.value();
@@ -13605,6 +13861,7 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             {
                 return true;
             }
+            ReleaseLiftedTab(); // no picture outlives the drag it was made for
             _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
             _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
             _headerGesture.index         = pressedIndex.value();
@@ -13626,6 +13883,7 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
     // nothing; only a slot change repaints, the header band alone.
     if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
     {
+        const std::weak_ptr<int> dragLifetime = GetLifetimeToken();
         if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
         {
             _headerGesture.reorderActive = true;
@@ -13637,16 +13895,18 @@ bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modi
                 _hoveredTabIndex.reset();
                 InvalidateHeaderBand(host);
             }
+            if (dragLifetime.expired())
+                return true;
             // W5.5: the reorder glide's fields, once per drag, so that no later move or frame allocates.
             ReserveReorderGlide();
+            LiftDraggedTab(host);
         }
         if (_headerGesture.reorderActive)
         {
             _headerGesture.pressX = point.x; // the pointer's last x, for the auto-scroll between moves
             // A slot change asks the host for frames, where the application may destroy the control or move it to another host.
-            const std::weak_ptr<int> lifetime = GetLifetimeToken();
             UpdateDragReorder(host, point);
-            if (lifetime.expired() || GetHost() != &host)
+            if (dragLifetime.expired() || GetHost() != &host)
                 return true;
             // Near the strip's edge (or over an overflow button) the strip scrolls on the animation clock (also under reduced
             // motion: it follows the pointer, it is no transition).
@@ -13710,6 +13970,7 @@ void TabControl::OnCaptureLost(ControlHost& host)
         GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
     if (lifetime.expired())
         return;
+    ReleaseLiftedTab();
     _headerGesture.Reset();
     EndReorderGlideDrag();
     if (lifetime.expired())
@@ -13765,6 +14026,7 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     if (GetHost() != &host)
     {
         _headerGesture.Reset();
+        ReleaseLiftedTab();
         return false;
     }
 
@@ -13774,6 +14036,7 @@ bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBut
     const bool overPressedTab   = (hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton) && IsPressedTab(hit.index);
     const HeaderGesture gesture = _headerGesture;
     _headerGesture.Reset();
+    ReleaseLiftedTab();
 
     if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive)
     {
@@ -13982,7 +14245,11 @@ void TabControl::CancelVisualContentPreparation() noexcept
     _selectedHeaderGeometry = {};
     _hoveredHeaderGeometry  = {};
     if (_motion)
+    {
         _motion->from = {};
+        if (_motion->lifted)
+            _motion->lifted->ReleasePicture(); // its device may be going; a drag in flight makes it again
+    }
 }
 void TabControl::PropagateHost(ControlHost* host) noexcept
 {

@@ -1224,7 +1224,8 @@ void FindUnseenPictures(Control& control, std::vector<UnseenPicture>& found)
     }
     else if (const auto* const panel = dynamic_cast<const Panel*>(&control))
     {
-        if (const auto* const tabs = dynamic_cast<const TabControl*>(panel); tabs && PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u)
+        if (const auto* const tabs = dynamic_cast<const TabControl*>(panel);
+            tabs && (PageTransitionAccess::TabPagePictureBytes(*tabs) != 0u || PageTransitionAccess::TabLiftedPictureBytes(*tabs) != 0u))
             add(UnseenPictureHolder::TabControl);
         if (PaintExtentAccess::LayoutGlidePictureBytes(*panel) != 0u)
             add(UnseenPictureHolder::PanelGlide);
