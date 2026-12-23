@@ -14,6 +14,7 @@
 // Included once, from Embedded.Tests.Embedded.cpp, after the allocation instrument and Check. Later slices add their rows.
 #include "Controls/DxUi.AnimatedAssignment.h"
 #include "Controls/DxUi.ControlMotion.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
 #include "Support.Tests.ControlMotionRows.h"
 #include "Support/Motion.h"
@@ -1467,6 +1468,152 @@ std::vector<uint8_t> ReadPrepared(Scene& scene, GraphicsFixture& gpu)
     std::vector<uint8_t> pixels;
     Hr(gpu.Read(pixels), "W5.4 tooltip fade read");
     return pixels;
+}
+
+// W5.9, the row "TabControl dropped tab's picture": spring.spatial, a movement, drawn only. A tab is dragged 20 DIP within its
+// slot, held, and dropped there. The rows' own checks do not fit it: its change begins with a drag and leaves the strip as it was
+// before the drag, and it lands as soon as it is drawn at its slot, before its spring's own end. The same clauses, in Light, Dark
+// and High Contrast: the drop makes one start under spring.spatial; at every frame of FX11's four rates the field is where the
+// token puts it, and the picture (PageTransitionAccess::TabLiftedPictureRect) at the slot plus the field, to a device pixel; once
+// landed there is no picture, no block and no tick; frozen at 0 the frame is the held drag's, at 0.5 the picture is half way and
+// drawn there, at 1 it is at the slot; under both forms of reduced motion the drop makes no start, leaves no picture and asks no
+// tick, so the strip is at rest in its first frame and there is nothing to freeze.
+inline void TestDroppedTabPictureTravel(GraphicsFixture& gpu)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    size_t failed  = 0u;
+    for (const CatalogTheme theme : {CatalogTheme::Light, CatalogTheme::Dark, CatalogTheme::HighContrast})
+    {
+        const char* const themeName = theme == CatalogTheme::Light ? "Light" : theme == CatalogTheme::Dark ? "Dark" : "High Contrast";
+        Row row{"TabControl dropped tab's picture",
+                MotionToken::SpringSpatial,
+                [](DxUi::Panel& parent) -> DxUi::Control*
+        {
+            auto* const tabs = parent.AddChild<DxUi::TabControl>();
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+            return tabs;
+        },
+                None,
+                [](Scene&, bool) {}};
+        row.theme          = theme;
+        const auto require = [&](bool condition, const char* what)
+        {
+            if (! condition)
+            {
+                std::cout << "  row \"" << row.name << "\" [" << themeName << "]: " << what << '\n';
+                ++failed;
+            }
+        };
+        Scene scene;
+        Build(scene, row, gpu);
+        auto& tabs              = As<DxUi::TabControl>(scene);
+        DxUi::ControlHost& host = scene.port->Controls();
+        const D2D1_RECT_F slot  = tabs.DebugGetTabRect(0u);
+        const auto at           = [&slot](float moved) { return D2D1::Point2F((slot.left + slot.right) * 0.5f + moved, (slot.top + slot.bottom) * 0.5f); };
+        const auto picture      = [&tabs] { return DxUi::PageTransitionAccess::TabLiftedPictureRect(tabs).left; };
+        const auto held         = [&tabs] { return DxUi::PageTransitionAccess::TabLiftedPictureBytes(tabs) != 0u; };
+        const auto drag         = [&]
+        {
+            static_cast<void>(tabs.OnMouseDown(host, at(0.0f), false, 0u));
+            static_cast<void>(tabs.OnMouseMove(host, at(8.0f), 0u));
+            static_cast<void>(tabs.OnMouseMove(host, at(20.0f), 0u));
+            Settle(scene, 1'000u);
+            require(held() && std::fabs(picture() - slot.left - 20.0f) <= 1.0f, "the drag holds a picture 20 DIP from the slot");
+        };
+        const auto drop = [&] { static_cast<void>(tabs.OnMouseUp(host, at(20.0f), false, 0u)); };
+        // Ten frames; the ticks the control had in them.
+        const auto restTicks = [&scene]
+        {
+            const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+            for (size_t step = 0u; step < 10u; ++step)
+            {
+                scene.clockMs += 16u;
+                Frame(scene, "W5.9 dropped tab picture rest frame");
+            }
+            return DxUi::Detail::Work().frame.tickCalls - ticks;
+        };
+
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
+        for (const unsigned rate : Fx11::kRates)
+        {
+            drag();
+            probe.Clear();
+            drop();
+            const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(tabs);
+            require(probe.CountFor(tabs) == 1u && started && started->token == row.token && started->scalar, "the drop makes one start under spring.spatial");
+            if (! started || ! started->scalar)
+                break;
+            DxUi::Detail::MotionValue reference(started->scalar->Sample(started->nowUs).value, row.token);
+            reference.Retarget(0.0f, started->nowUs, DxUi::MotionPolicy{false});
+            const uint64_t startMs = scene.clockMs;
+            float worst            = 0.0f;
+            float apart            = 0.0f;
+            size_t frames          = 0u;
+            for (size_t step = 1u; started->scalar && step < 4u * Fx11::WindowSteps(rate); ++step)
+            {
+                scene.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
+                Frame(scene, "W5.9 dropped tab picture frame");
+                ++frames;
+                if (! started->scalar)
+                    break; // landed
+                const uint64_t nowUs = DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs());
+                const float value    = started->scalar->Sample(nowUs).value;
+                worst                = (std::max)(worst, std::fabs(value - reference.SampleAt(nowUs).value));
+                apart                = (std::max)(apart, std::fabs(picture() - slot.left - value));
+            }
+            const float left = reference.SampleAt(DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs())).value;
+            require(! held() && ! DxUi::PageTransitionAccess::TabMotionHeld(tabs), "landed, it holds no picture and no block");
+            require(frames >= 2u && std::fabs(left) < 0.5f, "it spans frames and lands within half a device pixel of the slot");
+            require(worst <= 1e-5f, "G14: every frame is where the token puts it, whatever the rate");
+            require(apart <= 0.51f, "the picture is at the slot plus the field, to a device pixel");
+            require(restTicks() == 0u, "0 ticks once it has landed");
+            std::cout << "  " << row.name << " [" << themeName << "] @" << rate << " Hz: " << frames << " frames, |field - token| <= " << worst
+                      << ", |picture - field| <= " << apart << " DIP, " << left << " DIP left at the landing\n";
+        }
+
+        drag();
+        const float from                  = picture();
+        const std::vector<uint8_t> before = Capture(scene, gpu);
+        drop();
+        scene.clockMs += 16u;
+        Frame(scene, "W5.9 dropped tab picture frozen frame");
+        std::array<float, 3u> places{};
+        std::array<std::vector<uint8_t>, 3u> pictures;
+        for (size_t index = 0u; index < places.size(); ++index)
+        {
+            probe.frozenProgress = 0.5f * static_cast<float>(index);
+            places[index]        = picture();
+            pictures[index]      = Capture(scene, gpu);
+            probe.frozenProgress = -1.0f;
+        }
+        require(held(), "it is in flight while it is frozen");
+        Settle(scene, 1'000u);
+        const std::vector<uint8_t> after = Capture(scene, gpu);
+        std::cout << "  " << row.name << " [" << themeName << "] frozen: from " << from << " at " << places[0] << ", " << places[1] << ", " << places[2]
+                  << "; the slot " << slot.left << '\n';
+        require(places[0] == from && pictures[0] == before, "frozen 0 is the held drag's frame");
+        require(std::fabs(places[1] - (from + slot.left) * 0.5f) <= 0.51f, "frozen 0.5 is half way");
+        require(pictures[1] != pictures[0] && pictures[1] != pictures[2] && pictures[1] != after, "and is drawn there");
+        require(std::fabs(places[2] - slot.left) <= 0.51f, "frozen 1 is at the slot");
+
+        for (const DxUi::MotionMode form : {DxUi::MotionMode::Reduce, DxUi::MotionMode::Remove})
+        {
+            SetReducedMotion(scene, true, form);
+            Settle(scene, 1'000u);
+            drag();
+            probe.Clear();
+            drop();
+            require(probe.CountFor(tabs) == 0u && ! held(), "reduced motion: no start, and no picture is left to move or fade");
+            require(restTicks() == 0u, "reduced motion: 0 ticks");
+            require(Capture(scene, gpu) == after, "reduced motion: the strip is at rest");
+        }
+    }
+    Check(failed == 0u,
+          "W5.9: a dropped tab's picture travels to its slot under spring.spatial at every rate, in three themes, and lands at once under reduced motion");
+    std::cout << "PASS the dropped tab's picture\n";
 }
 
 // W5.4, the tooltip's fade (curve.fade) on the embedded host. The host's own tooltip layer is not a control of the tree, so a

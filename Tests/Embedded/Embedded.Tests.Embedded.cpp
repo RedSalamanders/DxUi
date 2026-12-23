@@ -2894,6 +2894,7 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "control motion WARP device");
         ControlMotionCatalog::TestControlMotionCatalog(gpu);
         ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+        ControlMotionCatalog::TestDroppedTabPictureTravel(gpu);
         ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
         ControlMotionCatalog::TestTooltipFadeLandsOnAViewNotShown(gpu);
         ControlMotionCatalog::TestTooltipFadeLandsWhenAViewLosesItsSize(gpu);
@@ -3373,6 +3374,7 @@ __declspec(noinline) static int RunFunctionalTests()
     MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
     ControlMotionCatalog::TestControlMotionCatalog(gpu);
     ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+    ControlMotionCatalog::TestDroppedTabPictureTravel(gpu);
     ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
     ControlMotionCatalog::TestTooltipFadeLandsOnAViewNotShown(gpu);
     ControlMotionCatalog::TestTooltipFadeLandsWhenAViewLosesItsSize(gpu);
