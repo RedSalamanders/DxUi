@@ -1049,33 +1049,38 @@ inline void TestRequestOfAnEndingTransitionDestroysTheHost(GraphicsFixture& gpu,
 }
 
 // Whether the caret of a focused field is hidden one blink later.
+constexpr UINT kCaretBlinkMs = 530u;
 [[nodiscard]] inline bool CaretBlinks(DxUi::ControlHost& host, const DxUi::Control& field)
 {
-    static_cast<void>(DxUi::CaretClockAccess::Tick(host, field, host.GetAnimationTickMs() + GetCaretBlinkTime() + 1u));
+    static_cast<void>(DxUi::CaretClockAccess::Tick(host, field, host.GetAnimationTickMs() + kCaretBlinkMs + 1u));
     return ! DxUi::CaretClockAccess::Shown(host, field);
 }
-// A panel put back on its host by a request made as its field leaves: the field has not left, and stays as it was.
-inline void TestPanelPutBackAsItLeavesKeepsItsCaret(GraphicsFixture& gpu)
+// A panel put back on its host by a request made as its field leaves: the field has not left, and stays as it was. Where the request
+// has given the focus to another field (`focusMoves`), the caret is that field's and stays so.
+inline void TestPanelPutBackAsItLeavesKeepsItsCaret(GraphicsFixture& gpu, bool focusMoves)
 {
     std::string failures;
-    bool blinks    = false; // of a field that nothing moves; a system whose caret does not blink shows it steady in both
     size_t request = 0u;
-    for (bool moves = false; request < 16u; moves = true)
+    for (; request < 16u; ++request)
     {
         Scene scene(gpu);
         DxUi::ControlHost& host = scene.view.Controls();
-        auto* const moved       = scene.Branch<MovedPanel>();
-        auto* const field       = moved->AddChild<DxUi::TextField>();
+        // The system's own caret may be set not to blink.
+        host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{kCaretBlinkMs, 0u});
+        auto* const moved   = scene.Branch<MovedPanel>();
+        auto* const field   = moved->AddChild<DxUi::TextField>();
+        auto* const another = scene.root->AddChild<DxUi::TextField>();
         field->SetBounds(D2D1::RectF(0.0f, 0.0f, 100.0f, 30.0f));
+        another->SetBounds(D2D1::RectF(0.0f, 40.0f, 100.0f, 70.0f));
         scene.Settle();
         host.SetFocusControl(field);
         scene.Settle();
-        if (! moves)
+        scene.act = [&]
         {
-            blinks = CaretBlinks(host, *field);
-            continue;
-        }
-        scene.act   = [&] { moved->PropagateHost(&host); };
+            moved->PropagateHost(&host);
+            if (focusMoves)
+                host.SetFocusControl(another);
+        };
         scene.pass  = request;
         scene.armed = true;
         moved->PropagateHost(nullptr);
@@ -1084,13 +1089,14 @@ inline void TestPanelPutBackAsItLeavesKeepsItsCaret(GraphicsFixture& gpu)
         scene.act      = nullptr;
         if (! ran)
             break;
-        if (! StandsWholeOn(*moved, &host) || CaretBlinks(host, *field) != blinks)
+        const DxUi::Control* const focused = focusMoves ? another : field;
+        const DxUi::Control* const blurred = focusMoves ? field : another;
+        if (! StandsWholeOn(*moved, &host) || host.GetFocusControl() != focused || CaretBlinks(host, *blurred) || ! CaretBlinks(host, *focused))
             failures += " " + std::to_string(request + 1u);
-        ++request;
     }
-    std::cout << "attach, a panel put back as it leaves: " << request << " requests, the caret blinks " << blinks << "\n";
+    std::cout << "attach, a panel put back as it leaves (" << focusMoves << "): " << request << " requests\n";
     Check(request > 0u && request < 16u, "the panel that leaves makes a request, and an end of them");
-    Check(failures.empty(), ("a panel put back as it leaves is whole, with its caret; the requests:" + failures).c_str());
+    Check(failures.empty(), ("a panel put back as it leaves is whole, and the focused field alone has a blinking caret; the requests:" + failures).c_str());
 }
 
 // Ticks the view until it asks for nothing: a control that joins with a tick asked elsewhere is then the first to ask it for one, and
@@ -1196,7 +1202,8 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestRequestOfClearChildrenDestroysTheHost", &TestRequestOfClearChildrenDestroysTheHost},
     {L"TestTransitionEndsWhenThePageHostGoesStraightToAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, false); }},
     {L"TestTransitionEndsWhenItsPagePutsThePageHostOnAnother", [](GraphicsFixture& gpu) { TestTransitionEndsWhenThePageHostChangesHost(gpu, true); }},
-    {L"TestPanelPutBackAsItLeavesKeepsItsCaret", &TestPanelPutBackAsItLeavesKeepsItsCaret},
+    {L"TestPanelPutBackAsItLeavesKeepsItsCaret", [](GraphicsFixture& gpu) { TestPanelPutBackAsItLeavesKeepsItsCaret(gpu, false); }},
+    {L"TestPanelPutBackAsItLeavesLeavesTheCaretToTheFocus", [](GraphicsFixture& gpu) { TestPanelPutBackAsItLeavesKeepsItsCaret(gpu, true); }},
     {L"TestHostLeftGoesAsAPageHostWithARetiredPageJoins",
      [](GraphicsFixture& gpu) { TestHostLeftGoesAsThePageHostJoinsAnother(gpu, StraightMove::HoldsRetiredPage); }},
     {L"TestHostLeftGoesAsAPageHostWithAnOutgoingPageJoins",

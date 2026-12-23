@@ -5048,14 +5048,15 @@ void Control::PropagateHost(ControlHost* host) noexcept
             return true;
         if (! move.superseded)
             return false;
-        // It stays on the host it was leaving, which has forgotten its requests and its caret: the caret blinks again from now. A rich
-        // title tooltip shown for it stays closed until the pointer next rests there.
+        // It stays on the host it was leaving, which has forgotten its requests and its caret: the caret blinks again from now, unless
+        // the focus has gone to another field, whose caret it is. A rich title tooltip shown for it stays closed until the pointer next
+        // rests there.
         if (! move.arrived && previousHost && _host == previousHost)
         {
             RequestVisualContentPreparation(false);
             if (std::exchange(_tickRequestPending, false))
                 previousHost->RequestAnimationOnce(*this);
-            if (caretEditable && ! lifetime.expired() && _host == previousHost)
+            if (caretEditable && ! lifetime.expired() && _host == previousHost && HasFocus() && previousHost->_caretClock.ownerLifetime.expired())
                 previousHost->RestartCaret(*this, *caretEditable);
         }
         return true;
