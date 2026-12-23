@@ -1250,8 +1250,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
           ancestor scrolled between the last paint and the change (the picture is made at the place
           of the last paint; not checked by the conductor); the frozen pictures in the gallery.
     - `TagPicker` hover, press and selection (`spring.micro`).
-    - Popup elevation: the item's text names a cross-fade of two cached nine-slice shadows (`W4.4`), which was closed
-      unbuilt (to confirm what replaces it).
+    - [x] Popup elevation: DROPPED by the developer on 23 December 2026 ("Yes, drop it"). The first plan's text named a
+      cross-fade of two cached nine-slice shadows (`W4.4`), which was closed unbuilt on 23 November 2026; and since
+      `W5.12` (7 December 2026) a popup window takes its border and its shadow from the system, so the library has no
+      shadow of its own to fade there. No code, no row in the catalog, nothing replaces it. Building it later would be
+      a new plan item (the library drawing popup shadows itself again).
   - **Gate**: as in part 1: a catalog test drives each row's state change on `FX11` and requires one `MotionValue`
     start; `G14` at 30/60/144/240 Hz; 0 ticks after settle and under reduced motion; a tooling test finds 0 transition
     fields or `EvaluateEasing` calls outside the motion core; harness gallery captures at frozen progress 0, 0.5 and 1
@@ -3498,8 +3501,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               attach. Its runs: the four groups of the embedded program in Debug, in Release and under the sanitizer;
               `Animation` in Debug and Release; `NewControls` in Debug. `WindowHost` did NOT pass whole on its tip in
               either configuration: it stopped at `TestVideoMemoryMessageOrdersPresentWholeFrames` three times (passing
-              alone later, three of three; never seen failing on its base). OWED: the conductor's own run with a whole
-              `WindowHost` pass (started on 23 December 2026), Release and the sanitizer in the proof round.
+              alone later, three of three; never seen failing on its base). The conductor's own run on the tip with the
+              four commits, in Debug, on 23 December 2026, with five workers building: `WindowHost` passes WHOLE (the
+              worker never had it whole), `Animation`, `NewControls` and `Control` pass, and the embedded groups of the
+              page transitions, of a parent destroyed during an attach, of the motion catalog and of the unseen motion
+              end with no failure. OWED: Release and the sanitizer in the proof round.
             - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": no regression
               against the base, every path it walked is as safe as before or safer, but the texts promise more than the
               code does. Its points, the first five confirmed by the conductor in the code, with a third worker since
@@ -3900,17 +3906,49 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           144 and 240 Hz (for example the page slide 16, 30, 72 and 120 on the embedded host, the toggle 13, 26, 61 and
           101), the popup 0 at its window's last frame. Debug only; no mutant was run; the worker stopped at its budget
           (252,000 tokens).
-        - [ ] The gate itself is NOT built: the variants `reduce` and `remove` of the fixture and their three gates
-          (under `Remove` 0 ticks, 0 counted paints and 0 frames asked after the change's own frame; under `Reduce` 0
-          counted paints and no start of a movement or a loop that did not land; under `Reduce` ticks only while a fade
-          runs). No figure exists for either form. A second worker takes it since 22 December 2026, starting from that
-          commit carried onto this branch's tip.
+        - [ ] Slice 7, second part, built by a second worker on 23 December 2026 and kept on its branch
+          (`pm2/w514-gate-2`, NOT on this branch): the first part's commit carried onto the tip with no conflict, and
+          "Run the motion fixture under the Reduce and Remove forms" (tests only). The fixture now has the variants
+          `reduce` and `remove` beside `default`, on the embedded host and on a window, at 30, 60, 144 and 240 Hz, with
+          three gates: under `Remove` 0 ticks, 0 counted paints and 0 frames asked after the change's own; under
+          `Reduce` 0 counted paints and no start of a movement or of a loop; under `Reduce` ticks only while a fade
+          runs, the bound taken from the tokens' own settle times (140 ms for a page fade, 220 ms for the others), with
+          one sample more on the embedded host, where a timeline started from idle runs from the next advance (the
+          embedded rendering specification's rule). The committed gate is RED on the library as it is, because of the
+          fault below and of nothing else; it is to be picked only together with that fault's correction.
+          - With the worker's one-line candidate correction applied (not committed) the whole gate passes on both hosts
+            in Debug, in Release and under the sanitizer, by its logs: under `Remove` 0 ticks, 0 frames asked and 0
+            counted paints in all 46 phases; under `Reduce` 0 counted paints and no movement or loop started in all 46,
+            and the ticks of a toggle, a checkbox or a popup equal their bound (8, 15, 33 and 54 at the four rates on
+            the embedded host; 7, 14, 32 and 53 on a window). No exception had to be named: a checked change under
+            `Reduce` runs on `spring.micro`, itself a fade token.
+          - Read by the conductor in the worker's logs: three temporary faults each fail the gate by name on both hosts
+            (a movement allowed under `Reduce`: "draws nothing away from its place"; a tick asked under `Remove`:
+            "never ticks"; a fade that never lands: "ticks only while a fade runs"). NOT shown able to fail: "starts no
+            movement and no loop", "ticks at most once per sample", "asks for frames only while a fade runs", the 0
+            counted paints of `Remove`, and the probe's own checks.
+          - The adapter printed in the logs is the software one on both hosts: no figure on hardware. Not done by that
+            worker: the suites on the gate's tip (the catalog's determinism tests now also play the two variants; the
+            added time is not measured), the texts, and the fixture receipts' `reducedMotion` label, which says `false`
+            for both variants.
+        - [ ] FOUND by the gate, confirmed by the conductor in the code: a `PageHost` asks for one tick after its page
+          change has landed. `PageHost::Tick` finishes the transition and still answers that it wants another tick;
+          that tick finds no transition and asks for no frame. One idle tick per page change, under every form of
+          motion by the code's reading; measured under `Reduce` only (the page slide: 7 ticks against a bound of 6 at
+          30 Hz, 11 against 10, 23 against 22 and 36 against 35 on the embedded host; 6 against 5, 10 against 9, 22
+          against 21 and 35 against 34 on a window; the progress slide, which holds two page changes, 22 against 20 and
+          20 against 18). The branch that ends a transition under the theme has the same shape, and the worker's
+          candidate does not cover it. With a third worker since 23 December 2026: both returns, a test of each, the
+          older tests that may state the old count, then the gate green in the three configurations.
         - [ ] To correct with it, read by the conductor in the commit: `RadioButton::Paint` resolves the control's
           style once more at every paint with the dot shown, at rest too, only to feed the counter; `Toggle::Paint`
           repeats the knob's size formula with its numbers. Both go against this plan's rule on work in a paint at
           rest; the count is to be made only while a field is in flight, with no copy of a number. Not counted and to
           look at: the menu slider's thumb, the `RichTextEditor`'s scroll glide; the highlights of `ComboBox`,
-          `MenuBar`, `Toolbar`, `TagPicker` and the scroll bars were judged from names only.
+          `MenuBar`, `Toolbar`, `TagPicker` and the scroll bars were judged from names only. Not built by the second
+          worker, which read the sites: no counter of style resolutions exists, so the proof is to be a temporary fault
+          (the count still counts in flight and is 0 at rest); the menu slider's thumb and the `RichTextEditor`'s
+          scroll glide each have one place to count; the five highlights are still not read. With the third worker.
         - Found by the worker: the fixture's 400 ms windows are shorter than some motions under full motion (the `Tree`
           and the `Toggle` at 30 Hz still move at their window's last step, and the tail runs into the next window),
           though the fixture's comment says a window outlasts the longest transition. The reduced forms are not
