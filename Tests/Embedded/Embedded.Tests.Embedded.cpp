@@ -2369,6 +2369,9 @@ __declspec(noinline) static int RunFunctionalTests()
         TestPreparedTreeUnfocusedExpansionAction(gpu);
 #endif
         TestPreparedTreeRootDoesNotRetainSupersededSource(gpu);
+        TestPreparedTreeWithLoadingRowsIsPublishedFromItsSourceAlone(gpu);
+        TestPreparedTreeRowArrivalPublishesTheReplacedSource(gpu);
+        TestPreparedTreeRowArrivalRaisesAStructureChangeAndNoNameChange(gpu);
         return 0;
 #else
         Check(false, "prepared Tree semantics requires the optional source API");
@@ -3057,6 +3060,9 @@ __declspec(noinline) static int RunFunctionalTests()
     TestPreparedTreeUnfocusedExpansionAction(gpu);
 #endif
     TestPreparedTreeRootDoesNotRetainSupersededSource(gpu);
+    TestPreparedTreeWithLoadingRowsIsPublishedFromItsSourceAlone(gpu);
+    TestPreparedTreeRowArrivalPublishesTheReplacedSource(gpu);
+    TestPreparedTreeRowArrivalRaisesAStructureChangeAndNoNameChange(gpu);
     TestInteractionLayoutWithoutPaint(gpu);
     TestEmbeddedUiaEventHarness(gpu);
     TestPreparedTreeSourceReplacementNotifiesReentrantEmbeddedClient(gpu);

@@ -349,3 +349,243 @@ static void TestPreparedTreeAccessibilitySemantics(GraphicsFixture& gpu)
     bridge.reset(); // Retire the owned application UIA root before checking the final source reader.
     Check(oldWitness->destructions == 1u, "replaced source is destroyed after its final snapshot reader releases it");
 }
+
+// A Tree model that reports its rows' states AND hands UI Automation prepared rows (W10.3): row 709 starts Pending, row 9001
+// Failed. The texts GetVisibleItem gives differ from the prepared source's, so a name shows which of the two it came from.
+class PreparedRowStateTreeRows final : public DxUi::IPreparedTreeAccessibilityRows
+{
+public:
+    using Texts = std::array<std::wstring, 3u>;
+    PreparedRowStateTreeRows(Texts names, Texts statuses) : _names(std::move(names)), _statuses(std::move(statuses))
+    {
+    }
+    [[nodiscard]] size_t GetCount() const noexcept override
+    {
+        return _names.size();
+    }
+    [[nodiscard]] std::optional<DxUi::TreeAccessibilityItemView> GetItem(size_t visibleIndex) const noexcept override
+    {
+        if (visibleIndex >= _names.size())
+            return std::nullopt;
+        return DxUi::TreeAccessibilityItemView{
+            visibleIndex, DxUi::Tests::ThreePreparedTreeRows::Ids[visibleIndex], _names[visibleIndex], 0u, false, false, _statuses[visibleIndex]};
+    }
+    [[nodiscard]] std::optional<DxUi::TreeAccessibilityItemView> FindItem(uint64_t itemId) const noexcept override
+    {
+        for (size_t index = 0u; index < _names.size(); ++index)
+            if (DxUi::Tests::ThreePreparedTreeRows::Ids[index] == itemId)
+                return GetItem(index);
+        return std::nullopt;
+    }
+
+private:
+    Texts _names;
+    Texts _statuses;
+};
+
+class PreparedRowStateTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return states.size();
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item.id   = DxUi::Tests::ThreePreparedTreeRows::Ids.at(visibleIndex);
+        item.text = L"Model row " + std::to_wstring(visibleIndex);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        ++rowRunCalls;
+        if (maxCount == 0u || first >= states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        size_t count = 1u;
+        while (count < maxCount && first + count < states.size() && states[first + count] == states[first])
+            ++count;
+        return {states[first], count};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+    [[nodiscard]] std::shared_ptr<const DxUi::IPreparedTreeAccessibilityRows> CapturePreparedAccessibilityRows() const noexcept override
+    {
+        return source;
+    }
+
+    std::array<DxUi::ModelRowState, 3u> states{DxUi::ModelRowState::Ready, DxUi::ModelRowState::Pending, DxUi::ModelRowState::Failed};
+    std::shared_ptr<const PreparedRowStateTreeRows> source; // null: the model has no prepared rows
+    mutable size_t rowRunCalls = 0u;
+};
+
+struct PreparedRowStateEvents final
+{
+    size_t structure = 0u;
+    size_t names     = 0u;
+    size_t others    = 0u;
+    std::wstring oldName;
+    std::wstring newName;
+    static void Record(const DxUi::AccessibilityRaisedEventForTest& event, void* context) noexcept
+    {
+        auto& events = *static_cast<PreparedRowStateEvents*>(context);
+        if (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Structure)
+            ++events.structure;
+        else if (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId)
+        {
+            ++events.names;
+            events.oldName = event.oldValue;
+            events.newName = event.newValue;
+        }
+        else
+            ++events.others;
+    }
+};
+
+// An embedded Tree with that model, the second row the focused item of the focused Tree. The accessibility is attached after
+// the first paint, with the model's GetRowRun count cleared in between: what it counts then is the publication's alone.
+struct PreparedRowStateScene final
+{
+    static constexpr std::wstring_view kPendingText = L"Tree pending wording";
+    static constexpr std::wstring_view kFailedText  = L"Tree failed wording";
+
+    PreparedRowStateScene(GraphicsFixture& gpu, bool prepared)
+    {
+        if (prepared)
+            model.source = std::make_shared<PreparedRowStateTreeRows>(PreparedRowStateTreeRows::Texts{L"Source first", L"Source second", L"Source third"},
+                                                                      PreparedRowStateTreeRows::Texts{L"Status one", L"Status two", L"Status three"});
+        Hr(scene.Initialize(gpu.device.get()), "prepared row state scene");
+        auto controls = std::make_unique<DxUi::Panel>();
+        tree          = controls->AddChild<DxUi::Tree>();
+        tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 120.0f));
+        tree->SetPendingStateText(std::wstring(kPendingText));
+        tree->SetFailedStateText(std::wstring(kFailedText));
+        tree->SetModel(&model);
+        tree->SetFocusedItemId(709u);
+        scene.view.Controls().SetRoot(std::move(controls));
+        scene.view.Controls().SetFocusControl(tree);
+        Hr(scene.view.Prepare(320u, 180u, 96.0f), "paint the Tree with loading rows");
+        Check(model.rowRunCalls != 0u, "the paint asks the model for the rows' states");
+        bridge = std::make_unique<EmbeddedUiaTest::Bridge>(scene.view, 320u, 180u);
+        Check(bridge->valid, "prepared row state application bridge");
+        site->application = &bridge->Site();
+        model.rowRunCalls = 0u;
+        Hr(scene.view.AttachAccessibility(site, 0x5052455053544154ull, placement), "attach prepared row state accessibility");
+        Hr(scene.view.GetAccessibilityProvider(root.put()), "prepared row state root");
+        site->root = root.get();
+        bridge->BindViewRoot(root.get());
+    }
+    ~PreparedRowStateScene()
+    {
+        bridge->BindViewRoot(nullptr);
+        site->root = nullptr;
+        scene.view.Detach();
+    }
+    PreparedRowStateScene(const PreparedRowStateScene&)            = delete;
+    PreparedRowStateScene& operator=(const PreparedRowStateScene&) = delete;
+
+    [[nodiscard]] std::pair<std::wstring, std::wstring> NameAndStatus(size_t row)
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragment> rootFragment, treeProvider, item;
+        Hr(root.query_to(rootFragment.put()), "prepared row state root fragment");
+        Hr(rootFragment->Navigate(NavigateDirection_FirstChild, treeProvider.put()), "prepared row state Tree");
+        Check(bool(treeProvider), "the Tree is published");
+        Hr(treeProvider->Navigate(NavigateDirection_FirstChild, item.put()), "prepared row state first item");
+        for (size_t index = 0u; index < row && item; ++index)
+        {
+            wil::com_ptr_nothrow<IRawElementProviderFragment> next;
+            Hr(item->Navigate(NavigateDirection_NextSibling, next.put()), "prepared row state next item");
+            item = std::move(next);
+        }
+        Check(bool(item), "the item is published");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        Hr(item.query_to(simple.put()), "prepared row state item properties");
+        wil::unique_variant status;
+        Hr(simple->GetPropertyValue(UIA_ItemStatusPropertyId, &status), "prepared row state ItemStatus");
+        return {ReadPreparedTreeName(item, "prepared row state Name"),
+                status.vt == VT_BSTR && status.bstrVal ? std::wstring(status.bstrVal, SysStringLen(status.bstrVal)) : std::wstring{}};
+    }
+
+    // The second row arrives: the model writes it into a new source (when it has one), reports it Ready and notifies the Tree.
+    void SecondRowArrives()
+    {
+        if (model.source)
+            model.source = std::make_shared<PreparedRowStateTreeRows>(PreparedRowStateTreeRows::Texts{L"Source first", L"Source arrived", L"Source third"},
+                                                                      PreparedRowStateTreeRows::Texts{L"Status one", L"Status arrived", L"Status three"});
+        model.states[1] = DxUi::ModelRowState::Ready;
+        Check(tree->NotifyRowStatesChanged(1u, 1u, tree->GetRowRequestGeneration()), "the Tree accepts the arrived row");
+        Hr(scene.view.Prepare(320u, 180u, 96.0f), "paint the arrived row");
+        model.rowRunCalls = 0u;
+        Hr(scene.view.UpdateAccessibility(placement), "publish the arrived row");
+    }
+
+    PreparedRowStateTreeModel model; // outlives the view that borrows it
+    EmbeddedScene scene;
+    DxUi::Tree* tree = nullptr;
+    std::unique_ptr<EmbeddedUiaTest::Bridge> bridge;
+    std::shared_ptr<TestEmbeddedAccessibilitySite> site = std::make_shared<TestEmbeddedAccessibilitySite>();
+    DxUi::EmbeddedAccessibilityPlacement placement{{0, 0, 320, 180}, true};
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> root;
+};
+
+static void TestPreparedTreeWithLoadingRowsIsPublishedFromItsSourceAlone(GraphicsFixture& gpu)
+{
+    PreparedRowStateScene loading(gpu, true);
+    const std::array<std::pair<std::wstring, std::wstring>, 3u> expected{
+        {{L"Source first", L"Status one"}, {L"Source second", L"Status two"}, {L"Source third", L"Status three"}}};
+    for (size_t row = 0u; row < expected.size(); ++row)
+    {
+        const auto [name, status] = loading.NameAndStatus(row);
+        for (const std::wstring_view stateText : {PreparedRowStateScene::kPendingText, PreparedRowStateScene::kFailedText})
+            Check(name.find(stateText) == std::wstring::npos && status.find(stateText) == std::wstring::npos,
+                  "prepared rows: no item of a Tree with loading rows carries a state text");
+        Check(name == expected[row].first && status == expected[row].second,
+              "prepared rows: a Pending, Failed or Ready item's Name and ItemStatus are the source's text and badgeText");
+    }
+    Check(loading.model.rowRunCalls == 0u, "prepared rows: the publication asks the model for no row state");
+
+    // The same scene without a source: its publication does ask, and names the rows by the state texts.
+    PreparedRowStateScene unprepared(gpu, false);
+    Check(unprepared.NameAndStatus(1u).first == PreparedRowStateScene::kPendingText &&
+              unprepared.NameAndStatus(2u).first == PreparedRowStateScene::kFailedText && unprepared.model.rowRunCalls != 0u,
+          "without prepared rows the publication asks for row states and names loading rows by the state texts");
+}
+
+static void TestPreparedTreeRowArrivalPublishesTheReplacedSource(GraphicsFixture& gpu)
+{
+    PreparedRowStateScene loading(gpu, true);
+    Check(loading.NameAndStatus(1u).first == L"Source second", "prepared rows: the pending row is published from the first source");
+    loading.SecondRowArrives();
+    const auto [name, status] = loading.NameAndStatus(1u);
+    Check(name == L"Source arrived" && status == L"Status arrived",
+          "prepared rows: after NotifyRowStatesChanged the next publication takes the replaced source");
+    Check(loading.model.rowRunCalls == 0u, "prepared rows: the republication asks the model for no row state");
+}
+
+static void TestPreparedTreeRowArrivalRaisesAStructureChangeAndNoNameChange(GraphicsFixture& gpu)
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    const auto observeArrival = [&](bool prepared)
+    {
+        PreparedRowStateScene loading(gpu, prepared);
+        static_cast<void>(loading.NameAndStatus(1u));
+        Check(loading.tree->GetFocusedItemId() == std::optional<uint64_t>{709u} && loading.scene.view.Controls().GetFocusControl() == loading.tree,
+              "the arriving row is the focused item of the focused Tree");
+        PreparedRowStateEvents events;
+        DxUi::DebugSetAccessibilityEventRecorderForTest(&PreparedRowStateEvents::Record, &events);
+        const auto clearRecorder = wil::scope_exit([]() noexcept { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+        loading.SecondRowArrives();
+        static_cast<void>(loading.NameAndStatus(1u));
+        std::cerr << "[PREPARED ROW ARRIVAL] prepared=" << prepared << " structure=" << events.structure << " name=" << events.names
+                  << " other=" << events.others << '\n';
+        return events;
+    };
+    const PreparedRowStateEvents unprepared = observeArrival(false);
+    Check(unprepared.names == 1u && unprepared.structure == 0u && unprepared.oldName == PreparedRowStateScene::kPendingText &&
+              unprepared.newName == L"Model row 1",
+          "without prepared rows the focused item's arrival raises its Name change");
+    const PreparedRowStateEvents prepared = observeArrival(true);
+    Check(prepared.structure == 1u, "prepared rows: the replaced source raises the Tree's structure change");
+    Check(prepared.names == 0u, "prepared rows: the focused item's arrival raises no Name change");
+}
