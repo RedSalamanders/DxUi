@@ -2160,6 +2160,69 @@ void TestTabControlKeyboardReorderLeavesAHostItLeft()
     other.SetRoot({});
 }
 
+// A change of the tabs or of the control ends a reorder drag, and the window is told that the capture went, where the application
+// destroys the TabControl: the change stops there. The embedded twin (TestTabReorderGlideCausesLetTheApplicationRetireTheTabs)
+// has no window capture. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs()
+{
+    using namespace DxUi;
+    struct Cause
+    {
+        const char* what = "";
+        void (*run)(TabCaptureScene&, TabControl&);
+    };
+    static constexpr Cause kCauses[]{
+        {"disabled", [](TabCaptureScene&, TabControl& t) { t.SetEnabled(false); }},
+        {"hidden", [](TabCaptureScene&, TabControl& t) { t.SetVisible(false); }},
+        {"hidden with its parent", [](TabCaptureScene& s, TabControl&) { s.window.Host().GetRoot()->SetVisible(false); }},
+        {"new bounds", [](TabCaptureScene&, TabControl& t) { t.SetBounds(D2D1::RectF(0.0f, 0.0f, 580.0f, 100.0f)); }},
+        {"right to left", [](TabCaptureScene&, TabControl& t) { t.SetFlowDirection(FlowDirection::RightToLeft); }},
+        {"its parent right to left", [](TabCaptureScene& s, TabControl&) { s.window.Host().GetRoot()->SetFlowDirection(FlowDirection::RightToLeft); }},
+        {"compact", [](TabCaptureScene&, TabControl& t) { t.SetDensity(Density::Compact); }},
+        {"its parent compact", [](TabCaptureScene& s, TabControl&) { s.window.Host().GetRoot()->SetDensity(Density::Compact); }},
+        {"a tab retitled", [](TabCaptureScene&, TabControl& t) { t.SetTabTitle(1u, L"A longer title"); }},
+        {"a tab made closable", [](TabCaptureScene&, TabControl& t) { t.SetTabClosable(1u, true); }},
+        {"a tab hidden", [](TabCaptureScene&, TabControl& t) { t.SetTabVisible(2u, false); }},
+        {"the dragged tab hidden", [](TabCaptureScene&, TabControl& t) { t.SetTabVisible(0u, false); }},
+        {"a tab added", [](TabCaptureScene&, TabControl& t) { static_cast<void>(t.AddTab<Panel>(L"Echo")); }},
+        {"a tab removed", [](TabCaptureScene&, TabControl& t) { t.RemoveTab(3u); }},
+        {"the dragged tab removed", [](TabCaptureScene&, TabControl& t) { t.RemoveTab(0u); }},
+        {"the children cleared", [](TabCaptureScene&, TabControl& t) { t.ClearChildren(); }},
+    };
+    for (const Cause& cause : kCauses)
+    {
+        TabCaptureScene scene;
+        scene.Press(0u);
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        Require(scene.tabs->OnMouseMove(scene.window.Host(), past, MK_LBUTTON), "tab capture: the drag passes Bravo");
+        std::cout << "tab capture (" << cause.what << "): " << std::flush;
+        scene.onCaptureChanged = [](TabCaptureScene& s) { s.Retire(); };
+        TabControl* const tabs = scene.tabs;
+        cause.run(scene, *tabs);
+        std::cout << "retired " << ! scene.tabs << '\n';
+        Require(! scene.tabs && scene.moves.empty(), "tab capture: the application retires the TabControl as a change ends the drag");
+    }
+}
+
+// The same change with an application that removes another tab as the capture goes: the change is made on the tab it names, and on
+// none when that tab went.
+void TestTabControlChangesThatEndADragReadTheTabsAgain()
+{
+    TabCaptureScene hidden;
+    hidden.Press(3u);
+    hidden.onCaptureChanged = [](TabCaptureScene& s) { s.tabs->RemoveTab(0u); };
+    hidden.tabs->SetTabVisible(3u, false); // the pressed and selected tab, the last one
+    Require(hidden.Model() == L"Bravo,Charlie,Delta" && ! hidden.tabs->IsTabVisible(2u) && hidden.tabs->GetSelectedIndex() &&
+                hidden.tabs->IsTabVisible(hidden.tabs->GetSelectedIndex().value()),
+            "tab capture: a tab hidden while the application removes another leaves a shown tab selected");
+
+    TabCaptureScene retitled;
+    retitled.Press(3u);
+    retitled.onCaptureChanged = [](TabCaptureScene& s) { s.tabs->RemoveTab(3u); };
+    retitled.tabs->SetTabTitle(3u, L"A longer title");
+    Require(retitled.Model() == L"Alpha,Bravo,Charlie", "tab capture: a tab retitled while the application removes it");
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -4971,6 +5034,8 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlKeyboardReorderReadsTheTabsAfterTheHeldPress);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton);
     DXUI_RUN_TEST(TestTabControlReorderEndsLetTheApplicationRetireTheTabs);
+    DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
+    DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
     DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);
     DXUI_RUN_TEST(TestTabControlPressNamesItsTabAfterTheSelectionCallback);
     DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesAHostItLeft);

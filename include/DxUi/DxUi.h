@@ -3830,7 +3830,10 @@ public:
 
     template <typename TControl, typename... TArgs> TControl* AddTab(std::wstring title, TArgs&&... args)
     {
-        CancelTabReorderDrag(GetHost()); // W5.9: a tab added ends a reorder drag
+        if (! CancelTabReorderDrag(GetHost())) // W5.9: a tab added ends a reorder drag
+        {
+            return nullptr;
+        }
         const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
         auto* child                            = AddChild<TControl>(std::forward<TArgs>(args)...);
         if (ownerLifetime.expired() || ! child)
@@ -4110,7 +4113,9 @@ private:
     // W5.9: ends a reorder drag with the order unchanged and no callback, and repaints the strip in the model's order;
     // nothing without a reorder drag. W5.5: the passed tabs glide back with `glideBack` (Escape, a lost capture, reordering
     // turned off); otherwise every tab lands at once, also after a drag that ended (a change of the tabs or of the control).
-    void CancelTabReorderDrag(ControlHost* host, bool glideBack = false) noexcept;
+    // False when the application destroyed this control there (a window is told that its capture went; a request of an embedded
+    // host): the caller then leaves it alone. It may also have changed the tabs: a caller reads them again.
+    [[nodiscard]] bool CancelTabReorderDrag(ControlHost* host, bool glideBack = false) noexcept;
 
     struct HeaderGesture
     {
