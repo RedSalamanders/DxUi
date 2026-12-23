@@ -4046,8 +4046,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           ran no focus-taking suite: the menus' motion under `Reduce` is covered by the catalog alone.
       - [ ] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
         own: it holds under every form, full motion included.
-      - [ ] Slice 7, the gate: on this branch since 23 December 2026; its review's follow-up is with a fourth worker
-        (below).
+      - [ ] Slice 7, the gate: on this branch since 23 December 2026, with its review's follow-up (the fourth part,
+        below). Left: two style resolutions made only for the counter, one term not shown able to fail, tests of the
+        counted sites no test shows, one needless tick by a direct call.
         - [x] Slice 7, first part, built by a worker and kept on its branch (`pm2/w514-gate`, one commit, "Count the
           paints that draw content away from its place"): a frame counter `motionOffsetPaints` in
           `src/Support/WorkCounters.h`, counted once per paint of one thing drawn at a place, a size or a transform
@@ -4142,40 +4143,114 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             embedded host in the tree data paths) saw the rows land at once and failed ("50 frames, 1 moving", where 16
             are required). The library is not concerned. Neither the worker nor the conductor had run the `Tree` suite
             or the tree data paths after that part: the conductor's lesson is to run every suite that uses a fixture
-            when the fixture changes. The scene now reduces motion for its variants `reduce` and `remove` only.
+            when the fixture changes. The scene now reduces motion for its variants `reduce` and `remove` only. Proven
+            by the conductor's run on `bf76490eb` in Debug on 23 December 2026: the `Tree` suite passes whole and the
+            tree data paths group of the embedded program passes.
         - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the tick's
           correction is right on every path it read (no tick that is needed is lost; nothing of the control is read
           after the repaint request). Its points, the three first confirmed by the conductor in the code (for the
           third, the `PageIndicator` alone), with a fourth worker since 23 December 2026:
-          - [ ] Medium: most phases of the gate can pass while nothing happens. Every clause is an upper bound or a
+          - [x] Medium: most phases of the gate can pass while nothing happens. Every clause is an upper bound or a
             zero (the ticks are "at most" their bound); nothing checks that a phase's change happened or that its fade
             ran. To require: the ticks equal to their bound under `Reduce` (they are, in every phase read in the logs),
             a paint or a preparation at each change, the state reached at each phase's end; each shown able to fail.
-          - [ ] Medium, the movement OLDER: the `RichTextEditor`'s mark of a copied code block is still drawn
+            Corrected by the fourth worker: the ticks are exact, each phase states the fade it owes, and each change
+            must ask for a frame, paint in its own step and reach its state (below).
+          - [x] Medium, the movement OLDER: the `RichTextEditor`'s mark of a copied code block is still drawn
             progressively over 160 ms under `Reduce`, where the `Checkbox`'s mark lands: its only test asks whether
             fades are allowed. It runs on its own timer, outside the motion probe, so the gate cannot see it. With the
             follow-up it lands at once where movements are refused, inside the developer's rule for a movement with no
-            picture; to tell the developer.
-          - [ ] Medium: not counted: the `PageIndicator`'s travelling dots and ring; the `Grid`'s indeterminate marquee
+            picture; to tell the developer. Built by the fourth worker (below); told to the developer on 23 December
+            2026.
+          - [x] Medium: not counted: the `PageIndicator`'s travelling dots and ring; the `Grid`'s indeterminate marquee
             band (its spinner cells and busy header change in place: the rule is to be written); the `TabControl`'s
             indicator on its first frame and on a frame exactly over a tab. None is in the fixture, so the gate's zeros
-            say nothing of them.
-          - [ ] Low to medium: the new term of the tick's answer (a page change made by the leaving page inside the
-            landing tick) has no test in the landing under the theme, and no temporary fault removed it.
+            say nothing of them. Counted by the fourth worker, with the rule written beside the counter (below).
+          - [x] Low to medium: the new term of the tick's answer (a page change made by the leaving page inside the
+            landing tick) has no test in the landing under the theme, and no temporary fault removed it. Done by the
+            fourth worker: the landing test also runs with the theme turned to `Reduce`, by a direct call and through
+            the host, and two temporary faults that remove the term fail it.
           - [ ] Low: counted while nothing is seen to move: a chevron whose spring is past its end, the
             `ThroughputGraph` before its early returns, a connected element whose two rectangles are equal, a fully
             transparent outgoing page. Style work done only for the counter while a wash is in flight: `Button::Paint`
-            resolves a whole style, `RadioButton::Paint` one more, `Toggle::Paint` samples its place twice.
-          - [ ] Low, the texts: the performance specification's "the tests fail on any other figure" is false while the
+            resolves a whole style, `RadioButton::Paint` one more, `Toggle::Paint` samples its place twice. The four
+            counts are corrected by the fourth worker (below). The style work is not: the `RadioButton` and the
+            `Toggle` are as they were, and the `Button` now resolves its second style at every paint of a press in
+            flight under full motion (before, only for a style that offsets its text), which is what lets its first
+            press frame count.
+          - [x] Low, the texts: the performance specification's "the tests fail on any other figure" is false while the
             count is checked as "at most"; the fragment's "an application that counts ticks sees one fewer per animated
             page change" holds only when nothing else moves, and it does not say that the call that lands a page change
             can answer "no tick" while a frame is still to be prepared and rendered; the fixture's receipts still say
-            `"reducedMotion": false` for both variants.
+            `"reducedMotion": false` for both variants. Corrected by the fourth worker (below).
           - By a direct call of the tick only: the pages' answer is read before the landing, so a leaving page painted
             live that asked for ticks costs one needless tick. Shown to count by a test: the fixture's controls and the
             two sizes; no test shows a count for the `Button`'s offset, the `ThroughputGraph`, the `TabControl`, the
             `ScrollPanel`'s glide, the `Grid`, the `Expander`, the menu slider, the panel glide, the render effects,
-            the `RichTextEditor` or the connected flight.
+            the `RichTextEditor` or the connected flight. The needless tick stays after the fourth worker, who
+            corrected the comment only: removing it needs a second variable and a test with a page too large for a
+            snapshot.
+        - [ ] Slice 7, fourth part, built by a fourth worker and picked onto this branch on 23 December 2026, five
+          commits (`8d51fa5d4`, `16b5a47e2`, `372503b70`, `7e11506d5`, `bf76490eb`: "Make the reduced-motion gate
+          exact, and unable to pass while nothing happens", "Land the copied mark of a code block at once where
+          movements are refused", "Count every motion that draws away from its place, and nothing at rest", "Say
+          exactly what the reduced-motion gate proves", "Wrap the reduced fades fragment at 119 columns"); they apply
+          with no conflict and change no public function. The conductor read the whole change of the library's code (54
+          lines: the counter's call sites, the copied mark's policy class and one comment), which is its review for
+          this follow-up. The conductor's own run on `bf76490eb` in Debug on 23 December 2026 passes: the suites
+          `Tree`, `Animation`, `Control`, `NewControls`, `Accessibility`, `Grid`, `EditorControls` and `Rendering`
+          whole, and the groups of the tree data paths, the reduced-motion gate, the page transitions, the control
+          motion catalog, the unseen motion, the animation requests, the render effects and the tab reorder glide of
+          the embedded program, each with no failed line. OWED: Release and the sanitizer in the proof round (the
+          worker ran there the reduced-motion group, the page transitions and the window gate; not the two new window
+          tests).
+          - The gate. Exact ticks alone were not enough: the bound comes from the probe's own log, so a control that
+            landed at once would lower its bound to 0 and pass. Each phase now also states the fade it owes: 140 ms for
+            a page change, 220 ms for the `Toggle`, the `Checkbox` and the popup, 0 for the others. Under `Reduce` the
+            ticks equal their bound in all 46 phases on both hosts (753 in all on the embedded host); under `Remove`
+            they are 0. Ticks at 30, 60, 144 and 240 Hz on the software adapter: a page change 5, 9, 21 and 34 on a
+            window and 6, 10, 22 and 35 on the embedded host; a 220 ms fade 7, 14, 32 and 53 and 8, 15, 33 and 54; the
+            progress slide at 60 Hz 18 and 20. The embedded host is one above for each fade because its timeline starts
+            from idle; the test says so. To reproduce: `DxUi.EmbeddedTests.exe --test-reduced-motion`, and
+            `TestReducedMotionGatesOnWindowFx11` in the `Animation` suite.
+          - The receipts of every fixture now take `reducedMotion` from the host's theme after the build and carry a
+            new field `motionForm` (full, reduce or remove). Added run time of the window test in Debug on a shared
+            machine: 34.8 s for `Reduce` and 3.7 s for `Remove`, beside 44.8 s for the default form; the embedded
+            figure was not measured (the whole group takes 16 s).
+          - The copied mark. Its paint has no fade (the ink is constant and only the stroke grows), so nothing of it is
+            kept under `Reduce`: the first frame after the copy shows the whole check and no tick is asked, under
+            `Reduce` and `Remove`; a theme turned in mid-draw lands it at the next tick; full motion still ends at 160
+            ms. What an application can see: under `Reduce` the check shows whole at once.
+          - The counter. Its rule is written beside it: counted is what is drawn at a place, a size or a transform that
+            is not its own because a motion is in flight; not a colour or an opacity, not what follows the pointer, not
+            what is not seen; a loop's travelling band rests at its still phase; what steps through pictures in place
+            (the `Grid`'s spinner and busy glyphs) is not counted. Added: the `PageIndicator`'s dots and focus ring,
+            the `Grid`'s marquee band. Corrected: the `TabControl`'s indicator (compared with the selected tab), the
+            chevron (by the angle it is drawn at), the `ThroughputGraph` (after its early returns, where a line, the
+            bands or the marker is drawn), a connected flight (only where its rectangle is not its resting one), the
+            outgoing and the incoming page (only when not fully transparent), the `ProgressBar`'s loop (not at its
+            still phase). Found beyond the brief: the `Button`'s first press frame was missed (2 of 3 frames counted,
+            now 3).
+          - Read by the conductor in the worker's logs: on the code before, the `PageIndicator` count, the marquee band
+            and the copied mark fail by name; the temporary faults of the gate (seven clauses) and of the counter
+            (eight sites, and the copied mark under `Reduce`) each fail a check by name. By the worker's logs its final
+            runs pass on its third commit: `Animation`, `Control`, `NewControls`, `EditorControls`, `Grid` and
+            `Rendering` whole in Debug, six embedded groups in Debug, the gate in Release and under the sanitizer.
+          - [ ] Not shown able to fail: the outgoing page's transparency term (the test passes without it); the
+            `PageIndicator`'s focus ring; the `ProgressBar`'s still-phase term; the graph's early returns and its
+            marker; "paints in its own step" apart from "asks for a frame"; the receipt label.
+          - [ ] Counted with no test that shows it: the `ScrollPanel`, `Grid`, `Tree` and `RichTextEditor` scroll
+            glides, the other `TabControl` glide site, the `Grid` row offset, the menu slider, the panel layout glide,
+            the render effects, the `PageIndicator` ring. Seen only through the fixture: the `Tree` rows, the `Toggle`
+            and the `Checkbox`, the `Slider`, the `ProgressBar` loop. Known gap: a chevron's first frame at angle 0 is
+            not counted (the function does not know where it rests). The worker did not search the controls for motions
+            with no call site.
+          - Seen by the worker while reading, not touched and not tested: in right-to-left the `Grid`'s marquee fill is
+            pinned to the right edge of its track, so its band may change width instead of travelling. Older than this
+            work: logged in the plan of older faults (`F5` of `OlderFaultsFollowUp_2026-12-23.md`).
+          - Rules the worker did not keep: tracked files edited while its first build ran (everything was rebuilt); its
+            budget probably passed, which is why the style work was left; not every corrected counter site was seen
+            failing before its correction (the temporary faults stand in).
         - Found by the worker: the fixture's 400 ms windows are shorter than some motions under full motion (the `Tree`
           and the `Toggle` at 30 Hz still move at their window's last step, and the tail runs into the next window),
           though the fixture's comment says a window outlasts the longest transition. The reduced forms are not
@@ -5110,38 +5185,83 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           ordinary use (a click, a close, a drag, a right or middle button, touch and pen, reordering on and off, the
           scroll buttons); no capture is released twice or by the wrong owner. Its points, the third confirmed by the
           conductor in the code, with a fifth worker since 23 December 2026:
-          - [ ] Medium, new, a test: the close-button half of `TestTabControlPressReadsTheTabsAfterItsCapture` cannot
+          - [x] Medium, new, a test: the close-button half of `TestTabControlPressReadsTheTabsAfterItsCapture` cannot
             fail (every release is on the first tab's body, and the capture is read after the release, which always
             frees it), and two cases of its tab half are covered up by the release's own guard. To build: assert before
             the release that no gesture exists; for the close button, undo the change and release over that tab's close
-            button; one temporary fault per case.
-          - [ ] Medium, older, on an embedded host only: a close-button press whose focus callback disables the control
+            button; one temporary fault per case. Corrected by the fifth worker: the test presses the control directly,
+            reads the capture straight after the press, undoes the change and releases over the pressed tab; five
+            temporary faults each fail it by name (below).
+          - [x] Medium, older, on an embedded host only: a close-button press whose focus callback disables the control
             or its parent keeps its gesture while the embedded host drops the capture without telling the control; once
             the control is enabled again, a later release over that close button closes the tab with no press on it. A
             window is said to be safe (a stale capture is cancelled at the next message). To build: after the focus
-            callbacks, end the gesture when the pressed tab has no place.
-          - [ ] Medium, older, in the HOSTS, which are not changed: a host destroyed inside the callback of an input it
+            callbacks, end the gesture when the pressed tab has no place. Corrected by the fifth worker (below).
+          - [x] Medium, older, in the HOSTS, which are not changed: a host destroyed inside the callback of an input it
             is itself dispatching still reads itself afterwards (the window host after the control's release handler;
             the embedded host's release path). The input specification says that this is not supported ("This does not
             extend to destroying the owning host during its own callback"), so the fragment's sentence on a host
             destroyed in a close callback is too strong: to reword. The control's own part is done (it asks nothing of
-            a host it left).
-          - [ ] Low, new: when the window that held the capture calls `ReleaseCapture()` in its own capture message,
+            a host it left). Reworded by the fifth worker in the fragment, and the input specification now says it as a
+            rule: the application MUST keep a host alive until the input it is dispatching has returned, also when the
+            control has moved to another host meanwhile. The hosts are not changed; whether to harden them is a
+            decision logged in the plan of older faults (`F3` of `OlderFaultsFollowUp_2026-12-23.md`).
+          - [x] Low, new: when the window that held the capture calls `ReleaseCapture()` in its own capture message,
             the control's new capture goes, no gesture starts and the click on a close button does nothing (before, the
-            gesture started). To verify by a test on two windows, then to document.
-          - [ ] Low, a new gap: the release's guard runs before the drop's last request; an application that disables
+            gesture started). To verify by a test on two windows, then to document. Verified by the fifth worker with a
+            test on two windows and documented: that click does nothing, the next one acts, and the control does not
+            take the capture a second time. The test records the behaviour; it was not seen failing.
+          - [x] Low, a new gap: the release's guard runs before the drop's last request; an application that disables
             only the parent there still gets the drop (through a direct call to the control only). To build: the guard
-            again after it, or the rule written down.
-          - [ ] Low, older: a pointer move reads the control after a request that can end it (the drag's scroll speed);
-            a selection tests the lifetime but not the host before it gives the focus.
-          - [ ] Tests that are guards only (they pass without the correction): the close button's focus callback; the
+            again after it, or the rule written down. Corrected by the fifth worker: the guard is repeated after the
+            drop's last request (below).
+          - [x] Low, older: a pointer move reads the control after a request that can end it (the drag's scroll speed);
+            a selection tests the lifetime but not the host before it gives the focus. Both corrected by the fifth
+            worker; the selection's host test is a guard only (the host already refuses the focus of a control outside
+            its tree).
+          - [x] Tests that are guards only (they pass without the correction): the close button's focus callback; the
             tabs read after the release's capture message. Not tested at all: the control moved to another live host
             while the press takes the capture; the control destroyed by the message of its own capture release; a focus
             callback that disables or hides; a second touch contact; an overflowing strip; a close through the host's
-            own dispatch with the host destroyed.
-          - [ ] Texts: "a change of the tabs ends it" is a little broad in the header, the guide and the fragment (a
+            own dispatch with the host destroyed. Added by the fifth worker and seen failing under a fault: an
+            overflowing strip (close-button press only), the control destroyed by its own release message, a focus
+            callback that disables or hides. The control moved to another live host fails only with every check off,
+            and only for a tab that can be dragged; elsewhere it is a guard. Not done: a second touch contact during a
+            press, logged in the plan of older faults (`F6`); a close through the host's own dispatch with the host
+            destroyed (not supported, see above).
+          - [x] Texts: "a change of the tabs ends it" is a little broad in the header, the guide and the fragment (a
             tooltip change and a selection change do not end a press; the specification's list is exact); the
-            specification's "A press starts no gesture when…" omits a capture lost during the press.
+            specification's "A press starts no gesture when…" omits a capture lost during the press. Corrected by the
+            fifth worker: the header, the guide and the fragment give the specification's list and say that a new
+            tooltip or a selection set by the application ends no press; the specification says the capture lost during
+            the press.
+        - [ ] Built by a fifth worker and picked onto this branch on 23 December 2026, four commits (`dd59e1b50`,
+          `1c089eb52`, `62cca9bf1`, `5c09cfdca`: "Make the tests of a tab press able to fail for what they name", "End
+          a close-button press when the press's own focus callback makes the tab unreachable", "Test the control and
+          its host again after the last request of a drop", "Say when a tab press ends, and which host an application
+          may destroy in a callback"); they apply with no conflict and change no public function (one comment of the
+          public header). The conductor read the whole change of the library's code (26 lines in the press, the move,
+          the release and the selection), which is its review for this follow-up. Read by the conductor in the worker's
+          logs: on the code before, the two close-press tests and the drop test fail by name and the sanitizer shows a
+          read of freed memory in a drag's move (the scroll speed read after a request that destroyed the control); the
+          five temporary faults of the press test fail by name and a sixth reads freed memory under the sanitizer. By
+          the worker's logs its final runs pass: `NewControls`, `Control`, `Accessibility` and `Animation` in Debug,
+          four embedded groups in Debug, `NewControls` and `Control` in Release, its six tests under the sanitizer. The
+          conductor's own run on `bf76490eb` in Debug on 23 December 2026 passes: the suites `Tree`, `Animation`,
+          `Control`, `NewControls`, `Accessibility`, `Grid`, `EditorControls` and `Rendering` whole, and the groups of
+          the tree data paths, the reduced-motion gate, the page transitions, the control motion catalog, the unseen
+          motion, the animation requests, the render effects and the tab reorder glide of the embedded program, each
+          with no failed line. OWED: Release and the sanitizer in the proof round.
+          - What an application can see: a close-button press whose focus callback disables or hides the control (or
+            leaves its tab without a place) ends at once, and its window is told that the capture went; undoing the
+            change before the release no longer closes the tab (on an embedded host a later release could close a tab
+            that nobody pressed). A drop does nothing when its last request to the host disabled or hid the control or
+            its parent. An application may destroy the control in the request a drag's move makes.
+          - A new rule in the input specification, which states a limit that was already there ("This does not extend
+            to destroying the owning host during its own callback"): the application MUST keep a dispatching host alive
+            until its dispatch has returned. To tell the developer.
+          - Rules the worker did not keep: its budget probably passed; its last commit was made while the embedded
+            groups were still running; some calls chained a read-only git command with others.
   - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
     repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
     main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
