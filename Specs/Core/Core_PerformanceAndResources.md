@@ -289,8 +289,9 @@ snapshot, delta and receipt.
   `Draw…`, `Fill…`, `Clear` and `BlendImage` call DxUi makes on a device context). Only the counting wrappers below
   increment it, so it is populated only where a test executable installs them and is 0 everywhere else, shipping builds
   included. `shadowPasses` counts shadow effect passes drawn for elevated surfaces (popups, cards, dialogs).
-  `styleResolutions` counts the styles of a `Button`, `Toggle`, `Checkbox` or `RadioButton` resolved from the theme: a
-  paint resolves none for `motionOffsetPaints` alone.
+  `styleResolutions` counts the `Button`, `Toggle`, `Checkbox` and `RadioButton` styles resolved from the theme, by
+  whichever control (an `Expander`'s header resolves a `Button` style): a paint resolves none for `motionOffsetPaints`
+  alone.
   `fullVisualPreparations` counts preparation passes that prepared every visible control's visual content rather than
   the pending ones (a resource or typography generation change); `brushEvictions` counts keyed solid brushes a host
   released above its bound and `brushColorReuses` each transition brush served again by `SetColor` instead of created

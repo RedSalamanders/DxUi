@@ -1041,11 +1041,15 @@ the flight ends where the target is drawn at rest.
   When the host it leaves is destroyed, a control that has reached the next host stays there and its join is completed; one
   that has not goes to no host first, and only the move of its container, or the attach that is running, then brings it to
   the next host. When the host it joins is destroyed, a control that has reached it goes to no host, and one that has not
-  stays where it was. A child then follows its container, as above. A `PropagateHost` override that does not pass such a
-  "no host" on to the library changes nothing: the library then takes the control and its children off the destroyed host.
+  stays where it was. A child then follows its container, as above. Where a `PropagateHost` override keeps such a
+  "no host" from the library, the library takes the control it was releasing off the destroyed host by its own step,
+  and that control's logical children after it. It reaches no override below a control that passed the call on, nor a
+  child that is not a logical one (the content of a collapsed `Expander`), and it runs nothing of what a derived
+  control does after its base call: an override must still pass the call on each time.
 
-  A rich title that a control was showing as a tooltip is closed by its leaving, and stays closed when the control is put
-  back on the host it was leaving: the pointer's next move over the titled element asks for it again.
+  A rich title that a control was showing as a tooltip is closed when that control's own leaving reaches the host, and
+  stays closed when the control is put back on the host it was leaving: the pointer's next move over the titled element
+  asks for it again. A container put back before its child's own leaving has begun closes nothing.
 
   A control whose container a request of its join takes out, and a request of its leaving puts back, has not left and has
   joined whole: the host counts it for hit testing, and its layout, its preparation and the tick it had pending are asked

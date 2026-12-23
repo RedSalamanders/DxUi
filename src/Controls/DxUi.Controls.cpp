@@ -6144,8 +6144,9 @@ void RadioButton::Paint(ControlHost& host) const
         // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
         const float dotRadius = style.dotDiameterDip * 0.5f * dotPlace;
         const float pressRest = MotionRestProgress(MotionField::Press);
-        // Its size once every wash in flight has landed; the unselected look has no dot.
-        const float restDiameterDip = MotionRestProgress(MotionField::Checked) >= 0.5f ? RadioButtonDotDiameterDip(pressRest >= 0.5f, hoverRest) : 0.0f;
+        // Its size once every wash in flight has landed. The resolver sets no size for the unselected look: the style's own default.
+        const bool restChecked      = MotionRestProgress(MotionField::Checked) >= 0.5f;
+        const float restDiameterDip = restChecked ? RadioButtonDotDiameterDip(pressRest >= 0.5f, hoverRest) : RadioButtonVisualStyle{}.dotDiameterDip;
         const bool resized          = (hoverProgress != hoverRest || pressProgress != pressRest) && std::fabs(style.dotDiameterDip - restDiameterDip) > 0.001f;
         Detail::NoteMotionOffsetPaint(dotPlace != 1.0f || resized);
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
