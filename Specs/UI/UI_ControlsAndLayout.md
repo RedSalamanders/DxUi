@@ -337,7 +337,17 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   that appears or goes (a page's cross-fade, the tooltip, an opacity, the `Grid`'s sort glyph) still fades. When High
   Contrast arrives while a colour is in flight, the next frame paints its end and the next tick lands it. When High
   Contrast leaves while a travel is in flight, the colours the travel carries follow its progress again, in between, for
-  the rest of it. The rule is about changes, not about looks at rest.
+  the rest of it. The rule is about changes, not about looks at rest, with one exception: the look a hover lands on in a
+  `TextField` or a `ComboBox` is itself made of whole palette colours ("Hovered fields in High Contrast").
+- **Hovered fields in High Contrast** (W5.14). An enabled `TextField` or `ComboBox` under the pointer mixes no colour
+  there. Its fill stays `inputFill`. While it is not focused, its border takes `selectionFill` whole where that colour
+  reaches 4.5 to 1 against the window background, else the accent when it does, else the text colour; focused, the border
+  is `focusStroke`. The drop button's border of a Window or a Modern box takes that same hover colour, focused or not and
+  open or not, and its fill is `buttonHotFill` (`buttonPressedFill` while open); a Modern box has no outer border, so
+  its drop button alone shows the hover. The fields built on them follow: the `NumericStepper`'s and the
+  `ColorPicker`'s fields, the `RichTextEditor`'s frame, and the `TagPicker`'s frame (the Edit look). These are colours
+  of the palette, which `MakeThemePalette` partly derives by mixing the consumer's colours. Light, Dark and rainbow keep
+  their hover mixes, and the other looks of a field (disabled, or open and not hovered) keep theirs in High Contrast.
 - In High Contrast the focus ring and the focus tint do not fade (W5.4, assumption A11): the Button family draws them
   opaque on the frame focus shows and removes them on the frame it leaves. Its focus field lands at once there, and a fade
   in flight when High Contrast arrives is drawn at its target from the next frame. The focus rings of the `Slider`,
