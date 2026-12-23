@@ -2102,9 +2102,9 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     };
 
     const std::weak_ptr<int> incomingLifetime = page ? GetControlLifetimeToken(*page) : std::weak_ptr<int>{};
-    // A page of the PageHost was asked to leave and is still its page. If the call ends so, the page may be on the host in part: a
-    // child of it took the PageHost out and put it in a host, which attached the page whole, and its own detach then went on over
-    // the children after that one. Runs last, once the page the call brought is detached.
+    // A page of the PageHost was asked to leave and is still its page. If the call ends so, the page may stand elsewhere than the
+    // PageHost: its detach is over, or stopped where a child of it moved the PageHost. It joins the PageHost's host again. Runs last,
+    // once the page the call brought is detached.
     bool keptLeaves      = false;
     const auto keepWhole = wil::scope_exit([this, &keptLeaves, &ownerLifetime]() noexcept
     {

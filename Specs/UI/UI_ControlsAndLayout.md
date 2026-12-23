@@ -952,7 +952,11 @@ the flight ends where the target is drawn at rest.
   focus, capture, tooltip and invalidation callbacks `SetPage` raises. None of the pages the `PageHost` holds, nor any
   child of them, is then left on that host, the page `SetPage` is attaching included. Any panel, `Expander` included, keeps
   the same rule for its children: when a child's attach or detach moves the panel, every child ends on the panel's own host,
-  and a host destroyed there leaves none of them on it.
+  and a host destroyed there leaves none of them on it, nor any of the children `ClearChildren` is taking out. A `PageHost`
+  that goes from one host to another ends its transition before a page of it joins the next host. A host that is destroyed
+  ends no change between two other places: a control on its way to another host still ends there. All this limits the harm;
+  it permits nothing: a callback must not destroy its own host ([hosting](../../docs/hosting.md)), and
+  `ControlHost::SetRoot` still reads a host destroyed while its new root joins it.
 
   `SetPage` refuses the page change when such code takes the `PageHost` out of its host, puts it in another, or takes it out
   and puts it back, between the end of the new page's attach and its installation, whether a transition was running or not.
@@ -965,7 +969,9 @@ the flight ends where the target is drawn at rest.
     gone, and the detach has ended the transition and destroyed the page that was leaving.
 
   A `PageHost` moved at another moment of the call does not refuse the page; the new page follows it:
-  - while the new page takes its bounds or is attached: the new page is installed, on the `PageHost`'s host or on none;
+  - while the new page takes its bounds or is attached, with no transition running: the new page is installed, on the
+    `PageHost`'s host or on none. With one running, the `PageHost`'s own detach has ended it and changed its pages, so the
+    page the call brought is refused as above;
   - in the destructor of the page shown, at a change that lands at once: the new page is the current one already (after
     `SetPage(nullptr)` there is none);
   - in a callback raised after the installation.

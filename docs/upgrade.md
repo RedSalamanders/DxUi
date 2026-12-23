@@ -394,8 +394,9 @@ and the `PageHost` keeps the page it has, if one is left. That code is a page's 
 page that was already leaving or was never painted, or a focus, capture, tooltip or invalidation callback. Before, some
 of these changes ended with the new page installed, and `SetPage(nullptr)` removed the page. If your code moves the
 `PageHost` there, call `SetPage` again afterwards; `GetPage()` tells which page is shown. A `PageHost` moved while the
-new page is attached, or in the destructor of the page shown at a change that lands at once, still takes the new page
-with it.
+new page is attached, with no page transition running, or in the destructor of the page shown at a change that lands at
+once, still takes the new page with it. Moved while the new page is attached during a running transition, it refuses that
+page, as above.
 
 A `PropagateHost` override of yours may be called with the host its control is on already, or with `nullptr` for a
 control that is on none. Pass the call to the base each time.
