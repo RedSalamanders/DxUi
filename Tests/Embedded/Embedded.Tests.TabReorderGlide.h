@@ -2469,6 +2469,80 @@ inline void TestTabLiftedPictureCoversTheTabsGlidingPast(GraphicsFixture& gpu)
         }
 }
 
+// Lifted and over its slot, the dragged tab's picture is the tab at rest there, pixel for pixel but for its rounded corners over
+// its shadow and its sides in the strip's last row: nothing of the tab shifts at the lift or at the landing. The pictures of one tab
+// in two slots may differ: the card is on whole device pixels, but a slot starts where the widths of the titles before it put it,
+// between two pixels, and the title is drawn at that place, so its edges are shaded otherwise. The tab at rest differs the same way.
+inline void TestTabLiftedPictureEqualsTheTabInItsSlot(GraphicsFixture& gpu)
+{
+    for (const float dpi : {96.0f, 144.0f})
+    {
+        TabView view(gpu, dpi);
+        const float scale = dpi / 96.0f;
+        const auto device = [scale](float dip) { return std::lround(dip * scale); };
+        const auto pixel  = [&view](const std::vector<uint8_t>& pixels, long x, long y)
+        {
+            const size_t offset = (static_cast<size_t>(y) * view.width + static_cast<size_t>(x)) * 4u;
+            return std::array<uint8_t, 3u>{pixels[offset], pixels[offset + 1u], pixels[offset + 2u]};
+        };
+        // A second tab wider than the narrowest: its title's width, seldom whole, puts the slot after it between two pixels.
+        view.tabs->SetTabTitle(1u, L"Bravo with a longer title");
+        view.Frame();
+        view.Settle();
+        for (size_t index = 0u; index < view.rest.size(); ++index)
+            view.rest[index] = view.tabs->DebugGetTabRect(index);
+        std::vector<uint8_t> firstPicture;
+        long firstLeft = 0;
+        for (const size_t slot : {0u, 1u})
+        {
+            if (slot == 1u)
+            {
+                view.Start(0u);
+                view.Move(view.Past(1u));
+                static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+                view.Settle();
+                Check(view.Model() == L"Bravo with a longer title,Alpha,Charlie,Delta", "tab lifted picture in its slot: Alpha is in the second slot");
+                for (size_t index = 0u; index < view.rest.size(); ++index)
+                    view.rest[index] = view.tabs->DebugGetTabRect(index);
+            }
+            // The tab at rest, pressed and released where the drag will press it; then its picture, back over its slot.
+            static_cast<void>(view.tabs->OnMouseDown(view.Host(), view.At(view.Mid(slot)), false, 0u));
+            static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(slot)), false, 0u));
+            view.Settle();
+            view.Frame();
+            const std::vector<uint8_t> rest = view.Pixels();
+            view.Start(slot);
+            view.Move(view.Mid(slot));
+            view.Settle();
+            view.Frame();
+            const std::vector<uint8_t> held = view.Pixels();
+            const D2D1_RECT_F tab           = view.rest[slot];
+            Check(LiftedBytes(view) != 0u && std::fabs(LiftedLeft(view) - tab.left) * scale < 0.01f, "tab lifted picture in its slot: it is over its slot");
+            const long left = device(tab.left), right = device(tab.right), top = device(tab.top), bottom = device(tab.bottom);
+            const long corner = device(9.0f);
+            size_t inside = 0u, corners = 0u, other = 0u;
+            for (long y = top; y < bottom; ++y)
+                for (long x = left; x < right; ++x)
+                {
+                    const bool inner = x >= left + corner && x < right - corner;
+                    // Its rounded corners are over its shadow, and its sides run down to the strip's last row.
+                    const bool chrome = ! inner && (y < top + device(5.0f) || y >= bottom - device(1.0f));
+                    (chrome ? corners : inside) += pixel(rest, x, y) != pixel(held, x, y) ? 1u : 0u;
+                    if (slot == 1u && inner && y >= top + device(2.0f))
+                        other += pixel(held, x, y) != pixel(firstPicture, firstLeft + (x - left), y) ? 1u : 0u;
+                }
+            std::cout << "tab lifted picture in slot " << slot << " (" << dpi << " DPI): the tab from " << tab.left * scale << " to " << tab.right * scale
+                      << " px; picture and tab at rest differ by " << inside << " pixels, and " << corners << " at the corners; " << other
+                      << " pixels from the first slot's picture\n";
+            Check(inside == 0u, "tab lifted picture in its slot: it is the tab at rest there");
+            firstPicture = held;
+            firstLeft    = left;
+            static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Mid(slot)), false, 0u));
+            view.Settle();
+        }
+    }
+}
+
 // What a move repaints: nothing where the picture stays at the same device pixel, or at the strip's edge that already holds it;
 // without a picture (over the snapshot budget) nothing within the slot, and the drag previews and drops as before pictures.
 inline void TestTabLiftedPictureRepaintsOnlyWhatMoves(GraphicsFixture& gpu)
@@ -2704,6 +2778,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureFollowsThePointer", &TestTabLiftedPictureFollowsThePointer},
     {L"TestTabLiftedPictureLeavesAGap", &TestTabLiftedPictureLeavesAGap},
     {L"TestTabLiftedPictureCoversTheTabsGlidingPast", &TestTabLiftedPictureCoversTheTabsGlidingPast},
+    {L"TestTabLiftedPictureEqualsTheTabInItsSlot", &TestTabLiftedPictureEqualsTheTabInItsSlot},
     {L"TestTabLiftedPictureMovesCostNothing", &TestTabLiftedPictureMovesCostNothing},
     {L"TestTabPicturesAreCountedInTheStatistics", &TestTabPicturesAreCountedInTheStatistics},
     {L"TestTabLiftedPictureEveryEndReleasesIt", &TestTabLiftedPictureEveryEndReleasesIt},
