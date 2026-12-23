@@ -601,9 +601,15 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   disabled, hidden or leaving its host, and a DPI, density, flow-direction or bounds change end the drag with the order
   unchanged and no callback. A release acts on the tab that was pressed, found again by its identity, or on nothing: the
   application may change the tabs while the button is held, and a tab that slid under the pointer is neither closed nor
-  selected. A press on a tab or on a close button outlives a change of the tabs that leaves its tab shown, and does
-  nothing when that tab is gone, hidden or no longer under the pointer. A change of the tabs or of the host, or
-  reordering turned off, made in a request of the release itself ends the drag as above: nothing is dropped. The left
+  selected. A press on a close button, and a press on a tab with reordering off, outlive a change of the tabs that leaves
+  their tab shown, and do nothing when that tab is gone, hidden or no longer under the pointer. With reordering on, which
+  is the default, a press on a tab's body is a drag that has not started: each change that ends a drag ends it too, a tab
+  retitled included, and its release does nothing. A press starts no gesture when its selection
+  callback, or another window of the thread told that it lost the capture (`WM_CAPTURECHANGED`), left the pressed tab gone
+  or hidden, or the control disabled, hidden (itself or a control that contains it) or on another host. A change of the
+  tabs or of the host, or reordering turned off, made in a request of the release itself ends the drag as above: nothing
+  is dropped. A release whose own capture message disabled or hid the control, or a control that contains it, closes,
+  selects and drops nothing. The left
   button alone holds a gesture: a second button pressed and released during one changes nothing, and the gesture, its
   capture and its preview go on to the left button's release. During an active drag no hover highlight follows the
   pointer, no tooltip is scheduled (a
@@ -631,7 +637,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   same holds where a window is told that a gesture's capture went (`WM_CAPTURECHANGED`), at each release and at each
   change of the tabs or of the control that ends a drag. There the application may also change the tabs or move the
   control to another host: the tabs are read again, the callback's final index is the moved tab's when it is called, and
-  the host the control left is asked nothing more.
+  the host the control left is asked nothing more. That holds too where the application moves the control to another host
+  in a close-request or closed callback, in a focus callback of a press on a close button, or in a request of a lost
+  capture.
   The keyboard reorders too, only while reordering is enabled: Ctrl+Shift+Left and Ctrl+Shift+Right (Alt not held) move
   the selected tab to the place of the nearest visible tab on that side of the strip, mirrored in right-to-left, passing
   over hidden tabs and never wrapping. At the strip's end, with one visible tab, and while a drag shows its preview, the
