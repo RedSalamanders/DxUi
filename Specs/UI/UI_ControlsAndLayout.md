@@ -672,10 +672,22 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   cuts its shadow: it covers no overflow button and no pixel of the page. In High Contrast it has no shadow, and a popup's
   square corners and border. The picture and its shadow are one bitmap made at the drag's start; a drag frame makes no
   effect, brush or picture. `EmbeddedStatistics::pageSnapshotBytes` counts its bytes while it is held, and the work counter
-  `memory.pageSnapshotBytes` those of each one made. Every end of the drag releases it: the drop, Escape, a lost capture,
-  reordering turned off, a change of the tabs, the control disabled, hidden or off its host, and a change of its bounds,
+  `memory.pageSnapshotBytes` those of each one made. After a drop the picture travels along the row from where the drag
+  left it to the tab's slot on `spring.spatial`, and after Escape, a lost capture or reordering turned off to the slot the
+  tab came from; it is released there. The travel is drawn only: the order, the layout, the callback, hit testing and UI
+  Automation are final before it starts. Meanwhile the slot shows the gap, and the picture is on whole device pixels. Like
+  a gliding tab it passes its place by up to 2 percent of the way before it rests. A frame in flight allocates, lays out
+  and creates nothing and repaints the header band only; the last one draws the tab in its slot. The picture is released
+  at once, with no travel, where it is less than half a device pixel from the slot, under both forms of reduced motion,
+  and where the control is disabled, hidden or not seen. A travel ends in the call that changes the tabs or selects another
+  one, moves a tab by key, disables or hides the control or takes it off its host, changes its bounds, density or
+  direction, hides the view or the window, or drops the device's resources; and at the first frame at another scale or in
+  a theme that changes a color the picture draws with. A left press that the control takes during a travel lands it first
+  and then acts as a press. Every other end of the drag releases the picture at once: a change of the tabs, the control
+  disabled, hidden or off its host, and a change of its bounds,
   density, direction or DPI (a DPI change ends the drag where the bounds in DIPs stay as they are too). A left press that
-  finds a drag still held, its release never seen, ends it as a lost capture does and then acts as a press, on the tab
+  finds a drag still held, its release never seen, ends it as a lost capture does, but with the picture released at once,
+  and then acts as a press, on the tab
   that the unchanged order has under the pointer: where the first tab was shown in the second slot, a press there selects
   the second tab. It selects nothing when the application disabled or hid the control, or a control that contains it, in
   a request that the drag's end made. The motion block
