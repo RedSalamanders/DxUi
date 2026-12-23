@@ -527,9 +527,11 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   cross-fade); a new show while the old picture fades out drops the old picture. A moved origin draws the tooltip at
   once at its new place. The end of an inspection, a DPI change, a hidden, minimized or detached host, a host that
   presents no frame at the change and `Remove` land the fade at once (one landing, no start, no tick); a theme
-  change does not (each frame draws the current theme). It fades in High Contrast too, as the removed child's fade of a
-  layout transition does. The opacity is drawn through a layer, as the render effects' opacity is: no keyed brush per
-  frame, so a fade frame allocates nothing once warm. Each frame of a fade repaints the tooltip's rectangle as a region;
+  change does not (each frame draws the current theme). An embedded view that is hidden or of no size presents no
+  frame: a tooltip changed on it lands at the change, and nothing plays when the view is shown again.
+  It fades in High Contrast too, as the removed child's fade of a layout transition does. The opacity is drawn through
+  a layer, as the render effects' opacity is: no keyed brush per frame, so a fade frame allocates nothing once warm.
+  Each frame of a fade repaints the tooltip's rectangle as a region;
   the show's and the hide's own frames repaint the view as before. The host's schedule asks for every frame while the
   picture moves and nothing once it has landed (`frame.tooltipFadeTicks` counts the fade's wakes; `tooltipDeadlineTicks`
   still counts deadlines only). The layer holds the fade's block only while it moves; at rest it keeps the block's

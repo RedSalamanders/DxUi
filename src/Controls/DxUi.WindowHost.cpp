@@ -3155,12 +3155,15 @@ struct FrameScheduleAccess final
         return ToDispatcher(self->OnScheduledWake(wakeTickMs));
     }
 
-    // The schedule's own view of whether a window host presents frames: the conditions under which OnScheduledWake and
-    // OnFrameScheduleChanged hold the schedule instead of running it.
+    // The schedule's own view of whether a host presents frames. Window host: the conditions under which OnScheduledWake and
+    // OnFrameScheduleChanged hold the schedule instead of running it. Embedded view: hidden or of no size, where its request
+    // is None and AdvanceAnimation ticks nothing.
     [[nodiscard]] static bool PresentsNoFrame(const ControlHost& host) noexcept
     {
-        return ! host._embedded && (! host._hwnd || host.IsScheduleSuspended() || host._hiddenThroughAncestor || ! IsHostWindowEffectivelyVisible(host._hwnd) ||
-                                    ! Ui::AnimationDispatcher::TryGetInstance());
+        if (host._embedded)
+            return host._embeddedViewHiddenOrEmpty;
+        return ! host._hwnd || host.IsScheduleSuspended() || host._hiddenThroughAncestor || ! IsHostWindowEffectivelyVisible(host._hwnd) ||
+               ! Ui::AnimationDispatcher::TryGetInstance();
     }
 };
 

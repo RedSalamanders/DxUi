@@ -1652,4 +1652,88 @@ inline void TestTooltipFadeOnTheEmbeddedHost(GraphicsFixture& gpu)
           "repaints its rectangle alone, rests untouched, lands at once under reduced motion and when the view is hidden");
     std::cout << "PASS the tooltip fade on the embedded host\n";
 }
+
+// A tooltip that changes while its view presents nothing (hidden, or of no size) lands at the change, as on a window host
+// that presents no frame: nothing is asked for or ticked for it, and the first frame that shows the view again draws the
+// end state. The same in every motion mode and in High Contrast.
+inline void TestTooltipFadeLandsOnAViewNotShown(GraphicsFixture& gpu)
+{
+    constexpr Row kScene = {"Tooltip change on a view not shown", MotionToken::CurveFade, [](DxUi::Panel& parent) -> DxUi::Control* {
+        return parent.AddChild<DxUi::Button>(L"Under the tooltip");
+    }, None, [](Scene&, bool) {}};
+    Scene scene;
+    Build(scene, kScene, gpu);
+    scene.control->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+    DxUi::ControlHost& host = scene.port->Controls();
+    const D2D1_POINT_2F origin{20.0f, 4.0f};
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+
+    struct Mode
+    {
+        const char* name;
+        CatalogTheme theme;
+        bool reduced;
+        DxUi::MotionMode form;
+        bool noSize;
+    };
+    constexpr std::array kModes{Mode{"hidden", CatalogTheme::Light, false, DxUi::MotionMode::Remove, false},
+                                Mode{"of no size", CatalogTheme::Light, false, DxUi::MotionMode::Remove, true},
+                                Mode{"hidden, Reduce", CatalogTheme::Light, true, DxUi::MotionMode::Reduce, false},
+                                Mode{"hidden, Remove", CatalogTheme::Light, true, DxUi::MotionMode::Remove, false},
+                                Mode{"hidden, High Contrast", CatalogTheme::HighContrast, false, DxUi::MotionMode::Remove, false}};
+    struct Change
+    {
+        const char* name;
+        const wchar_t* text; // empty: the tooltip hides
+    };
+    constexpr std::array kChanges{Change{"show", L"Help"}, Change{"new text", L"Other help"}, Change{"hide", L""}};
+    for (const Mode& mode : kModes)
+    {
+        scene.theme = mode.theme;
+        SetReducedMotion(scene, mode.reduced, mode.form);
+        Settle(scene, 300u);
+        for (const Change& change : kChanges)
+        {
+            const auto require = [&](bool condition, const char* what)
+            {
+                if (! condition)
+                {
+                    std::cout << "  tooltip " << change.name << " on a view " << mode.name << ": " << what << '\n';
+                    held = false;
+                }
+            };
+            if (mode.noSize)
+                Hr(View(scene).Prepare(0u, 0u), "W5.4 tooltip: the view loses its size");
+            else
+                View(scene).SetVisible(false);
+            probe.Clear();
+            const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+            const uint64_t ticks     = DxUi::Detail::Work().frame.tickCalls;
+            Check(*change.text ? host.SetTooltip(change.text, origin) : host.ClearTooltip(), "W5.4 tooltip: the change while not shown");
+            require(host.HasTooltip() == (*change.text != L'\0'), "the state changes at once");
+            size_t started = 0u;
+            for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+                started += probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed ? 1u : 0u;
+            require(started == 0u, "no fade starts");
+            require(View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "nothing is asked for while not shown");
+            require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is held for the show");
+            require(DxUi::Detail::Work().frame.tickCalls == ticks, "nothing is ticked while not shown");
+
+            if (! mode.noSize)
+                View(scene).SetVisible(true);
+            scene.clockMs += 16u;
+            Frame(scene, "W5.4 tooltip: first frame shown again");
+            const std::vector<uint8_t> first = ReadPrepared(scene, gpu);
+            require(View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "nothing is asked for once shown again");
+            Settle(scene, 300u);
+            require(first == ReadPrepared(scene, gpu), "the first frame shown again draws the end state");
+            require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks, "no fade tick follows");
+        }
+    }
+    DxUi::Detail::InstallMotionProbe(previous);
+    Check(held, "W5.4: a tooltip that changes on a view not shown lands at the change");
+    std::cout << "PASS a tooltip change on a view not shown lands at once\n";
+}
 } // namespace ControlMotionCatalog

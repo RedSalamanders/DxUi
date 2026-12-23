@@ -2982,9 +2982,9 @@ void ResetAccessibilityRecordMarks(const ControlHost& host) noexcept;
 // interval, whichever is first; an embedded view at once, which brings the application back for its next update. None when
 // nothing is deferred.
 [[nodiscard]] std::optional<uint64_t> AccessibilityGeometryWakeDueTickMs(const ControlHost& host) noexcept;
-// A window host that presents no frame, for any reason its frame schedule knows (no window, presentation turned off, hidden or
-// minimized, hidden through an ancestor, no dispatcher): its schedule is held, so it never holds a geometry deferral. False for
-// an embedded view, whose frames are the application's.
+// A host that presents no frame, for any reason its frame schedule knows. A window host: no window, presentation turned off,
+// hidden or minimized, hidden through an ancestor, no dispatcher; its schedule is held, so it never holds a geometry deferral.
+// An embedded view: hidden or of no size; before its first Prepare it counts as shown.
 [[nodiscard]] bool HostPresentsNoFrame(const ControlHost& host) noexcept;
 // Whether the thread's animation clock reads `tickMs` because it holds at its last periodic tick (W8.2): while the periodic
 // timer runs, every reading between two ticks is the earlier tick's time, however much real time has passed since.

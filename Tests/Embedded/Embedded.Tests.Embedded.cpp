@@ -2894,6 +2894,7 @@ __declspec(noinline) static int RunFunctionalTests()
         ControlMotionCatalog::TestControlMotionCatalog(gpu);
         ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
         ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
+        ControlMotionCatalog::TestTooltipFadeLandsOnAViewNotShown(gpu);
         SelectionMotionTests::RunAll(gpu);
         return 0;
     }
@@ -3371,6 +3372,7 @@ __declspec(noinline) static int RunFunctionalTests()
     ControlMotionCatalog::TestControlMotionCatalog(gpu);
     ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
     ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
+    ControlMotionCatalog::TestTooltipFadeLandsOnAViewNotShown(gpu);
     HighContrastColorTests::RunAll(gpu);
     SelectionMotionTests::RunAll(gpu);
     MenuPopupHighlightTests::RunAll(gpu);
