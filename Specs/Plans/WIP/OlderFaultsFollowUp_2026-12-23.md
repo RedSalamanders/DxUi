@@ -31,7 +31,7 @@ implemented; an unticked item is not.
 
 `F1` first: it is the one a user sees, and it is already built. `F2` next (reads of freed memory, each reached only
 when an application destroys a host or moves a control inside a callback). `F3`, `F4` and `F7` wait for a decision.
-`F5` and `F8` are verified before anything is changed. `F6` is a test.
+`F5` and `F8` are verified before anything is changed. `F6` is a test. `F9` goes with `F2`: one line and its test.
 
 ## Items
 
@@ -168,3 +168,18 @@ when an application destroys a host or moves a control inside a callback). `F3`,
     `TestHighContrastHoveredFieldAgainstFocusedOne` records this as it is: a correction changes that clause. Not
     checked: whether a host ever marks a disabled box as hovered.
   - **First step**: a test on the resolved style, then a capture; only then a correction.
+
+- [ ] **F9 A `TabControl` destroyed inside its own page's paint is read afterwards.** Low. With `F2`.
+  - **Today, on `main` too**: `TabControl::Paint` paints the page, then the header divider (`PaintHeaderDivider`),
+    which reads the control. A page control whose own `Paint` destroys the whole `TabControl` (it removes the strip
+    from its parent) leaves a read of freed memory there, with or without a drag. Shown by a worker of the lifted tab
+    picture on 23 December 2026 under the sanitizer (the read is in `GetBounds`, under `GetContentRect`,
+    `GetHeaderDividerRect` and `PaintHeaderDivider`).
+  - **Correction**: the part 2 branch added a lifetime test after the divider, for the lifted picture; move it before
+    the divider, and return there when the control is gone. One line.
+  - **Test**: a page control whose `Paint` removes the strip from its parent in the middle of a frame, on an embedded
+    view, under the sanitizer; fails before, passes after. The worker wrote it and took it out because it cannot pass
+    before the correction (`TestTabLiftedPicturePagePaintRemovesTheStrip` in its notes); write it again from this
+    description.
+  - **To check first**: what else of a container reads itself after its children are painted (the `Panel`'s own paint
+    survived in the worker's run; other containers are not read).
