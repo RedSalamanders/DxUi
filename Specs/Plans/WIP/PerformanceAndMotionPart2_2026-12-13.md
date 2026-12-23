@@ -2247,6 +2247,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
 - [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
   transition and of a `StackPanel` glide.
+  - Two of them exist since: the frozen frames of a page transition and of a `StackPanel` glide are the tiles `PageHost
+    / Transition` and `StackPanel / Mid glide`. The `Grid`'s and the `Tree`'s edge fades, and a look at the hairlines
+    at 150 and 175%, are with a worker since the night of 23 December 2026, with the half-way pictures of this plan's
+    own motions; that worker is to say whether the gallery's capture (a window's own bitmap, never the desktop) can
+    show the DWM menu backdrop and a live blur at all.
 - [ ] The window-host motion catalog outgrows the time a test may take. The suite `Animation` runs every row of
   the control motion catalog on a real window host in three tests, one per theme
   (`TestControlMotionCatalogOnWindowHostLight`, `Dark`, `HighContrast`), and the runner ends a test after 300 s.
@@ -3821,18 +3826,71 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 permission. Reworded by the fourth worker, in two commits; two sentences are still false or too strong
                 (the third review, below). Reconciled on 23 December 2026: the two sentences left were corrected
                 (`4d9bb3aad`).
-              - [ ] Low, NEW: a control can end ON the host it joins without the rest of its join (the count of
+              - [x] Low, NEW: a control can end ON the host it joins without the rest of its join (the count of
                 controls whose hit testing the host cannot see, the preparation marks, the measure invalidation) when
                 its pending tick request runs application code that takes its container out and back. The count and the
                 marks are to come first, the tick request last. Not made by the fourth worker: its test of the order
                 passed on the unchanged code, in one case only. The third review reads the same gap when the host left
                 dies after the arrival (below).
+                - [x] Corrected by a worker and picked onto this branch on 23 December 2026 (`f63d7d41e`, "Finish a
+                  control's join to its host before its tick request"): in `Control::PropagateHost` the count and the
+                  marks come first, then the measure and the layout requests, and the tick request last. The fault
+                  takes two nested requests: a request of the control's join takes its container out, and a request
+                  made while the control leaves puts the container back; the control never left, so no second join
+                  runs, and the first one was marked superseded and stopped after its tick request. Taken out and back
+                  one after the other, the nested join is a whole new one and nothing is missing, which is why the
+                  earlier test passed on the unchanged code. Read by the conductor in the worker's log: on the code
+                  before, the new test `TestJoinIsWholeWhenThePanelIsOutAndBack` (every pair of requests; the count,
+                  the layout, the content's preparation and the tick) fails by name at requests 3 and 2, with 1 control
+                  counted for hit testing instead of 2, no layout and no preparation. The third review's gap (the host
+                  left dies after the arrival) was closed before, by `dc96306b2`; its test still passes. An independent
+                  review by reading (the same day) found nothing to correct in this commit: no step after the last one
+                  that runs application code reads anything, and an ordinary join asks for the same requests (on a
+                  native host only the order of the schedule change and of the repaint request changes). The
+                  conductor's own run on `ad8b16632` in Debug, in the night of 23 to 24 December 2026, with four
+                  workers and a proof round building: the seven quick checks pass; `NewControls`, `Animation`,
+                  `EditorControls` and `Rendering` pass whole; `Control` stopped at
+                  `TestButtonPreparedIconTextLayoutMatchesDrawTextW`, which is known to fail under load and passed
+                  three times of three alone afterwards, so the rest of `Control` is owed to the next run; the embedded
+                  groups of the host changes, of the page transitions, of reduced motion, of the control motion
+                  catalog, of unseen motion, of the animation request and of the tab reorder glide end with no failed
+                  line. Release and the sanitizer: at the final round.
               - [ ] Low, NEW: the branch "it stays on the host it was leaving" gives back the visual preparation and
                 one tick, not the caret clock nor a rich title tooltip, and no test reaches it. An override that
                 swallows the re-entrant "no host" call keeps a pointer to the destroyed host, which that branch then
                 reads. The caret is given back by the fourth worker and a test reaches the branch; the rich title
                 tooltip is not given back (its text and its owner are erased by then); the override that swallows the
                 detach is not made.
+                - [x] The override that keeps the detach, corrected by a worker and picked onto this branch on 23
+                  December 2026 (`b06edd2f2`, under the conductor's subject "Take a control off a destroyed host past
+                  an override that keeps its detach"; the worker's own subject said the title is given back, which it
+                  is not): where an override returned and its control still names the host that is being destroyed, the
+                  library runs its own base step past the override, for the control it was releasing and for that
+                  control's logical children (`TakeOffHost`, `TakeChildrenOffHost` in `Detail::ReleaseHostChanges`,
+                  which only a host's destructor calls). Read by the conductor in the worker's logs: on the code
+                  before, `TestHostGoesWithAControlsKeptDetach` and `TestHostGoesWithAPanelsKeptDetach` each end on a
+                  heap-use-after-free under the sanitizer, in `ControlHost::AddScheduleRequest` reached from the branch
+                  that stays. The conductor's own run on `ad8b16632` is recorded with the join's order (`W5.14`, the
+                  low faults of the host change).
+                - [x] The rich title tooltip is not given back, and that is now stated: its text and its owner are
+                  erased once the control's own leaving has reached the host, the title stays closed when the control
+                  is put back, and the pointer's next move over the titled element asks for it again; a container put
+                  back before its child's own leaving has begun closes nothing.
+                  `TestRichTitlePutBackAsItLeavesIsClosed` holds it; it passes on the code before (a record of the
+                  behaviour, not a correction).
+                - [ ] An independent review by reading (23 December 2026, nothing built or run) said "integrate after
+                  corrections"; it found no fault of the first rank and no change of any drawing. Its two cases where a
+                  kept detach still leaves a control naming the destroyed host: a walking container that keeps the call
+                  and is reached by no logical child walk (the content of a collapsed `Expander`, which reports no
+                  logical child), and a keeper below a control that passed the call on. Neither is new with the commit:
+                  both fail the same way without it. The specification and the fragment said more than the code does:
+                  narrowed by the conductor the same night (`06ac93e8e`), with the limit of the rich title's sentence.
+                  The two cases are with a worker since that night. The review's other point (library overrides that
+                  read the control after their base call) is `F2` of the plan of older faults already.
+                - Found by the worker, by reading, older: a control in the tree whose override keeps an ORDINARY detach
+                  still names its host after that host's own end (`ControlHost::Detach` goes through the same virtual
+                  call). It breaks the upgrade guide's "Pass the call to the base each time"; to log in the plan of
+                  older faults with what the worker on the two cases leaves.
               - [x] Low, OLDER: `ControlHost::SetRoot` is not protected when the host is destroyed while the new root
                 joins; the library overrides that read the control after their base call (the earlier review's point,
                 now verified by reading: `ColorPicker`, `ProgressBar`, and the sites of `TagPicker`, `MenuBar`,
@@ -4437,7 +4495,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             landing tick) has no test in the landing under the theme, and no temporary fault removed it. Done by the
             fourth worker: the landing test also runs with the theme turned to `Reduce`, by a direct call and through
             the host, and two temporary faults that remove the term fail it.
-          - [ ] Low: counted while nothing is seen to move: a chevron whose spring is past its end, the
+          - [x] Low: counted while nothing is seen to move: a chevron whose spring is past its end, the
             `ThroughputGraph` before its early returns, a connected element whose two rectangles are equal, a fully
             transparent outgoing page. Style work done only for the counter while a wash is in flight: `Button::Paint`
             resolves a whole style, `RadioButton::Paint` one more, `Toggle::Paint` samples its place twice. The four
@@ -4445,6 +4503,25 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             `Toggle` are as they were, and the `Button` now resolves its second style at every paint of a press in
             flight under full motion (before, only for a style that offsets its text), which is what lets its first
             press frame count.
+            - [x] The style work, corrected by a worker and picked onto this branch on 23 December 2026 (`ceffa825d`,
+              "Resolve no style only to count a motion"). A new diagnostic counter, `frame.styleResolutions`, counts
+              the `Button`, `Toggle`, `Checkbox` and `RadioButton` styles resolved from the theme. Styles resolved by
+              one paint, before and after: a `Button`'s first press frame 2 and 1, its press in flight 5 and 4; a
+              `RadioButton`'s first hover frame 2 and 1, its hover in flight 3 and 2, its first press frame 2 and 1,
+              its press in flight 5 and 4; the `Toggle` resolved none too many and now samples its place once (by
+              reading: no counter shows a sampling). The ends come from `kButtonPressedTextOffsetDip` and
+              `RadioButtonDotDiameterDip`, which the theme's resolvers use too. `TestPaintResolvesNoStyleForTheCounter`
+              (the reduced motion group) fails on the code before; its `Toggle` cases pass either way.
+              `motionOffsetPaints` is the same in the 18 paints the worker compared. The drawing is the same: every
+              enabled pressed look of the `Button`'s resolver offsets its text by the one constant on both axes
+              (checked by the conductor in its five branches, and by the independent review, which also found that no
+              theme, density, scale or setting of a control reaches it). The conductor's follow-up (`06ac93e8e`): the
+              rest size of an unselected `RadioButton`'s dot, which the counter alone reads, is the style's default
+              again, as the resolver gave it; the worker's 0 counted one more paint at the first frame of a deselection
+              made while a hover or a press fades. Left as it is: under refused movements `RadioButton::Paint` resolves
+              two styles for the dot's size, which the drawing uses. No test runs on a native window host: all are on
+              the embedded host. The conductor's own run on `ad8b16632` is recorded with the join's order (`W5.14`, the
+              low faults of the host change).
           - [x] Low, the texts: the performance specification's "the tests fail on any other figure" is false while the
             count is checked as "at most"; the fragment's "an application that counts ticks sees one fewer per animated
             page change" holds only when nothing else moves, and it does not say that the call that lands a page change
@@ -5329,7 +5406,23 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         one test for a cause that is not the picture (the hovered fields' colour in High Contrast, recorded with that
         item) and passes whole on `107931646`. Release and the sanitizer are owed at the final round. Its travel to the
         slot at a drop or a cancel is ON THIS BRANCH since 23 December 2026 (below); the two gallery tiles with the
-        design system page are with a worker since that day.
+        design system page are ON THIS BRANCH since that day too (below).
+        - [x] The gallery tiles and the design system entry (`838bd528a`, `ad8b16632`), built by a worker and picked
+          onto this branch on 23 December 2026: the tiles `TabControl / Reorder drag` and `TabControl / Reorder drag
+          (right to left)`, each captured in a window of its own and placed last on the sheet, so that no earlier tile
+          moves; the test `TestGalleryDraggedTabTiles` in `Rendering` (Light and High Contrast, both directions, 100
+          and 150%: two captures equal in every pixel, the gap in the strip's colour, a shadow beside the picture in
+          Light and none in High Contrast, a square corner in High Contrast); and the design system's "Reorder" entry
+          rewritten (it said that a drag shows the tab in its target slot, which is no longer true). No change under
+          `src`. The worker's runs: the whole `Rendering` suite in Debug passes; every tile of the gallery captured
+          twice in Release, in five themes at 100 and 150%: 1,000 of 1,000 identical; the `TabControl` tiles twice in
+          Debug from 100 to 200%: 75 of 75. Looked at by the conductor: the eight pictures (the lifted tab over the
+          next one, the gap, the passed tab in the first place; rounded corners, a thin border and a soft shadow in
+          Light; square corners and a full border in High Contrast), and the entry against the specification. Not shown
+          able to fail: the new test under a temporary fault. Seen, older: in the gallery's High Contrast theme the
+          border `383838` on black is faint (the colour that theme derives for every border). Open: the sanitizer and
+          Release at the final round, and the publishing at the close. The conductor's own run on `ad8b16632` is
+          recorded with the join's order (`W5.14`, the low faults of the host change).
         - [x] The travel (nine commits: `ea788dcd1`, `1f3295d08`, `08080a010`, `b5814f78f`, `71dcfa9f9`, `25f647793`,
           `c7076d047`, `2bac655c9`, `66f4e283a`): at a drop or a cancel the picture travels along the strip from where
           it was let go to the tab's slot under `spring.spatial`, then is released; after Escape, a lost capture or
