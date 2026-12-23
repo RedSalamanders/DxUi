@@ -12832,7 +12832,7 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
     InvalidateHeaderBand(host);
 }
 
-void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
+void TabControl::InvalidateHeaderBand(ControlHost& host) const noexcept
 {
     // W5.9: a drag's slot change moves tabs within the header strip only: the strip, with the selected tab's attach fill below
     // it and the focus ring's reach around it, is repainted, never the page under it. The strip clips its titles, and the
@@ -13181,6 +13181,21 @@ const TabControl::LiftedTab* TabControl::GetShownLiftedTab() const noexcept
         return nullptr;
     const TabItem& tab = _tabs[_selectedIndex.value()];
     return tab.visible && static_cast<uint32_t>(tab.id) == lifted->tabId ? lifted : nullptr;
+}
+
+const TabControl::LiftedTab* TabControl::GetDrawableLiftedTab(const ControlHost& host) const noexcept
+{
+    const LiftedTab* const lifted = GetShownLiftedTab();
+    ID2D1DeviceContext* const dc  = host.GetDeviceContext();
+    if (! lifted || ! dc)
+        return nullptr;
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    dc->GetDevice(device.put());
+    const ThemePalette& theme = host.GetTheme();
+    return device.get() == lifted->device.get() && lifted->dpi == host.GetDpi() && lifted->highContrast == theme.highContrast &&
+                   SameTabPageThemeMark(lifted->theme, LiftedTabThemeMark(theme))
+               ? lifted
+               : nullptr;
 }
 
 void TabControl::TickLiftedTab(ControlHost& host) noexcept
@@ -13537,20 +13552,11 @@ void TabControl::Paint(ControlHost& host) const
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
         indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
     // The dragged tab's picture, made for this device, scale and theme and with the tab's selected look. One that no longer
-    // matches is released, and this frame draws the tab in its slot.
-    const LiftedTab* lifted = GetShownLiftedTab();
-    if (_motion && _motion->lifted && _motion->lifted->shot.bitmap)
-    {
-        const LiftedTab& made = *_motion->lifted;
-        wil::com_ptr_nothrow<ID2D1Device> device;
-        dc->GetDevice(device.put());
-        if (! lifted || device.get() != made.device.get() || made.dpi != host.GetDpi() || made.highContrast != theme.highContrast ||
-            ! SameTabPageThemeMark(made.theme, LiftedTabThemeMark(theme)))
-        {
-            _motion->lifted->ReleasePicture();
-            lifted = nullptr;
-        }
-    }
+    // matches is released, and this frame draws the tab in its slot. Only whether there is one is kept: the page's controls are
+    // painted before the picture is drawn, and their Paint can end the drag or release the picture.
+    const bool lifted = GetDrawableLiftedTab(host) != nullptr;
+    if (! lifted && _motion && _motion->lifted && _motion->lifted->shot.bitmap)
+        _motion->lifted->ReleasePicture();
     // A picture released here, by a lost device or by a hidden window comes back with a still pointer: the next tick makes it.
     if (! lifted && CanMakeLiftedPicture(host))
         host.RequestAnimation(*this);
@@ -13771,18 +13777,28 @@ void TabControl::Paint(ControlHost& host) const
     }
 
     // W5.4: during a page change's fade the page area is its picture under the page that arrives.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (! PaintPageFade(host))
         Panel::Paint(host);
     PaintHeaderDivider(host);
+    if (! lifted || lifetime.expired())
+        return;
 
     // The lifted tab is above every tab, the ring and the lines, inside the strip's viewport: it covers no overflow button and no
-    // pixel of the page.
-    if (lifted)
+    // pixel of the page. The page's paint may have released the picture, or made another one: the one there now is drawn, when
+    // it matches the device, the scale and the theme as they are now and this paint's context is still the host's.
+    if (const LiftedTab* const shown = GetDrawableLiftedTab(host); shown && host.GetDeviceContext() == dc)
     {
         const PaintExtentAccess::HostScaleScope hostScale(host); // the picture is at the surface's DPI (W5.13)
-        const float offset    = lifted->DrawnOffsetDip(glideScale);
-        const D2D1_RECT_F& at = lifted->shot.rectDip;
-        PageTransitionAccess::DrawSnapshot(*dc, *lifted->shot.bitmap, D2D1::RectF(at.left + offset, at.top, at.right + offset, at.bottom), 1.0f, clipRect);
+        const float offset    = shown->DrawnOffsetDip(glideScale);
+        const D2D1_RECT_F& at = shown->shot.rectDip;
+        PageTransitionAccess::DrawSnapshot(*dc, *shown->shot.bitmap, D2D1::RectF(at.left + offset, at.top, at.right + offset, at.bottom), 1.0f, clipRect);
+    }
+    else if (GetHost() == &host)
+    {
+        // This frame shows the gap alone: the next one paints the strip as it is then, the tab in its slot where the drag goes
+        // on, and asks the tick that makes the picture again.
+        InvalidateHeaderBand(host);
     }
 }
 

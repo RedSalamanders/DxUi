@@ -2188,6 +2188,125 @@ inline void TestTabLiftedPictureSecondPressEndsTheDrag(GraphicsFixture& gpu)
     TestTabLiftedPictureSecondPressEndsTheDrag(gpu, 0u); // the dragged tab, at the slot the strip shows it in
 }
 
+// ---- The page's paint ends the drag or drops its picture ------------------------------------------------------------------------
+// A control of the dragged tab's page whose Paint runs the application's code once.
+class PagePaintAction final : public DxUi::Panel
+{
+public:
+    using Action = void (*)(TabView&);
+
+    PagePaintAction()                                  = default;
+    PagePaintAction(const PagePaintAction&)            = delete;
+    PagePaintAction& operator=(const PagePaintAction&) = delete;
+    PagePaintAction(PagePaintAction&&)                 = delete;
+    PagePaintAction& operator=(PagePaintAction&&)      = delete;
+    ~PagePaintAction() override                        = default;
+
+    void Arm(TabView& view, Action action) noexcept
+    {
+        _view   = &view;
+        _action = action;
+    }
+    void Paint(DxUi::ControlHost&) const override
+    {
+        // Nothing of this control is read after the action, which may destroy it.
+        if (const Action action = std::exchange(_action, nullptr))
+            action(*_view);
+    }
+
+private:
+    TabView* _view         = nullptr;
+    mutable Action _action = nullptr;
+};
+
+enum class PagePaintLeaves : uint8_t
+{
+    NoDrag,     // the drag ended with its picture
+    ItsPicture, // the drag goes on and its picture is made again
+};
+
+// `action` runs while the page is painted, in a whole frame of a drag that shows its picture: after the strip is painted and before
+// the picture is drawn. The frame ends, draws nothing that was freed and holds no picture; it asks another frame, which shows,
+// pixel for pixel, what a view shows where the same is done between two frames (without a drag, where the drag ended).
+inline void TestTabLiftedPicturePagePaint(GraphicsFixture& gpu, const char* what, PagePaintAction::Action action, PagePaintLeaves leaves)
+{
+    const auto check = [what](bool ok, const char* text) { Check(ok, std::format("tab lifted picture page paint ({}): {}", what, text).c_str()); };
+    TabView view(gpu);
+    auto* const hook = static_cast<DxUi::Panel*>(view.tabs->GetSelectedPage())->AddChild<PagePaintAction>();
+    hook->SetBounds(D2D1::RectF(200.0f, 70.0f, 220.0f, 90.0f));
+    view.Frame();
+    view.Settle();
+    view.Start(0u);
+    view.Move(view.Past(1u));
+    view.Settle();
+    const uint64_t held = LiftedBytes(view);
+    check(held != 0u && ! view.TickRequested(), "a drag at rest with its picture");
+
+    hook->Arm(view, action);
+    view.view.MarkDirty();
+    // The frame verifier paints a frame's scene again, which this frame's own paint has changed: off for this frame alone.
+    const bool verifies = DxUi::Detail::GetPaintRegionVerificationForTest();
+    DxUi::Detail::SetPaintRegionVerificationForTest(false);
+    const HRESULT frame = view.view.Prepare(view.width, view.height, view.dpi);
+    DxUi::Detail::SetPaintRegionVerificationForTest(verifies);
+    view.view.SetVisible(true); // nothing for a view that is not hidden
+    const bool asksAnother = view.view.NeedsPreparation() || view.TickRequested();
+    std::cout << "tab lifted picture page paint (" << what << "): the frame returned " << std::hex << static_cast<uint32_t>(frame) << std::dec << ", "
+              << LiftedBytes(view) << " bytes held, asks another " << asksAnother << std::endl;
+    check(frame == S_OK || frame == E_ABORT, "the frame ends");
+    check(LiftedBytes(view) == 0u, "the picture is released in the frame");
+    check(asksAnother, "a frame without the tab is not the last one");
+    view.Frame();
+    view.Settle();
+    if (leaves == PagePaintLeaves::ItsPicture)
+    {
+        // The same change between two frames of the same drag.
+        TabView twin(gpu);
+        twin.Start(0u);
+        twin.Move(twin.Past(1u));
+        twin.Settle();
+        action(twin);
+        twin.view.MarkDirty();
+        twin.Frame();
+        twin.Settle();
+        check(LiftedBytes(view) == held && view.Pixels() == twin.Pixels(), "the next frames show the drag, its picture made again");
+        static_cast<void>(twin.tabs->OnMouseUp(twin.Host(), twin.At(twin.Past(1u)), false, 0u));
+        static_cast<void>(view.tabs->OnMouseUp(view.Host(), view.At(view.Past(1u)), false, 0u));
+        view.Settle();
+        check(view.Model() == L"Bravo,Alpha,Charlie,Delta", "the drop moves the tab");
+        return;
+    }
+    check(LiftedBytes(view) == 0u && ! view.TickRequested() && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs), "nothing of the drag is left");
+    // The same change in a view whose tab was pressed and let go.
+    TabView still(gpu);
+    static_cast<void>(still.tabs->OnMouseDown(still.Host(), still.At(still.Mid(0u)), false, 0u));
+    static_cast<void>(still.tabs->OnMouseUp(still.Host(), still.At(still.Mid(0u)), false, 0u));
+    still.Settle();
+    action(still);
+    still.view.SetVisible(true);
+    still.Frame();
+    still.Settle();
+    check(view.Pixels() == still.Pixels(), "the next frame shows the strip at rest");
+}
+inline void TestTabLiftedPicturePagePaintRetitles(GraphicsFixture& gpu)
+{
+    TestTabLiftedPicturePagePaint(gpu, "a tab retitled", [](TabView& v) { v.tabs->SetTabTitle(1u, L"Other"); }, PagePaintLeaves::NoDrag);
+}
+inline void TestTabLiftedPicturePagePaintTurnsReorderingOff(GraphicsFixture& gpu)
+{
+    TestTabLiftedPicturePagePaint(gpu, "reordering turned off", [](TabView& v) { v.tabs->SetTabReorderingEnabled(false); }, PagePaintLeaves::NoDrag);
+}
+inline void TestTabLiftedPicturePagePaintHidesTheView(GraphicsFixture& gpu)
+{
+    TestTabLiftedPicturePagePaint(gpu, "the view hidden", [](TabView& v) { v.view.SetVisible(false); }, PagePaintLeaves::NoDrag);
+}
+// The picture alone goes, as where a window is hidden: nothing else asks for a repaint.
+inline void TestTabLiftedPicturePagePaintDropsThePictures(GraphicsFixture& gpu)
+{
+    TestTabLiftedPicturePagePaint(
+        gpu, "the pictures dropped", [](TabView& v) { DxUi::PageTransitionAccess::LandUnseenPictures(v.Host()); }, PagePaintLeaves::ItsPicture);
+}
+
 // What a move repaints: nothing where the picture stays at the same device pixel, or at the strip's edge that already holds it;
 // without a picture (over the snapshot budget) nothing within the slot, and the drag previews and drops as before pictures.
 inline void TestTabLiftedPictureRepaintsOnlyWhatMoves(GraphicsFixture& gpu)
@@ -2417,6 +2536,10 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureEveryThemeColorMakesItAgain", &TestTabLiftedPictureEveryThemeColorMakesItAgain},
     {L"TestTabLiftedPictureAnotherTabSelected", &TestTabLiftedPictureAnotherTabSelected},
     {L"TestTabLiftedPictureSecondPressEndsTheDrag", &TestTabLiftedPictureSecondPressEndsTheDrag},
+    {L"TestTabLiftedPicturePagePaintRetitles", &TestTabLiftedPicturePagePaintRetitles},
+    {L"TestTabLiftedPicturePagePaintTurnsReorderingOff", &TestTabLiftedPicturePagePaintTurnsReorderingOff},
+    {L"TestTabLiftedPicturePagePaintHidesTheView", &TestTabLiftedPicturePagePaintHidesTheView},
+    {L"TestTabLiftedPicturePagePaintDropsThePictures", &TestTabLiftedPicturePagePaintDropsThePictures},
     {L"TestTabLiftedPictureRepaintsOnlyWhatMoves", &TestTabLiftedPictureRepaintsOnlyWhatMoves},
     {L"TestTabLiftedPictureNeverDraggedAndDestroyed", &TestTabLiftedPictureNeverDraggedAndDestroyed},
     {L"TestTabLiftedPictureHighContrast", &TestTabLiftedPictureHighContrast},

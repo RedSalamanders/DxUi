@@ -4041,7 +4041,7 @@ private:
     // Whether a tab of the strip glides now.
     [[nodiscard]] bool IsReorderGlideInFlight() const noexcept;
     // W5.9: repaints the header strip alone (with its attach fill and focus-ring reach), declared, never the page.
-    void InvalidateHeaderBand(ControlHost& host) noexcept;
+    void InvalidateHeaderBand(ControlHost& host) const noexcept;
     // W5.9: the auto-scroll of a reorder drag whose pointer rests at `x`: the signed change of the header scroll offset per
     // second (0 outside the edge zones or when the strip does not overflow).
     [[nodiscard]] float GetDragAutoScrollSpeed(float x) const noexcept;
@@ -4080,6 +4080,8 @@ private:
     bool ReleaseLiftedTab() noexcept;
     // The picture Paint draws, or null: none, or its tab is gone, hidden or not the selected one.
     [[nodiscard]] const LiftedTab* GetShownLiftedTab() const noexcept;
+    // The same picture, when it was made for the device, the scale and the theme the host draws with now.
+    [[nodiscard]] const LiftedTab* GetDrawableLiftedTab(const ControlHost& host) const noexcept;
     // Makes a picture again that was released during the drag; needs no further tick. Asks its repaint last.
     void TickLiftedTab(ControlHost& host) noexcept;
     // What the picture holds; a tab's title and close button, at its slot.
