@@ -4576,7 +4576,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   (format, docs, plan anchors, motion, changelog), the suites `Theme`, `TextField` and `ComboBox`
                   whole, and the groups of the High Contrast colours and of the control motion catalog of the embedded
                   program, each with no failed line. What it leaves, each to tell the developer:
-                  - [ ] A LIMIT of the decision, found by the worker and verified by the conductor in the code: the
+                  - [x] A LIMIT of the decision, found by the worker and verified by the conductor in the code: the
                     palette draws the focus stroke in the selection colour only where that colour reads on the window
                     (4.5 to 1); else it takes the accent, and where the accent does not read either, the TEXT colour.
                     In such a theme a hovered field and a focused one have the same border again: a `TextField` still
@@ -4584,8 +4584,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                     `TagPicker`'s frame by nothing but the caret. The test says so palette by palette (equal exactly
                     there, different everywhere else). The four contrast themes that ship with Windows are not such
                     themes (read by the conductor from their files on this machine: the selection reads on the window
-                    at 6.8 to 11.8 to 1); a theme a user makes can be. To ask the developer: accept it, or show no
-                    hover in such a theme.
+                    at 6.8 to 11.8 to 1); a theme a user makes can be. Decided by the developer on 23 December 2026
+                    ("Yes, accept it"): in such a theme hover and focus may look alike; the specification says it and
+                    the test records it; nothing more is built.
                   - The worker's choice: a box that is focused AND hovered keeps the focus stroke on its field, and its
                     drop button's border (with the Window box's split line) takes the text colour.
                   - As before the follow-up: a focused `TextField` and an editor drawn without a border show no hover
