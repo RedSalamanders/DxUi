@@ -907,6 +907,82 @@ constexpr D2D1_SIZE_F kGalleryHeldPickerSizeDip{184.0f, 60.0f};
     return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldPickerSizeDip, withEnds, build, LeaveGalleryAsBuilt, focus);
 }
 
+// A Tree of plain rows, one below the other.
+class GalleryRowsTreeModel final : public ITreeModel
+{
+public:
+    explicit GalleryRowsTreeModel(size_t rows) noexcept : _rows(rows)
+    {
+    }
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return _rows;
+    }
+    void GetVisibleItem(size_t visibleIndex, TreeItemData& outItem) const override
+    {
+        outItem.id       = visibleIndex + 1u;
+        outItem.text     = std::format(L"Folder {}", visibleIndex + 1u);
+        outItem.iconText = L"F";
+    }
+
+private:
+    size_t _rows;
+};
+constexpr D2D1_SIZE_F kGalleryHeldTreeSizeDip{184.0f, 120.0f};
+constexpr D2D1_RECT_F kGalleryHeldTreeBounds{0.0f, 0.0f, kGalleryHeldTreeSizeDip.width, kGalleryHeldTreeSizeDip.height};
+
+// A place in a Tree's row with nothing but its fill.
+[[nodiscard]] D2D1_POINT_2F GalleryTreeRowFillPoint(const Tree& tree, const WindowHost& host, size_t row)
+{
+    const D2D1_RECT_F rect = tree.GetItemLayoutMetrics(host, row).rowRect;
+    return D2D1::Point2F(140.0f, (rect.top + rect.bottom) * 0.5f);
+}
+
+// The pointer comes onto a Tree's row: its fill.
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldTreeHoverForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kRow = 1u;
+    GalleryRowsTreeModel model(4u);
+    Tree* tree       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        tree = root.AddChild<Tree>();
+        tree->SetBounds(kGalleryHeldTreeBounds);
+        tree->SetModel(&model);
+    };
+    const auto hover = [&](WindowHost& host)
+    {
+        const D2D1_POINT_2F fill = GalleryTreeRowFillPoint(*tree, host, kRow);
+        MoveGalleryPointer(host, fill);
+        Require(tree->IsHovered(), "the pointer hovers the gallery's Tree");
+        return std::vector<GalleryMotionPoint>{{.name = "fill", .dip = fill}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, withEnds, build, LeaveGalleryAsBuilt, hover);
+}
+
+// A Tree's selection passes from one row to another: their fills and texts.
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldTreeSelectionForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kLeftRow    = 0u;
+    constexpr size_t kReachedRow = 2u;
+    GalleryRowsTreeModel model(4u);
+    Tree* tree       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        tree = root.AddChild<Tree>();
+        tree->SetBounds(kGalleryHeldTreeBounds);
+        tree->SetModel(&model);
+        tree->SetSelectedItemId(kLeftRow + 1u);
+    };
+    const auto select = [&](WindowHost& host)
+    {
+        tree->SetSelectedItemId(kReachedRow + 1u);
+        return std::vector<GalleryMotionPoint>{{.name = "row left", .dip = GalleryTreeRowFillPoint(*tree, host, kLeftRow)},
+                                               {.name = "row reached", .dip = GalleryTreeRowFillPoint(*tree, host, kReachedRow)}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, withEnds, build, LeaveGalleryAsBuilt, select);
+}
+
 // The tiles, in the order of the sheet. A size is a multiple of 4 DIP, a whole number of pixels at every scale the gallery
 // renders, and at least 4 DIP less each way than the tile gives its content (GalleryFlow::Next), so it is placed on one too.
 struct GalleryHeldMotionTile
@@ -920,6 +996,8 @@ constexpr std::array kGalleryHeldMotionTiles = {
     GalleryHeldMotionTile{L"ComboBox / Hover (half way)", kGalleryHeldFieldSizeDip, 96.0f, &CaptureHeldComboHoverForGallery},
     GalleryHeldMotionTile{L"ComboBox / List highlight (half way)", kGalleryHeldListSizeDip, 236.0f, &CaptureHeldComboHighlightForGallery},
     GalleryHeldMotionTile{L"TagPicker / Focus frame (half way)", kGalleryHeldPickerSizeDip, 112.0f, &CaptureHeldTagPickerFocusForGallery},
+    GalleryHeldMotionTile{L"Tree / Row hover (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeHoverForGallery},
+    GalleryHeldMotionTile{L"Tree / Selection (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeSelectionForGallery},
 };
 
 struct GalleryMenuCaptures
