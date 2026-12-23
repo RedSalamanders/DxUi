@@ -44,6 +44,61 @@ inline void Step(Scene& scene, uint64_t ms)
     Frame(scene, "High Contrast color frame");
 }
 
+// The motion probe installed for one scope.
+struct StartRecorder final
+{
+    DxUi::Detail::MotionProbe probe{};
+    DxUi::Detail::MotionProbe* previous            = DxUi::Detail::InstallMotionProbe(&probe);
+    StartRecorder()                                = default;
+    StartRecorder(const StartRecorder&)            = delete;
+    StartRecorder& operator=(const StartRecorder&) = delete;
+    StartRecorder(StartRecorder&&)                 = delete;
+    StartRecorder& operator=(StartRecorder&&)      = delete;
+    ~StartRecorder()
+    {
+        static_cast<void>(DxUi::Detail::InstallMotionProbe(previous));
+    }
+
+    // Whether `control` started exactly `count` travels, each its own and under `token`.
+    [[nodiscard]] bool Travels(const DxUi::Control& control, size_t count, MotionToken token) const
+    {
+        if (probe.CountFor(control) != count)
+            return false;
+        for (size_t index = 0u; index < count; ++index)
+        {
+            const auto* const start = NthStartFor(probe, control, index);
+            if (! start || start->token != token)
+                return false;
+        }
+        return true;
+    }
+};
+
+// The release of a press that checks its row's control: its travels start on spring.control with their colors at their end
+// from the first frame, and the press wash lands with them.
+[[nodiscard]] inline bool ReleaseStartsItsTravels(Scene& scene, const Row& themed, GraphicsFixture& gpu)
+{
+    StartRecorder record;
+    themed.apply(scene, false);
+    const size_t started = record.probe.CountFor(*scene.control);
+    const size_t landed  = record.probe.CountFor(*scene.control, true);
+    const bool own       = record.Travels(*scene.control, themed.releaseStarts, MotionToken::SpringControl);
+    const auto first     = Capture(scene, gpu);
+    Step(scene, 16u);
+    Step(scene, 48u);
+    const auto middle = Capture(scene, gpu);
+    Settle(scene, 1'000u);
+    const auto end         = Capture(scene, gpu);
+    const size_t firstOdd  = FlatColorsNotIn(first, end, gpu.width);
+    const size_t middleOdd = FlatColorsNotIn(middle, end, gpu.width);
+    const bool held        = own && landed == themed.landings && firstOdd == 0u && middleOdd == 0u && first != end && middle != end;
+    if (! held)
+        std::cout << "  release \"" << themed.name << "\": " << started << " starts, not " << themed.releaseStarts << " on spring.control (" << own << "); "
+                  << landed << " landings, not " << themed.landings << "; colors not of its end: first frame " << firstOdd << ", middle frame " << middleOdd
+                  << "; travelling " << (middle != end) << '\n';
+    return held;
+}
+
 // Every wash of the catalog under full motion: the first frame, one in the middle and the last hold the same pixels.
 inline bool TestWashesLand(GraphicsFixture& gpu)
 {
@@ -61,8 +116,13 @@ inline bool TestWashesLand(GraphicsFixture& gpu)
         const auto before = Capture(scene, gpu);
         for (const bool on : {true, false})
         {
+            // A release that checks its control starts the check's travel, which moves here too, while the press wash lands.
             if (! on && row.releaseStarts != 0u)
-                break;
+            {
+                if (! ReleaseStartsItsTravels(scene, themed, gpu))
+                    ++failed;
+                continue;
+            }
             const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
             themed.apply(scene, on);
             const auto atOnce = Capture(scene, gpu);
@@ -103,7 +163,14 @@ inline bool TestTravelsCarryEndColors(GraphicsFixture& gpu)
         for (const bool on : {true, false})
         {
             const auto before = Capture(scene, gpu);
+            StartRecorder record;
             themed.apply(scene, on);
+            if (! record.Travels(*scene.control, themed.starts, themed.token))
+            {
+                std::cout << "  travel \"" << row.name << (on ? "\" on" : "\" off") << ": " << record.probe.CountFor(*scene.control) << " starts, not "
+                          << themed.starts << " of the control's own under its token\n";
+                ++failed;
+            }
             const auto first = Capture(scene, gpu);
             Step(scene, 16u);
             Step(scene, 48u);
@@ -168,6 +235,98 @@ inline bool TestThemeTurn(GraphicsFixture& gpu, bool checked, bool reduce)
     std::cout << "High Contrast arriving in flight (" << (checked ? "checked" : "washes") << (reduce ? ", Reduce" : "") << "): " << rows << " rows, " << failed
               << " failed\n";
     return failed == 0u && rows >= (checked ? 4u : 15u);
+}
+
+// High Contrast leaving while a travel is in flight: the colors it carries follow its progress again. The frame after the turn
+// and every later one hold the pixels of the same travel that ran in Light throughout, so its place is unbroken too.
+inline bool TestThemeTurnAway(GraphicsFixture& gpu)
+{
+    size_t failed = 0u;
+    size_t rows   = 0u;
+    for (const Row& row : kRows)
+    {
+        if (! row.travelCarriesColors)
+            continue;
+        ++rows;
+        Row themed   = row;
+        themed.theme = CatalogTheme::HighContrast;
+        Scene turning;
+        Build(turning, themed, gpu);
+        Scene light;
+        Build(light, row, gpu);
+        Scene contrast;
+        Build(contrast, themed, gpu);
+        themed.apply(contrast, true);
+        Settle(contrast, 1'000u);
+        const auto contrastEnd = Capture(contrast, gpu);
+        themed.apply(turning, true);
+        row.apply(light, true);
+        for (const uint64_t ms : {16u, 32u})
+        {
+            Step(turning, ms);
+            Step(light, ms);
+        }
+        const size_t oddBefore = FlatColorsNotIn(Capture(turning, gpu), contrastEnd, gpu.width);
+        StartRecorder record;
+        turning.theme = CatalogTheme::Light;
+        SetReducedMotion(turning, false);
+        const auto turned          = Capture(turning, gpu);
+        const auto lightMiddle     = Capture(light, gpu);
+        const size_t startedAtTurn = record.probe.CountFor(*turning.control);
+        bool unbroken              = turned == lightMiddle;
+        for (size_t frame = 0u; frame < 2u; ++frame)
+        {
+            Step(turning, 16u);
+            Step(light, 16u);
+            unbroken = Capture(turning, gpu) == Capture(light, gpu) && unbroken;
+        }
+        Settle(turning, 1'000u);
+        Settle(light, 1'000u);
+        const auto lightEnd  = Capture(light, gpu);
+        unbroken             = Capture(turning, gpu) == lightEnd && unbroken;
+        const size_t between = FlatColorsNotIn(turned, lightEnd, gpu.width);
+        const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+        for (size_t frame = 0u; frame < 10u; ++frame)
+            Step(turning, 16u);
+        const uint64_t ticked = DxUi::Detail::Work().frame.tickCalls - ticks;
+        if (oddBefore != 0u || ! unbroken || between == 0u || startedAtTurn != 0u || ticked != 0u)
+        {
+            std::cout << "  theme turn away \"" << row.name << "\": colors not of its end before the turn " << oddBefore << ", the travel as in Light "
+                      << unbroken << ", colors in between after the turn " << between << ", starts at the turn " << startedAtTurn
+                      << ", ticks after the landing " << ticked << '\n';
+            ++failed;
+        }
+    }
+    std::cout << "High Contrast leaving in flight: " << rows << " rows, " << failed << " failed\n";
+    return failed == 0u && rows == 5u;
+}
+
+// A wash that lands at once still declares its repaint, as under full motion in Light: one hover, one press and its release
+// over a Toggle each paint on the next frame, which nothing else asks for.
+inline bool TestWashesDeclareTheirRepaint(GraphicsFixture& gpu)
+{
+    size_t unpainted = 0u;
+    for (const CatalogTheme theme : {CatalogTheme::Light, CatalogTheme::HighContrast})
+    {
+        Scene scene;
+        Build(scene, Row{"Toggle repaint", MotionToken::SpringMicro, Make<DxUi::Toggle>, None, nullptr, 1u, theme}, gpu);
+        const auto change = [&](const char* what, auto&& apply)
+        {
+            const DxUi::Detail::WorkCounterScope counted;
+            apply();
+            Step(scene, 16u);
+            if (counted.Delta().frame.pixelsPainted == 0u)
+            {
+                std::cout << "  repaint in theme " << static_cast<int>(theme) << ": the " << what << " painted nothing\n";
+                ++unpainted;
+            }
+            Settle(scene, 1'000u);
+        };
+        change("hover", [&] { Hover(scene, true); });
+        change("press", [&] { Press(scene, true); });
+        change("release", [&] { Press(scene, false); });
+    }
+    return unpainted == 0u;
 }
 
 // A whole picture still fades: a control's opacity is part way in the middle frame.
@@ -238,12 +397,16 @@ inline void RunAll(GraphicsFixture& gpu)
     const bool travels = TestTravelsCarryEndColors(gpu);
     const bool checked = TestThemeTurn(gpu, true, false);
     const bool reduced = TestThemeTurn(gpu, true, true);
+    const bool away    = TestThemeTurnAway(gpu);
+    const bool declare = TestWashesDeclareTheirRepaint(gpu);
     Check(TestPicturesFade(gpu), "High Contrast: a whole picture still fades");
     Check(TestTooltipAndPageFade(gpu), "High Contrast: a tooltip and a page change still fade");
     Check(washes, "High Contrast: every state wash lands at once under full motion");
     Check(turned, "High Contrast arriving in flight: a wash is painted at its end and lands at the next tick");
     Check(travels, "High Contrast: a travel paints its colors at their end from its first frame");
     Check(checked && reduced, "High Contrast arriving in flight: the checked colors are painted at their end");
+    Check(away, "High Contrast leaving in flight: a travel gets its colors back for the rest of it");
+    Check(declare, "High Contrast: a wash that lands declares its repaint");
     std::cout << "PASS High Contrast shows no color between two system colors\n";
 }
 } // namespace HighContrastColorTests
