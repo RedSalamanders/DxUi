@@ -737,14 +737,25 @@ and the tab drag picture. Two items that edit the same source file do not run at
           In the conductor's run on `4eaa40e8c`, in Debug: `Tooltip`, `Accessibility`, `EditorControls` and `Tree`
           pass, the control motion (86 rows in three themes, 246 runs, 0 failed), unseen motion and animation request
           groups exit 0, and the quick checks pass.
-          - [ ] Found by the worker and by the review, new with the tooltip's fade: a fade already MOVING when an
+          - [x] Found by the worker and by the review, new with the tooltip's fade: a fade already MOVING when an
             embedded view loses its size is not landed (`EmbeddedHost::Prepare` with no size does not make the call
             that `SetVisible(false)` makes) and goes on at the next `Prepare` with a size; a tooltip still waiting to
-            show survives there too, as on `main`. In hand since 23 December 2026 (a worker).
+            show survives there too, as on `main`. Corrected on 23 December 2026 (`888d14717`, its texts `d04ef4ba9`):
+            at the change to no size, after `OnHidden` and its check, `EmbeddedHost::Prepare` lands a fade in flight
+            and tells the schedule. The tooltip still waiting to show is KEPT: a view of no size is paused, and a test
+            that `main` has too requires that show to survive the pause (`Embedded.Tests.AnimationRequest.h`), so
+            nothing older changes. The worker's test `TestTooltipFadeLandsWhenAViewLosesItsSize` (a show, a hide, a
+            hide with another tooltip waiting) fails by name on the code before, with the call removed, and with the
+            schedule notice alone removed (a later deadline then does not wake an application that did not read its
+            request). Not shown: that the call is made once and not at every preparation of no size (landing twice
+            changes nothing). The conductor read the whole change (7 lines of product code) in place of a second
+            review; its run on `d04ef4ba9`, in Debug: `Tooltip` passes, the control motion, unseen motion and animation
+            request groups exit 0, the quick checks pass.
           - Not shown able to fail, from the review: the test attaches no accessibility, so the guard on the
             accessibility reader could be removed with the test passing (by the review's reading that reader is not
             reached for a hidden view); and the test did not require the single landing of each change (asked of the
-            worker above).
+            worker above). The single landing is required since `888d14717`: one for the show and one for the hide,
+            none for new text, which moves nothing.
         - [x] The conductor's own build and runs (`3d54cb0fe`, 20 December 2026): the suites `Tooltip`,
           `Animation`, `Rendering` and `Embedded` pass whole in Debug and in Release. In Release the
           third frame of a fade at 60 Hz repaints the tooltip's 2,688 pixels of 12,000 in one rectangle
@@ -5232,8 +5243,47 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         catalog, reduced motion, unseen motion, the animation request and the page transitions); `Animation` failed on
         one test for a cause that is not the picture (the hovered fields' colour in High Contrast, recorded with that
         item) and passes whole on `107931646`. Release and the sanitizer are owed at the final round. Its travel to the
-        slot at a drop or a cancel is with a worker since 23 December 2026 (on `6a009882d`); the two gallery tiles with
-        the design system page are not started.
+        slot at a drop or a cancel is ON THIS BRANCH since 23 December 2026 (below); the two gallery tiles with the
+        design system page are with a worker since that day.
+        - [x] The travel (nine commits: `ea788dcd1`, `1f3295d08`, `08080a010`, `b5814f78f`, `71dcfa9f9`, `25f647793`,
+          `c7076d047`, `2bac655c9`, `66f4e283a`): at a drop or a cancel the picture travels along the strip from where
+          it was let go to the tab's slot under `spring.spatial`, then is released; after Escape, a lost capture or
+          reordering turned off it goes back to the slot the tab came from; under both forms of reduced motion it lands
+          at once. The reorder callback runs in the release's call, while the picture travels; a left press on the
+          strip lands the travel, then acts as a press. The worker's choices, told to the developer: the spring's
+          overshoot is kept (it passes the slot by 2 percent, 1 DIP on a travel of 98, and comes back, as the gliding
+          tabs do); a drop in place travels the short way from the pointer's place, and not at all when the picture is
+          under half a device pixel from its slot; reordering turned off in mid-drag travels back.
+        - An independent review by reading of the first four commits found no High fault and no unsafe read, and asked
+          three corrections, made by a second worker: the specification said the callback ran before the travel started
+          (it now says it runs while the picture travels); "ends in the call that hides the window" was not true of a
+          native hide (the text is exact now); and a probe kept a pointer to the travel's field after the picture's
+          release (the picture's destructor tells the probe to forget it; a test fails by name on the code before). The
+          conductor read the second worker's whole source change (a probe function, the destructor, one test access,
+          comments) in place of a second review.
+        - Proofs by the second worker: the picture is drawn where its rectangle is, at 96 and 144 DPI in both reading
+          directions, with the gap in its slot and a landing frame equal to a strip never dragged; the control can be
+          destroyed, or moved to another host, in the travel's own request, for the four call sites and five ends; in
+          High Contrast the edge is the border, square, with no shadow; the strip is final during the travel (the
+          pointer and UI Automation see the final order, a right press does not land the picture, a scroll carries it
+          with its slot); the control motion catalog holds the travel as a function of its own, in its three themes.
+          Temporary faults that fail by name: the draw removed, the travel removed (the catalog), a picture never
+          released, the paint counter not noted, a press that does not land it, another tab selected, a hidden window;
+          the lifetime test removed in each of the four functions gives a sanitizer report of a read after free, and
+          the same build without a fault gives none.
+        - [ ] Not shown able to fail: `TestTabTravelReducedMotionLandsAtOnce` passes with the travel absent (a guard);
+          "view hidden" in the test of the ends (with two releases removed the picture still went, by a path not
+          sought); no fault was tried against the High Contrast test or the "strip is final" clauses; a release one
+          frame early is seen by the catalog only; the lifetime faults were tried with the control destroyed, not moved
+          to another host. No test, from the review's list: a drop while the control is not seen or scrolled out in
+          flight, and a hide or a minimise of a real native window (the test calls the landing of unseen pictures
+          directly).
+        - The conductor's own run on `66f4e283a` in Debug on 23 December 2026, with three workers building: the seven
+          quick checks pass; the suites `NewControls`, `Control`, `Accessibility`, `Animation` and `Rendering` pass
+          whole; six groups of the embedded program end with exit 0 and no failed line (the tab reorder glide whole,
+          with the travel's tests; the control motion catalog, which prints "PASS the dropped tab's picture"; reduced
+          motion; unseen motion; the animation request; the page transitions). Release and the sanitizer are owed at
+          the final round.
       - [x] The picture, first worker (23 December 2026, one commit on its own branch, not picked): a retained picture
         of the dragged tab, opaque, with the popup's shadow baked into its bitmap, held to the strip's row and
         viewport, on whole device pixels; in High Contrast square corners, a full border and no shadow. A first
@@ -5316,8 +5366,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           stay its slot's; only private declarations are added. To tell the developer:
           `EmbeddedStatistics::pageSnapshotBytes` now also counts this picture, so a nonzero value no longer means that
           a page transition runs.
-      - [ ] Found by the second worker, this branch only, to correct with the travel: the picture a `TabControl` holds
-        while its page cross-fades is not counted in the embedded statistics.
+      - [x] Found by the second worker, this branch only, to correct with the travel: the picture a `TabControl` holds
+        while its page cross-fades is not counted in the embedded statistics. Corrected with the travel on 23 December
+        2026 (`ea788dcd1`): `EmbeddedStatistics::pageSnapshotBytes`, `retainedBitmaps` and `retainedBitmapBytes` count
+        it (140,800 bytes held and 0 counted, by the worker's test on the code before).
       - Found by the third worker, OLDER (the call order is on `main` too, read by the conductor): the header divider
         is painted after the page and before the lifetime test, so a page control whose paint destroys the whole
         `TabControl` is not survived, drag or not (a read of freed memory in its log). Not corrected here, by the
