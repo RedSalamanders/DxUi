@@ -606,7 +606,9 @@ void TestPerformanceFixturesAreDeterministicOnWindowHost()
 void TestReducedMotionGatesOnWindowFx11()
 {
     const auto check = [](bool passed, const std::string& what) { Require(passed, what.c_str()); };
-    ReducedMotionFx11::TestMotionOffsetPaintsCount(RunWindow(Fx11::kDefinition, Fx11::kVariants[0]), check);
+    const auto run   = [](const Definition& definition, const Variant& variant) { return RunWindow(definition, variant); };
+    ReducedMotionFx11::TestMotionOffsetPaintsCount(run(Fx11::kDefinition, Fx11::kVariants[0]), check);
+    ReducedMotionFx11::TestReducedFormsOverFx11(run, check);
 }
 
 // W3.1's frame-schedule gate on the window host: every window fixture ticks only due requesters and never takes the legacy

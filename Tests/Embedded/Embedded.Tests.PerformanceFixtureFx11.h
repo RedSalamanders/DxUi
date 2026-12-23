@@ -109,7 +109,14 @@ static_assert(kPhases.size() == kUnseen + 1u);
     return 1u + rateIndex * kTransitions + static_cast<size_t>(transition);
 }
 
-inline constexpr std::array kVariants{Variant{"default", 480u, 360u, 96.0f, false}};
+// The scene under the three forms of motion (MotionMode): "default" moves everything; "reduce" and "remove" turn the theme's
+// reduced motion on in the form of their name (Scene::Build). Every transition runs in each: under "remove" it lands in the
+// change's own frame, under "reduce" its colors and opacities fade.
+inline constexpr std::array kVariants{
+    Variant{"default", 480u, 360u, 96.0f, false},
+    Variant{"reduce", 480u, 360u, 96.0f, false},
+    Variant{"remove", 480u, 360u, 96.0f, false},
+};
 
 // A two-level tree: three folders of six items; the first folder starts collapsed. The delegate publishes every toggle
 // before it returns, so the Tree animates from the rows before the request to the rows after it.
@@ -208,6 +215,13 @@ class Scene final : public Scenario
 public:
     HRESULT Build(Context& context) override
     {
+        if (context.variant.name != "default")
+        {
+            DxUi::ThemePalette theme = context.controls.GetTheme();
+            theme.reducedMotion      = true;
+            theme.reducedMotionForm  = context.variant.name == "reduce" ? DxUi::MotionMode::Reduce : DxUi::MotionMode::Remove;
+            context.controls.SetTheme(theme);
+        }
         auto root  = std::make_unique<DxUi::Panel>();
         _root      = root.get();
         _pageHost  = root->AddChild<DxUi::PageHost>();
@@ -354,7 +368,8 @@ inline constexpr Definition kDefinition{
     .id         = "FX11",
     .title      = "Motion",
     .scenario   = "PageHost slide, Tree expand and collapse, toggle/checkbox/slider state changes, popup open and close, all with motion enabled, sampled at "
-                  "30/60/144/240 Hz. Proves G14, G7. 480x360 at 96 DPI, dark theme, motion enabled; one phase per transition and rate, each a 400 ms window "
+                  "30/60/144/240 Hz. Proves G14, G7. 480x360 at 96 DPI, dark theme, motion enabled (variants reduce and remove: reduced motion in that form); "
+                  "one phase per transition and rate, each a 400 ms window "
                   "on the frozen fixture clock (step 0 the state change, then one tick and frame per sample); a last 60 Hz phase slides out a page holding "
                   "an indeterminate ProgressBar. ComboBox popup only: MenuPopup needs a native window.",
     .budgets    = kBudgets,

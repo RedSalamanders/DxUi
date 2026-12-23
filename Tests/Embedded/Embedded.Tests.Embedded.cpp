@@ -2006,8 +2006,10 @@ struct Report final
 static void TestReducedMotionOverFx11()
 {
     const auto check = [](bool passed, const std::string& what) { Check(passed, what.c_str()); };
-    ReducedMotionFx11::TestMotionOffsetPaintsCount(
-        PerformanceFixtures::RunEmbedded(PerformanceFixtures::Fx11::kDefinition, PerformanceFixtures::Fx11::kVariants[0]), check);
+    const auto run   = [](const PerformanceFixtures::Definition& definition, const PerformanceFixtures::Variant& variant)
+    { return PerformanceFixtures::RunEmbedded(definition, variant); };
+    ReducedMotionFx11::TestMotionOffsetPaintsCount(run(PerformanceFixtures::Fx11::kDefinition, PerformanceFixtures::Fx11::kVariants[0]), check);
+    ReducedMotionFx11::TestReducedFormsOverFx11(run, check);
     std::cout << "PASS W5.14 over FX11 on the embedded host\n";
 }
 
