@@ -1057,6 +1057,76 @@ constexpr float kGalleryHeldGridFillXDip  = 80.0f; // in the first column, past 
     return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldGridSizeDip, withEnds, build, LeaveGalleryAsBuilt, hover);
 }
 
+// The edge fades of a Tree and of a Grid scrolled to between their ends (W5.3): nothing moves here. The row that leaves at the
+// top is selected, and so is the one that comes at the bottom, since a fade is a wash of the surface's colour and shows best
+// over another one. At each edge the selected row's fill (`held`) lies between the surface (`from`) and the same fill past the
+// fade (`to`), which it equals in High Contrast, where there is no fade.
+constexpr size_t kGalleryEdgeFadeRows    = 12u;
+constexpr size_t kGalleryEdgeFadeTopRow  = 3u; // scrolled by 4 DIP past its top: what is left of it is longer than the fade
+constexpr size_t kGalleryEdgeFadeLastRow = 7u;
+constexpr float kGalleryEdgeFadePastDip  = 4.0f;
+[[nodiscard]] GalleryHeldMotionCapture ReadGalleryEdgeFades(
+    GalleryHeldMotionCapture tile, UINT dpi, D2D1_POINT_2F top, D2D1_POINT_2F bottom, D2D1_POINT_2F surface, D2D1_POINT_2F unfaded)
+{
+    for (const auto& [name, dip] : {std::pair{std::string_view("top"), top}, std::pair{std::string_view("bottom"), bottom}})
+        tile.points.push_back({.name = name,
+                               .dip  = dip,
+                               .from = GalleryCapturePixel(tile.pixels, surface, dpi),
+                               .held = GalleryCapturePixel(tile.pixels, dip, dpi),
+                               .to   = GalleryCapturePixel(tile.pixels, unfaded, dpi)});
+    tile.started = std::ranges::any_of(tile.points, [](const GalleryMotionPoint& point) noexcept { return point.held != point.to; });
+    return tile;
+}
+
+[[nodiscard]] GalleryHeldMotionCapture CaptureTreeEdgeFadesForGallery(const ThemePalette& theme, UINT dpi, bool /*withEnds*/)
+{
+    constexpr float kRowDip = 28.0f;
+    GalleryRowsTreeModel model(kGalleryEdgeFadeRows);
+    Tree* tree       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        tree = root.AddChild<Tree>();
+        tree->SetBounds(kGalleryHeldTreeBounds);
+        tree->SetRowHeightDip(kRowDip);
+        tree->SetModel(&model);
+        tree->SetMultiSelectEnabled(true);
+        tree->SetSelectedItemIds(std::array<uint64_t, 2u>{kGalleryEdgeFadeTopRow + 1u, kGalleryEdgeFadeLastRow + 1u});
+    };
+    const auto scroll = [&](WindowHost&)
+    { tree->DebugSetVerticalScrollOffset((kRowDip * static_cast<float>(kGalleryEdgeFadeTopRow)) + kGalleryEdgeFadePastDip); };
+    const auto rest = [](WindowHost&) { return std::vector<GalleryMotionPoint>{}; };
+    const float x   = 140.0f; // past the texts
+    return ReadGalleryEdgeFades(CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, false, build, scroll, rest),
+                                dpi,
+                                D2D1::Point2F(x, 3.0f),
+                                D2D1::Point2F(x, kGalleryHeldTreeSizeDip.height - 3.0f),
+                                D2D1::Point2F(x, (kRowDip * 1.5f) - kGalleryEdgeFadePastDip),
+                                D2D1::Point2F(x, kRowDip - kGalleryEdgeFadePastDip - 4.0f));
+}
+
+[[nodiscard]] GalleryHeldMotionCapture CaptureGridEdgeFadesForGallery(const ThemePalette& theme, UINT dpi, bool /*withEnds*/)
+{
+    GalleryRowsGridModel model(kGalleryEdgeFadeRows);
+    Grid* grid       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        grid = AddGalleryRowsGrid(root, model);
+        grid->SetSelectionMode(GridSelectionMode::Extended);
+        grid->SetSelectedRowIds(std::array<uint64_t, 2u>{kGalleryEdgeFadeTopRow + 1u, kGalleryEdgeFadeLastRow + 1u});
+    };
+    const auto scroll = [&](WindowHost&)
+    { grid->DebugSetVerticalScrollOffset((kGalleryHeldGridRowDip * static_cast<float>(kGalleryEdgeFadeTopRow)) + kGalleryEdgeFadePastDip); };
+    const auto rest  = [](WindowHost&) { return std::vector<GalleryMotionPoint>{}; };
+    const float x    = kGalleryHeldGridFillXDip;
+    const float body = kGalleryHeldGridHeaderDip;
+    return ReadGalleryEdgeFades(CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldGridSizeDip, false, build, scroll, rest),
+                                dpi,
+                                D2D1::Point2F(x, body + 3.0f),
+                                D2D1::Point2F(x, kGalleryHeldGridSizeDip.height - 3.0f),
+                                D2D1::Point2F(x, body + (kGalleryHeldGridRowDip * 1.5f) - kGalleryEdgeFadePastDip),
+                                D2D1::Point2F(x, body + kGalleryHeldGridRowDip - kGalleryEdgeFadePastDip - 2.0f));
+}
+
 // The tiles, in the order of the sheet. A size is a multiple of 4 DIP, a whole number of pixels at every scale the gallery
 // renders, and at least 4 DIP less each way than the tile gives its content (GalleryFlow::Next), so it is placed on one too.
 struct GalleryHeldMotionTile
@@ -1065,6 +1135,7 @@ struct GalleryHeldMotionTile
     D2D1_SIZE_F sizeDip;
     float heightDip;
     GalleryHeldMotionCapture (*capture)(const ThemePalette& theme, UINT dpi, bool withEnds);
+    bool edgeFade = false; // no motion: the fades at the edges of what scrolls
 };
 constexpr std::array kGalleryHeldMotionTiles = {
     GalleryHeldMotionTile{L"ComboBox / Hover (half way)", kGalleryHeldFieldSizeDip, 96.0f, &CaptureHeldComboHoverForGallery},
@@ -1073,6 +1144,8 @@ constexpr std::array kGalleryHeldMotionTiles = {
     GalleryHeldMotionTile{L"Tree / Row hover (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeHoverForGallery},
     GalleryHeldMotionTile{L"Tree / Selection (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeSelectionForGallery},
     GalleryHeldMotionTile{L"Grid / Row hover (half way)", kGalleryHeldGridSizeDip, 180.0f, &CaptureHeldGridHoverForGallery},
+    GalleryHeldMotionTile{L"Tree / Edge fades", kGalleryHeldTreeSizeDip, 172.0f, &CaptureTreeEdgeFadesForGallery, true},
+    GalleryHeldMotionTile{L"Grid / Edge fades", kGalleryHeldGridSizeDip, 180.0f, &CaptureGridEdgeFadesForGallery, true},
 };
 
 struct GalleryMenuCaptures
@@ -3652,10 +3725,10 @@ void TestGalleryDraggedTabTiles()
             }
 }
 
-// Every tile of a motion held half way (W5.4), in Light and in High Contrast, at 100% and 150%: captured twice it is the same
-// pixels, and each named place of the moving part has a colour strictly between those the same control shows before the change
-// and once it has settled, or in High Contrast, where a colour lands at once, the settled one.
-void TestGalleryFrozenMotionTiles()
+// The tiles of motions held half way, or those of the edge fades, in Light and in High Contrast, at 100% and 150%: captured
+// twice a tile is the same pixels, and each of its named places has a colour strictly between its two ends, or in High
+// Contrast the colour of the second one. Returns the failures.
+[[nodiscard]] size_t CountGalleryHeldTileFailures(bool edgeFades)
 {
     const std::vector<GalleryTheme> themes = BuildGalleryThemes();
     // Between the two colours in every channel, and strictly in each one that has a level between them.
@@ -3677,6 +3750,8 @@ void TestGalleryFrozenMotionTiles()
         for (const wchar_t* const slug : {L"light", L"high-contrast"})
             for (const UINT percent : {100u, 150u})
             {
+                if (held.edgeFade != edgeFades)
+                    continue;
                 const auto theme = std::ranges::find(themes, std::wstring_view(slug), &GalleryTheme::slug);
                 Require(theme != themes.end(), "the theme of a motion held half way is one of the gallery's");
                 const UINT dpi                       = GalleryDpiForScalePercent(percent);
@@ -3692,7 +3767,7 @@ void TestGalleryFrozenMotionTiles()
                                          highContrast ? "high contrast" : "light",
                                          percent,
                                          repeated.differingPixels,
-                                         tile.started ? "moves" : "landed");
+                                         edgeFades ? (tile.started ? "fades" : "no fade") : (tile.started ? "moves" : "landed"));
                 for (const GalleryMotionPoint& point : tile.points)
                 {
                     placed = placed && (highContrast ? point.held == point.to : between(point));
@@ -3702,13 +3777,30 @@ void TestGalleryFrozenMotionTiles()
                 if (! same || ! placed || tile.started == highContrast)
                     ++failures;
             }
-    Require(failures == 0u, "a tile of a motion held half way is the same at every capture and shows its moving part half way, or landed in High Contrast");
+    return failures;
+}
+
+// Each named place of a moving part is between the colours the same control shows before the change and once it has settled;
+// in High Contrast, where a colour lands at once, it has the settled one (W5.4).
+void TestGalleryFrozenMotionTiles()
+{
+    Require(CountGalleryHeldTileFailures(false) == 0u,
+            "a tile of a motion held half way is the same at every capture and shows its moving part half way, or landed in High Contrast");
+}
+
+// At each edge of a scrolled Tree and Grid the selected row's fill is between the surface and the same fill past the fade; in
+// High Contrast, where there is no fade, it is that fill (W5.3).
+void TestGalleryEdgeFadeTiles()
+{
+    Require(CountGalleryHeldTileFailures(true) == 0u,
+            "a tile of the edge fades is the same at every capture and shows a fade at both edges, or none in High Contrast");
 }
 } // namespace
 
 void RunGalleryScaleTests()
 {
     DXUI_RUN_TEST(TestGalleryDraggedTabTiles);
+    DXUI_RUN_TEST(TestGalleryEdgeFadeTiles);
     DXUI_RUN_TEST(TestGalleryFrozenMotionTiles);
     DXUI_RUN_TEST(TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet);
     DXUI_RUN_TEST(TestGalleryTileCapturesAtScaleHaveScaledPixelSizes);
