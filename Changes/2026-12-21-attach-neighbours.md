@@ -7,3 +7,7 @@
     Expander.
   - A page leaving a `PageHost`, or a child leaving in `Panel::ClearChildren`, may destroy that container in a callback
     without a use after free.
+  - For that, a page that leaves when a page transition ends has no parent during its leaving callbacks, as a cleared
+    child already had none during its own: there it reports the flow direction and the density of a control with no
+    parent, not the `PageHost`'s. In `ClearChildren` every child has no parent from before the first callback, also the
+    children that leave after it.

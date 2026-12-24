@@ -5,11 +5,11 @@ and the older faults.** Created on 23 December 2026 on the developer's decision,
 remaining test gaps should be closed on this branch?": "user visible only but ensure you are keeping the remaining in
 another spec for later". The part 2 plan still listed as open many rows that no user of an application meets: tests
 never shown able to fail, cases no test reaches, the same test on a native window or on a hardware adapter, allocation
-counts. Closing each on the branch kept moving its close. They are logged here instead, 44 items, so that none is lost.
+counts. Closing each on the branch kept moving its close. They are logged here instead, 53 items, so that none is lost.
 None is started. It also lists, as `D1` to `D12`, what the conductor decided on the night of 23 to 24 December 2026
 while the developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"):
-each is "kept as built" (`D12`: closed as measured) and waits for the developer's word. A ticked item is done or
-confirmed; an unticked item is not.
+each is "kept as built" (`D12`: closed as measured) and waits for the developer's word; `D13` gathers what earlier work
+kept as it is and never put to the developer. A ticked item is done or confirmed; an unticked item is not.
 
 - **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
   the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
@@ -51,7 +51,9 @@ show able to fail (`T3`, `T12`, `T17` to `T22`, `T36`), and the rest in any orde
 no order: `T31` is a watch list, `T32` is a pass by script. `T37` waits for the developer. `SIM2` of the audit
 simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those three run after it. `T38` to `T40` are
 work on the gallery, in any order. `T41` goes with `T8`. `T42` waits for the developer, as `T37` does. `T43` is one
-more gallery picture. `T44` needs a desktop, as every test of the suite `Menu` does.
+more gallery picture. `T44` needs a desktop, as every test of the suite `Menu` does. `T45` to `T50` came from the
+audits' remediation record: tests never seen failing, guards and one measurement, in any order. `T51` and `T52` wait
+for the developer. `T53` goes with `F31` of the plan of older faults.
 
 ## Items
 
@@ -259,6 +261,64 @@ more gallery picture. `T44` needs a desktop, as every test of the suite `Menu` d
   Automation reads from a `Tree` with prepared rows whose rows load later (`d2f9addbf`) runs on the embedded host; the
   same on a native window is not done.
 
+### The audits' remediation record
+
+From [the record of the two audits of 21 December 2026](RedTeamAuditRemediation_2026-12-21.md), which is archived with
+part 2: what its corrections state as not tested, not measured or not done. Its findings are all corrected; its faults
+that stay are in the plan of older faults (`F26` to `F32`).
+
+- [ ] **T45 The page flow's width change: two cases never seen failing, and no stable sort.** From `DX-MAIN-01`. The
+  test stops at its first failing case, so its second and third cases are guards not seen on the uncorrected code. Not
+  done: a stable sort of the line bands (no test showed bands with equal tops reordered). To do: each case alone on the
+  uncorrected code; a test with equal tops, then the stable sort if it fails.
+
+- [ ] **T46 A heading change read by a UI Automation client in another process.** From `DX-MAIN-03`. A link provider
+  held across a change of the paper heading answers `UIA_E_ELEMENTNOTAVAILABLE` at once, on a window host and on an
+  embedded host: shown on the provider's side, directly, with no separate client process. To do: the same read from a
+  client process.
+
+- [ ] **T47 The front matter's collection ranges: two cases never seen failing, one case untested.** From `DX-MAIN-08`.
+  Two of the 11 cases were added during the correction and never ran on the uncorrected code. By reading only,
+  untested: an empty entry with a verbatim tag that holds a comma, before a one-pair mapping. To do: both.
+
+- [ ] **T48 The cost of paper text's allocation per run of text.** From `DX-MAIN-07`. Paper text with no abbreviation
+  defined now makes one small allocation per run of text that holds a trigger character, during preparation; its time
+  is not measured. To do: a long manuscript's preparation, before and after.
+
+- [ ] **T49 Lifetime checks and guards that no test saw fail first.** From `DX-PM2-02`, `DX-PM2-05`, `DX-PM2-06` and
+  the landings corrected with them. Each is in the code and was read; none has a test that fails without it: the
+  `Tree`'s checks in `SetSelectedItemId`, `SelectVisibleIndex`, `CollapseSelectionToItem` and the other callers the
+  record names; the guards of a verifier's paint on the `Tree`'s hover, selection, chevron, scroll anchor and paint
+  translation; the lifetime check after the request of the `ComboBox`'s tick and the request in `Tree::Tick` (no case
+  in which the application destroys the control there); the guards of the `Grid`'s scroll pan and group press and of
+  the `ComboBox`'s dismissal at a press outside, a scrollbar drag, Alt+Up, the preview's settle, text changes and the
+  popup's opening; the stop of the attach's loop when an override keeps the control where it is; a refused tab removal
+  that ended a drag repaints the strip, with no test. To do: a destroy case or a failing-first test for each, in the
+  form of `--test-landing-drops` and `--test-attach-parent-destroyed`.
+
+- [ ] **T50 The failure path of the layout glide.** From `DX-PM2-03`. `BeginLayoutGlide` and `CommitLayoutGlide` now
+  enter the library's failure policy when their memory cannot be had; no test can fail first and the fatal path itself
+  was not exercised. To do: a child-process probe that makes the allocation fail, if its cost is judged worth it.
+
+- [ ] **T51 The ARM64 builds.** From the record's proof rounds, which name them as not covered. The final proof of part
+  2 built and ran x64 only, on the conductor's machine; the repository's qualification workflow takes the platform as
+  an input. To do: the ARM64 builds of the merged code, on the developer's word.
+
+- [ ] **T52 An archive of the measurement receipts outside this machine.** From `DX-PM2-00`. The receipts taken out of
+  git are kept on this machine only (the measurement root, the conductor's worktree and a local branch that is never
+  pushed). Not done: an archive elsewhere, and the "compact summary" in git that the audit proposed (the part 2 plan
+  carries the figures in its text). Needs the developer: where.
+
+- [ ] **T53 Paths of the attach corrections that no test reaches, and three comments.** From the independent review of
+  24 December 2026 (by reading). No test reaches: a second pass of the loop that follows the parent's host, beside its
+  stop (`T49`); following the parent after the flow direction or the density callback (the density test destroys the
+  parent, it does not move it); `Expander::SetContent` when only the content is destroyed; `PageHost::FinishTransition`
+  with a retired page whose detach destroys the `PageHost`. `TestRetiredPageDestroysThePageHost` does nothing in a
+  build without diagnostics. Comments of the public header: `Panel::AddChild` does not say when it returns null, though
+  three comments refer to it; `Expander::SetContent` says only "null on failure". Not said in the changelog: an
+  override that refuses the host can get one more `PropagateHost` call after each flow direction or density callback.
+  To do: the tests, the comments, the sentence.
+
 ### Small work that part 2 never planned
 
 - [ ] **T31 Tests seen failing once under load.** From the checks owed across items. As recorded: Tests seen failing
@@ -411,3 +471,20 @@ own.
   -10.56% on WARP; in part 1 three runs of one variant already spread over 2.2%. Decided: the clause is read on the
   tracked bytes and on the heap's live bytes, private bytes are recorded and not judged, and the menu receipt is `T42`.
   To decide otherwise: several runs of each variant, or another clause.
+
+- [ ] **D13 What earlier work of part 2 kept as it is and never put to the developer.** Kept as built. Not decided on
+  the night of 23 to 24 December 2026: gathered here on 24 December 2026 from the audit remediation record and from the
+  part 2 plan, when both were prepared for their archive, so that each has one place.
+  - The `Expander`: its chevron turns with the reveal on `spring.spatial`, so that one toggle makes one start; the clip
+    and the opacity of the reveal are applied in the `Expander`'s own paint and not through the content's setters,
+    which stay the application's; in UI Automation the content's elements follow the header's element and are not its
+    children; after `Expander::OnHidden` the content's `IsVisible()` stays stale (correcting it would ask a repaint
+    from a hidden control).
+  - Reduced motion: after a turn from `Reduce` back to full motion during a wash, the sizes go back part way for the
+    rest of that wash.
+  - A `ComboBox` that the application destroys while a commit closes its list does not call its selection callback.
+  - The manuscript: equal reference keys are accepted and the references have no size cap of their own; a leading `+`
+    in an SVG length is not read; sibling text nodes are joined in one step and the citation search is linear, both
+    bounded; the page flow's guard against a bottom that is not a number stays as a defence, no public route to it
+    being known.
+  - To decide otherwise: name the point; each then becomes an item of this plan or of the plan of older faults.

@@ -36,7 +36,9 @@ when an application destroys a host or moves a control inside a callback). `F3`,
 `F10` is the one a user pays for at every focus move; `F18` waits for a decision; the others are low. `F20` to `F24`
 came from the last night of the part 2 branch (23 to 24 December 2026): `F20` and `F21` are verified first; `F22` goes
 with `F2`; `F23` and `F24` are colours a user sees, in one theme each. `F25` came from the close of that branch: a few
-pixels at three scales, to explain first.
+pixels at three scales, to explain first. `F26` to `F32` came from the audit remediation record when it was archived
+with part 2, and from the review made that day of its second attach correction: `F26` and `F28` wait for a decision,
+`F27` needs a design, `F29` and `F31` go with `F2`, `F30` and `F32` are verified first.
 
 ## Items
 
@@ -317,3 +319,65 @@ pixels at three scales, to explain first.
     pixels under a moved ancestor.
   - **Correction**: find the draw, snap it as the other strokes are snapped, and take the two names out of the test's
     known rest.
+
+- [ ] **F26 In the Subtle style a code block that is the first content of a page or of a column has no top edge.** Low.
+  DECISION.
+  - **Seen, on `main` too** (a temporary probe of 22 December 2026, not committed; from the audit remediation record):
+    as the first content of a page the block's top edge is not drawn (the only strokes of its column are at its
+    bottom), while with a paragraph before it the top edge is there. By reading, the strip above its first line belongs
+    to no span and is clipped, so its language label and the top of its fill would not be drawn either. The code frame
+    is not in the bands: the cause of the page flow fault that part 2 corrected for a width change.
+  - **To decide**: correcting it can move page breaks. It needs a pixel test first.
+
+- [ ] **F27 A hide, a show and a redraw block made inside one frame's paint still release the window's resources.**
+  Low. Needs its own design.
+  - **Measured, the same before and after part 2 corrected the stale hidden release, and stated in the Win32 host
+    specification**: the release waits for the frame's end, so the show has no request to clear; clearing it there
+    would also drop the whole-frame repaint it drives.
+  - **Kept beside it**: a child window shown under an already hidden parent gets no `SWP_SHOWWINDOW`, so its request
+    stays; it is really unseen at the message, so that release is defensible.
+
+- [ ] **F28 A control that releases the pointer capture and then reads itself.** Low. DECISION.
+  - **By reading, old and general** (seen on 22 December 2026 while the part 2 plan was reconciled with the audit
+    remediation record): the glide back of `TabControl::CancelTabReorderDrag` reads the control after releasing the
+    pointer capture, with no lifetime check between, and every control that releases a capture and then reads itself
+    has that shape. On an embedded host the release reaches the embedding window's procedure (`WM_CAPTURECHANGED`),
+    which is the application's: one that destroys the control there would be read after it. The reach is very narrow.
+  - **To decide**: a rule in the input specification, as for `F3` (the application does not destroy a control inside
+    the capture change that the control caused), or a lifetime check after every release.
+
+- [ ] **F29 Two attach cases that the corrections of part 2 left.** Low. With `F2`.
+  - **From the review of the attach corrections (22 December 2026)**: a page given to a `PageHost` that dies in the
+    attach is destroyed without being told it left the host; a parent moved to another host inside the child's own
+    density callback does not announce that host's density again to the child.
+  - **Proof**: the cases of `--test-attach-parent-destroyed all` show the form of the test.
+
+- [ ] **F30 The panel glide's repaint requests are not declared to UI Automation.** Low. To assess first.
+  - **Stated by a worker on 21 December 2026, as before part 2, and not assessed**: the audit remediation record says
+    no more. What a declaration would change here for an assistive tool is not established.
+
+- [ ] **F31 A child that is joining can end on a host its panel has left, when the panel's next host is destroyed
+  meanwhile.** Low. With `F2`.
+  - **From an independent review of the second attach correction (24 December 2026, by reading; the conductor read the
+    loop named here and not the rest)**: in `Control::ReparentWithPreviousInheritance` the loop that makes a joining
+    control follow its parent's host ends when a call leaves the control on the host it had, which it takes for an
+    override that keeps the control where it is. A move that was cut short looks the same: the application moves the
+    panel to a second host inside the child's attach, then, before the child has reached it, takes the panel out and
+    destroys that second host (in the child's `CancelVisualContentPreparation` override, or in a further request of the
+    first host). The child stays on the first host, its panel on none, and `AddChild` returns it. Destroying the first
+    host later does not reach the child, which then reads it.
+  - **Older, narrowed by part 2 and not closed**: before part 2 such a child never followed its panel at all. The loop
+    also has no bound for an application that moves the panel at every host change; `PageHost::AttachPagesWhole` stops
+    at two passes for that reason.
+  - **What it contradicts**: the embedded hosting specification's sentence that the attach ends with the control on the
+    host its parent then stands on, and the changelog's "what outlives it is on no window or view". Both need a host
+    destroyed inside a callback, which the same paragraph of the specification excludes.
+  - **Correction**: end the loop only when the parent's host is unchanged since the call too, and bound its passes; a
+    test in the form of `--test-attach-parent-destroyed all`.
+
+- [ ] **F32 A page that application code deletes during its own detach is freed again.** Low. To verify first.
+  - **From the same review, by reading; older than part 2**: `PageHost::FinishTransition` and
+    `PageHost::ReleaseRetiredPage` do not test the page's lifetime after its detach, so they delete it again; in
+    `PageHost::SetPage` the dead pointer stays in its slot, and `AttachPagesWhole` can then call it.
+    `Panel::ClearChildren`, `TakeChild` and `AddChild` do guard against a child deleted in its own callback.
+  - **To decide first**: whether an application may delete a page that the `PageHost` owns; nothing says so.

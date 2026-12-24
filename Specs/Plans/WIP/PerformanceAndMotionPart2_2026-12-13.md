@@ -3241,6 +3241,15 @@ and the tab drag picture. Two items that edit the same source file do not run at
     its rendering and the 10 rejected pin and build mismatches); the full `./validate.ps1` passes ("All validation
     passed.": the validators and the tooling tests). The commit that adds this record holds plan text only. The same
     checks are owed again on the tip that is pushed, as before every push.
+  - After the proof, on 24 December 2026, in text only: the open points of the
+    [audit remediation record](RedTeamAuditRemediation_2026-12-21.md) were handed to the plans that stay (`F26` to
+    `F32` of the older faults, `T45` to `T53` and `D13` of the deferred tests; the record's last section says where
+    each one is), so that the record can be archived with this plan. Its second correction of the core attach
+    (`788d532de`), the one change it named as not reviewed, was reviewed independently by reading: no fault in the
+    paths it corrects; a child that can still end on a host its panel has left, in a sequence that destroys a host
+    inside a callback (`F31`); an older double release of a page (`F32`); paths no test reaches (`T53`). Two sentences
+    were corrected for it, the conductor having read the code: the embedded hosting specification (which pages have no
+    parent when they leave) and the fragment of that correction (what a leaving page reads of its `PageHost`).
   - Not run that night, each needing the developer's word: any measurement on screen (the `FX4` menu receipt, `T42`), a
     push, a pull request.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
@@ -6509,4 +6518,7 @@ Written at the final proof of the night of 23 to 24 December 2026. `T` and `D` n
 [plan of deferred tests](MotionTestGapsFollowUp_2026-12-23.md), where a `D` is a decision the conductor took while the
 developer was away and that waits for the developer's word; `F` names items of the
 [plan of older faults](OlderFaultsFollowUp_2026-12-23.md). `W5.12` and `W10.3` have no row: no deferred item and no
-decision names them, and the limits their own rows state stay as stated.
+decision names them, and the limits their own rows state stay as stated. Two kinds of points that this plan held
+outside its items are in those plans too since 24 December 2026: the read after a capture release, seen while this plan
+was reconciled with the audit record (`F28`), and what earlier work kept as it is and never put to the developer
+(`D13`).
