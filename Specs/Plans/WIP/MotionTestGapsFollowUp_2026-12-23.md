@@ -433,13 +433,15 @@ then records and which becomes work of this plan or of its own.
     the drop then moves that row alone); a sixth case shows it, seen failing first. The test now also checks the
     glide's start where the view was not scrolled during the drag. The texts were made exact (which rows, when the move
     is published, "another row in view"). One point recorded and not corrected: `F35` of the plan of older faults.
-- [ ] **D4 A hidden or minimized native window keeps its text layouts.** Kept as built. From `W5.4`, the pictures
+- [x] **D4 A hidden or minimized native window keeps its text layouts.** Kept as built. From `W5.4`, the pictures
   released while a window is hidden. As recorded: To put to the developer: the wider way, not taken: the native host
   calling `OnHidden` on its root, as the embedded host does. It would also free, while the window is hidden or
   minimized, a `Grid`'s cell text layouts, a rich editor's layout and a `FlexPanel`'s measures, and a restore would
   then pay to build them again (a large rich document is laid out again at each restore). It also calls an
   application's own `OnHidden` override at a time it is not called today. Memory while hidden against the time of a
   restore: to measure before the question is put.
+  - **Confirmed by the developer on 24 December 2026** ("Yes, keep them", to "Keep a hidden or minimised native
+    window's text layouts in memory?"). The memory held while hidden against the time of a restore stays unmeasured.
 - [ ] **D5 A control laid out below its natural size paints beyond its bounds.** Kept as built. From the checks owed
   across items, after the `ColorSwatch`'s correction. As recorded: To cost, then to put to the developer: the
   `ColorSwatch` is not alone. The same worker measured, without correcting them, the controls of the motion catalog
