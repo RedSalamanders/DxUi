@@ -38,7 +38,9 @@ came from the last night of the part 2 branch (23 to 24 December 2026): `F20` an
 with `F2`; `F23` and `F24` are colours a user sees, in one theme each. `F25` came from the close of that branch: a few
 pixels at three scales, to explain first. `F26` to `F32` came from the audit remediation record when it was archived
 with part 2, and from the review made that day of its second attach correction: `F26` and `F28` wait for a decision,
-`F27` needs a design, `F29` and `F31` go with `F2`, `F30` and `F32` are verified first.
+`F27` needs a design, `F29` and `F31` go with `F2`, `F30` and `F32` are verified first. `F33` and `F34` came from the
+developer's answer on the `Tree`'s view at a drop (24 December 2026): `F33` waits for a decision, `F34` is what that
+change left.
 
 ## Items
 
@@ -381,3 +383,16 @@ with part 2, and from the review made that day of its second attach correction: 
     `PageHost::SetPage` the dead pointer stays in its slot, and `AttachPagesWhole` can then call it.
     `Panel::ClearChildren`, `TakeChild` and `AddChild` do guard against a child deleted in its own callback.
   - **To decide first**: whether an application may delete a page that the `PageHost` owns; nothing says so.
+- [ ] **F33 A row dropped just before the first row in view lands above the view.** Low. To decide first.
+  - **Found on 24 December 2026, while a drop was made to keep the view (`D3` of the plan of deferred tests); older
+    than part 2 (the scroll anchoring of `W10.1`)**: the first row in view anchors the view at a data change, so a row
+    dropped Before it is put above it, out of sight. Seen once with a temporary probe on the embedded host: the offset
+    went from 252 to 280 DIP and the dropped row was one row above the view.
+  - **To decide first**: whether the dropped row must show. The offset would then stay, and the first row in view would
+    move down by the dragged rows.
+- [ ] **F34 With several rows selected, a first row in view that is under another selected row still takes the view
+  with it at a drop.** Low.
+  - **Left by the same change**: at a drop the `Tree` recognises the pressed row, the rows under it and the other
+    selected rows, without a model call; a row under another selected row needs a walk up its parents. The same holds
+    for any drag whose delegate publishes its move after the `Tree` has painted again: that paint's first row anchors
+    the view (the rows' glide has the same limit).

@@ -1221,6 +1221,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           built (`D3` of `MotionTestGapsFollowUp_2026-12-23.md`). To put to the developer, with the choices above: the
           scroll anchor at a data change follows the first row of the last paint, as before this work. When that row is
           the dropped row the view scrolls with it, and the glide runs from the drawn places to the places on screen.
+        - Answered by the developer on 24 December 2026 ("Keep view still"): built in `50401e9f1`. At a drop the anchor
+          is forgotten when the drag carries its row, so the scroll offset stays and the rows after the dragged rows
+          close the gap. `D3` of the plan of deferred tests has the detail; `F33` and `F34` of the plan of older faults
+          have what is left.
       - [x] The `Grid`'s row hover fades in and out under `spring.micro` on this branch since 20 December
         2026 (`b35484390`), built by a worker on the `Tree`'s model: four slots in the motion block, each
         with the row's stable id, released at rest (no byte more at rest). Only the fill moves, with the

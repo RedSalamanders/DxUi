@@ -412,10 +412,21 @@ then records and which becomes work of this plan or of its own.
   changelog state it. To reuse the ids of the last paint, or to keep.
   - **Confirmed by the developer on 24 December 2026** ("Yes, keep it", to "Keep the extra read of the visible rows at
     each selection change?").
-- [ ] **D3 The `Tree`'s view scrolls with a dropped row that was the first row in view.** Kept as built. From `W5.5`,
+- [x] **D3 The `Tree`'s view scrolls with a dropped row that was the first row in view.** Kept as built. From `W5.5`,
   the `Tree`'s reorder drop glide. As recorded: To put to the developer, with the choices above: the scroll anchor at a
   data change follows the first row of the last paint, as before this work. When that row is the dropped row the view
   scrolls with it, and the glide runs from the drawn places to the places on screen.
+  - **Answered by the developer on 24 December 2026: "Keep view still"** (to "Keep the Tree's view following a dropped
+    row that was its first row in view?"). Built on the part 2 branch (`50401e9f1`): at a reorder drop the scroll
+    anchor is forgotten before `OnTreeReorder` when the drag carries its row (the pressed row, a row under it, or with
+    multiple selection another selected row). The drop's change then keeps the scroll offset, and the rows after the
+    dragged rows close the gap, as at a drop of any other row. The choice put to the developer named another way, to
+    anchor on the first row in view that is not dragged; it was not built, because it scrolls the view up by the height
+    of the dragged rows, where a drop of any other row leaves the offset alone. The test was seen failing first in four
+    cases (the offset going from 252 to 532, 392 to 560, 420 to 588 and 252 to 504 DIP); a fifth case shows that an
+    anchor the drag does not carry is kept. Left, in the plan of older faults: `F33` (a row dropped just before the
+    first row in view lands above the view; older) and `F34` (a row under another selected row; a move published after
+    the next paint). This item is ticked as answered, not as confirmed.
 - [ ] **D4 A hidden or minimized native window keeps its text layouts.** Kept as built. From `W5.4`, the pictures
   released while a window is hidden. As recorded: To put to the developer: the wider way, not taken: the native host
   calling `OnHidden` on its root, as the embedded host does. It would also free, while the window is hidden or
