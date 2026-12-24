@@ -508,6 +508,13 @@ then records and which becomes work of this plan or of its own.
     slot by 2 percent and coming back (D10)?"). Built in `436a4102f`: the picture of a dropped or cancelled tab stops
     where it first reaches its slot and is released by the tick that finds its spring there; the tabs that glide out of
     its way keep their pass. The specification and the fragment say so, and the travel test requires it.
+  - An independent review by reading of `436a4102f` found no fault and one case without a proof: a frame painted with
+    no tick before it, by an application whose clock runs on, reads the travel after its spring has passed the slot.
+    `f2fb585af` adds the test (it fails with the paint's stop removed: the picture is then drawn 2 pixels past the
+    slot) and makes the count of paints away from a place follow what is drawn. Left as it is: the release is not
+    proven to come no earlier than half a device pixel from the slot (a threshold of one pixel would pass), and after
+    its pass the spring comes back to its first side by 0.04 percent of the way, which a frame with no tick for a
+    third of a second on a travel of more than 1,250 pixels would draw.
 - [ ] **D11 During a highlight's fade the text passes through a colour that is hard to read.** From `W5.4`, the
   `ComboBox` list's highlight, and the selections that fade the same way. Decided in the night of 23 to 24 December
   2026. Seen in the gallery's picture `ComboBox / List highlight (half way)` in the light theme: while the fill turns
