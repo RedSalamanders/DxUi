@@ -1352,8 +1352,9 @@ struct PaintExtentAccess final
     }
     struct PaintingScope;
     // Where a mark goes, in DIPs of the view: `rect` (the control's coordinates) under its effects and its ancestors', cut to
-    // their viewports and the view; through `world` where an ancestor declared no extent. False when the control is not shown.
-    [[nodiscard]] static bool PaintMarkPlace(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F& world, D2D1_RECT_F& rect) noexcept;
+    // their viewports and the view; through `world` where an ancestor declared no extent (null: not known). False when the control
+    // is not shown, and below a PageHost in transition. A child that glides to its place in a panel is placed where it ends.
+    [[nodiscard]] static bool PaintMarkPlace(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F* world, D2D1_RECT_F& rect) noexcept;
     // The marks over the controls reported (ControlHost::_paintMarks). At a frame's start, after layout and before it takes its
     // region: drops the marks whose control is gone, places the others again and marks the region full when one changed.
     static void RefreshPaintMarks(ControlHost& host) noexcept;
@@ -1368,8 +1369,8 @@ struct PaintExtentAccess final
     [[nodiscard]] static size_t PaintMarkCount(const ControlHost& host) noexcept;
     [[nodiscard]] static std::wstring_view PaintMarkLabel(const ControlHost& host, const Control& control) noexcept;
     // A paint of `control` ended: it is outside its bounds (`drawn`: the box of its shapes; `world`: the transform it painted
-    // under) or inside them (null). `told`: with a message, whose numbers the label takes.
-    static void NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world, bool told) noexcept;
+    // under, null for a paint on another context than the frame's) or inside them (null). `told`: with a message, whose numbers the label takes.
+    static void NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F* world, bool told) noexcept;
     // For its lifetime the shapes noted are cut to `rectDip`: a control draws them under a clip of its own.
     class ShapeClipScope final
     {

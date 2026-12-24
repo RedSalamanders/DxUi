@@ -4,7 +4,7 @@
 // repainted by no region frame and stays on screen when the control moves or goes. Included once from Embedded.Tests.Embedded.cpp
 // after the reset model call tests; uses Check, Hr and StoppedTestClock from there. The Embedded suite runs RunAll, and alone
 // `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|mark|
-// reporttext|hover|places|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
+// reporttext|hover|places|transition|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
 //   width 200, and of width 0, 2, 7 and 8 with height 40: every pixel outside the bounds grown by the reach equals the same
@@ -28,6 +28,7 @@
 // - hover: a control outside only while hovered: one message at the same bounds, the mark each time, no allocation from the second
 //   time on, a second message once it had room and lost it.
 // - places: a control on a hidden panel takes none of the 16 places, and a place that frees goes to a control outside without one.
+// - transition: no mark while a PageHost away from the view's origin moves from a page to the next one, the mark back at the landing.
 // - others (a measure, not part of RunAll): each control of the motion catalog at bounds of 0 x 0, 3 x 3 and 7 x 7 DIP in the
 //   middle of the view: one line for each that draws outside its bounds grown by the reach.
 #include "Controls/DxUi.Internal.h"
@@ -1086,6 +1087,70 @@ inline void TestMarkPlaces(GraphicsFixture& gpu)
 #endif
 }
 
+// While a PageHost moves from a page to the next one no control on either page is marked; the marks are back at the landing.
+inline void TestNoMarkDuringAPageTransition(GraphicsFixture& gpu)
+{
+    constexpr bool kMarks = kReportsPaintOutsideBounds;
+    const PaintReports reports;
+    const PaintMarksOn on;
+    // Pages whose controls' place is known through their ancestors, and pages of a class that declares no extent, where it is the
+    // transform of the control's last paint.
+    for (const bool declared : {true, false})
+    {
+        SmallView scene(gpu);
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* const pages = root->AddChild<DxUi::PageHost>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        pages->SetBounds(D2D1::RectF(180.0f, 80.0f, 460.0f, 220.0f));
+        scene.View().Controls().SetRoot(std::move(root));
+        const auto page = [declared](float x, float y)
+        {
+            std::unique_ptr<DxUi::Panel> made;
+            if (declared)
+                made = std::make_unique<DxUi::Panel>();
+            else
+                made = std::make_unique<PlainApplicationPanel>();
+            made->AddChild<DxUi::Checkbox>(L"")->SetBounds(D2D1::RectF(x, y, x, y));
+            return made;
+        };
+        const auto land = [&]
+        {
+            for (int frame = 0; frame < 120; ++frame)
+                scene.Frame();
+            Check(! pages->HasActiveTransition(), "the page has landed");
+            return scene.Pixels();
+        };
+        pages->SetPage(page(300.0f, 140.0f));
+        const std::vector<uint8_t> before = land();
+        Check(HasMark(before, {300, 132, 323, 148}) == kMarks, "a control on a page at rest is marked");
+        pages->SetPage(page(400.0f, 160.0f));
+        size_t moving = 0u, marked = 0u;
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            scene.Frame();
+            if (! pages->HasActiveTransition())
+                break;
+            ++moving;
+            const std::vector<uint8_t> pixels = scene.Pixels();
+            if (const size_t count = CountMarkPixels(pixels); count != 0u && marked++ == 0u)
+            {
+                size_t at = 0u;
+                while (! IsMarkPixel(pixels, static_cast<LONG>(at % kViewWidth), static_cast<LONG>(at / kViewWidth)))
+                    ++at;
+                std::cout << std::format(
+                    "  [paint mark] frame {} of the transition: {} pixel(s) of a mark, first ({},{})\n", moving, count, at % kViewWidth, at / kViewWidth);
+            }
+        }
+        std::cout << std::format("  [paint mark] {} frame(s) of a page transition, {} with a mark\n", moving, marked);
+        Check(moving > 5u, "the page moves for several frames");
+        Check(marked == 0u, "no pixel of a mark is drawn while the page moves");
+        const std::vector<uint8_t> after = land();
+        Check(HasMark(after, {400, 152, 423, 168}, true) == kMarks, "the new page's control is marked in its place once it has landed");
+        Check(after == scene.WholePixels(), "and the view equals a whole repaint of it");
+    }
+    std::cout << "PASS no mark is drawn during a page transition\n";
+}
+
 // Each control of the motion catalog, once, with the name of the first row that makes it.
 [[nodiscard]] inline std::vector<std::pair<Maker, const char*>> CatalogMakers()
 {
@@ -1223,6 +1288,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestReportSaysHowTheOutsideIsRepainted(gpu);
     TestHoverOutsideIsToldOnce(gpu);
     TestMarkPlaces(gpu);
+    TestNoMarkDuringAPageTransition(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -1252,6 +1318,8 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestHoverOutsideIsToldOnce(gpu);
     else if (name == L"places")
         TestMarkPlaces(gpu);
+    else if (name == L"transition")
+        TestNoMarkDuringAPageTransition(gpu);
     else if (name == L"others")
         MeasureOtherControls(gpu);
     else

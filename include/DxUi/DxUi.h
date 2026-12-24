@@ -9469,6 +9469,7 @@ private:
         void operator()(PaintMarks* marks) const noexcept;
     };
     std::unique_ptr<PaintMarks, PaintMarksDeleter> _paintMarks;
+    const ID2D1DeviceContext* _paintFrameContext = nullptr; // identity only: the context the last frame started on
 #endif
     // Where a region paint that meets text drawn now makes the control drawing it paint again (W9.5), in device pixels of the
     // view: the ScrollPanel viewports and the clipping controls (kClipsText) the paint is inside, unbounded outside them. A
