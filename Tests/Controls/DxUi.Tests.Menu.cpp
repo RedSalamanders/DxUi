@@ -310,6 +310,39 @@ bool WaitForContextMenuPopupState(HWND popupHwnd,
     }, RealContextMenuPopupStateWaitTiming{});
 }
 
+// A row's highlight fades after its state changes (W5.4), so the popup's state says "not hovered" before the last frame
+// of that fade is painted. Waits until the popup has painted nothing for a quiet time: a capture taken then shows the
+// look at rest. A fade paints a frame at every refresh, so the quiet time is several frames long.
+[[nodiscard]] bool WaitForContextMenuPopupToStopPainting(HWND popupHwnd,
+                                                         DxUi::ContextMenuPopupDebugState& outState,
+                                                         std::chrono::milliseconds quiet   = std::chrono::milliseconds(300),
+                                                         std::chrono::milliseconds timeout = std::chrono::milliseconds(5000))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::optional<uint64_t> lastRenderCount;
+    auto lastChange = std::chrono::steady_clock::now();
+    do
+    {
+        if (DxUi::DebugGetContextMenuPopupState(popupHwnd, outState))
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (lastRenderCount != outState.renderCount)
+            {
+                lastRenderCount = outState.renderCount;
+                lastChange      = now;
+            }
+            else if ((now - lastChange) >= quiet)
+            {
+                return true;
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while (std::chrono::steady_clock::now() < deadline);
+
+    return false;
+}
+
 void TestContextMenuPopupStateWaitDiagnosticsRetainLastSuccessfulProbe()
 {
     ContextMenuPopupStateWaitDiagnostics diagnostics{};
@@ -960,6 +993,16 @@ void DrainPendingMouseMessagesForMenuSuite() noexcept
                                                 cursor.y,
                                                 shadowMargin.x,
                                                 shadowMargin.y);
+        return false;
+    }
+
+    // The cleared row's highlight is still fading out here: the capture waits for its last frame.
+    if (! WaitForContextMenuPopupToStopPainting(popupHwnd, popupState))
+    {
+        failure = std::format("{} hoverCleared=1 paintSettled=0 captureReady=1 geometryReady=1 dpi={} renderCount={}; pointerMessages=2",
+                              context,
+                              popupState.dpi,
+                              popupState.renderCount);
         return false;
     }
 
