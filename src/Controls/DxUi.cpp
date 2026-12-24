@@ -1685,6 +1685,9 @@ void Control::SetBounds(const D2D1_RECT_F& bounds) noexcept
                     ++_host->_intrinsicArrangeBoundsRevision;
             }
         }
+#if defined(_DEBUG)
+        _paintFlags = static_cast<uint8_t>(_paintFlags | PaintExtentAccess::kBoundsChanged);
+#endif
         const bool hadArea = _bounds.right > _bounds.left && _bounds.bottom > _bounds.top;
         // W4.10: what the control painted at its old bounds leaves the view. Its own extent only: a panel's children keep
         // theirs. The new extent joins through RequestInvalidate below, and the panels above it extend again.
@@ -3901,7 +3904,7 @@ thread_local const PaintExtentAccess::PaintingScope* t_paintingScope = nullptr; 
 void DeliverPaintOutsideReport(
     ControlHost& host, const Control& control, const D2D1_RECT_F& drawn, const D2D1_MATRIX_3X2_F& world, const std::wstring& text) noexcept
 {
-    PaintExtentAccess::NotePaintMark(host, control, &drawn, world);
+    PaintExtentAccess::NotePaintMark(host, control, &drawn, world, true);
     Debug::Warning(L"{}", text);
     OutputDebugStringW(text.c_str());
     OutputDebugStringW(L"\n");
@@ -3983,7 +3986,7 @@ void DeliverPaintOutsideReport(
                        L"Why it matters: it paints over its neighbours, and {}.\n"
                        L"To fix it: give it at least {} x {} DIP, or let its panel measure it, or hide it with SetVisible(false) where the layout "
                        L"leaves it no room.\n"
-                       L"Debug builds only. This is said once, until the control paints inside its bounds again.",
+                       L"Debug builds only. This is said once, until the control is given other bounds and paints inside them.",
                        DescribeControl(control),
                        dip(bounds.left),
                        dip(bounds.top),
@@ -4054,10 +4057,13 @@ PaintExtentAccess::ShapeClipScope::~ShapeClipScope()
         _painting->shapes.clip = _outer;
 }
 
-// The marks of one host. A place is what the last frame drew, or draws now: a change of one makes the frame whole.
+// The marks of one host. A place is what the last frame drew, or draws now: a change of one makes the frame whole. An entry stays
+// while its control does, inside its bounds too (a control outside only while hovered builds its label once): a mark is shown for
+// an entry outside whose control is seen, 16 at most, and the others outside wait for a place.
 struct ControlHost::PaintMarks final
 {
-    static constexpr size_t kMost = 16u;
+    static constexpr size_t kMost = 16u; // shown
+    static constexpr size_t kHeld = 32u; // entries, so that some are not shown when the list is full
     struct Mark final
     {
         const Control* control = nullptr;
@@ -4066,7 +4072,8 @@ struct ControlHost::PaintMarks final
         D2D1_MATRIX_3X2_F world{};
         std::wstring label;
         wil::com_ptr_nothrow<IDWriteTextLayout> layout; // of the label, made when it is first drawn
-        bool shown = false;
+        bool outside = false;                           // the control's last paint was outside its bounds
+        bool shown   = false;
         D2D1_RECT_F place{};
     };
     std::vector<Mark> marks;
@@ -4096,19 +4103,34 @@ bool PaintExtentAccess::PaintMarkPlace(const ControlHost& host, const Control& c
 
 namespace
 {
-// Places `mark` where its control is now; true when what is shown changed.
-template <typename Mark> bool PlaceMark(const ControlHost& host, Mark& mark, bool on) noexcept
+template <typename Marks> [[nodiscard]] size_t ShownMarks(const Marks& held) noexcept
+{
+    return static_cast<size_t>(std::ranges::count(held.marks, true, &Marks::Mark::shown));
+}
+
+// Places `mark` where its control is now, when there is a place for it, and notes whether what is shown changed.
+template <typename Marks> void PlaceMark(const ControlHost& host, Marks& held, typename Marks::Mark& mark) noexcept
 {
     D2D1_RECT_F place = UnionRect(mark.control->GetBounds(), mark.drawn);
-    const bool shown  = on && PaintExtentAccess::PaintMarkPlace(host, *mark.control, mark.world, place);
-    const bool moved  = shown && std::memcmp(&place, &mark.place, sizeof(place)) != 0;
+    const bool shown =
+        held.on && mark.outside && (mark.shown || ShownMarks(held) < Marks::kMost) && PaintExtentAccess::PaintMarkPlace(host, *mark.control, mark.world, place);
+    const bool moved = shown && std::memcmp(&place, &mark.place, sizeof(place)) != 0;
     if (moved)
         mark.place = place;
-    return std::exchange(mark.shown, shown) != shown || moved;
+    if (std::exchange(mark.shown, shown) != shown || moved)
+        held.changed = true;
+}
+
+// Gives the places left to the entries that wait for one.
+template <typename Marks> void PlaceWaitingMarks(const ControlHost& host, Marks& held) noexcept
+{
+    for (typename Marks::Mark& mark : held.marks)
+        if (! mark.shown && ! mark.lifetime.expired())
+            PlaceMark(host, held, mark);
 }
 } // namespace
 
-void PaintExtentAccess::NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world) noexcept
+void PaintExtentAccess::NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world, bool told) noexcept
 {
     if (! host._paintMarks)
     {
@@ -4116,42 +4138,68 @@ void PaintExtentAccess::NotePaintMark(ControlHost& host, const Control& control,
             return;
         host._paintMarks.reset(new ControlHost::PaintMarks());
         host._paintMarks->on = Diagnostics::paintBoundsMark.load(std::memory_order_relaxed);
+        host._paintMarks->marks.reserve(ControlHost::PaintMarks::kHeld);
     }
     ControlHost::PaintMarks& held = *host._paintMarks;
     auto mark                     = std::ranges::find(held.marks, &control, &ControlHost::PaintMarks::Mark::control);
     if (! drawn)
     {
-        if (mark == held.marks.end())
+        if (mark == held.marks.end() || ! mark->outside)
             return;
-        held.changed = held.changed || mark->shown;
-        held.marks.erase(mark);
+        mark->outside = false;
+        PlaceMark(host, held, *mark);
+        PlaceWaitingMarks(host, held);
         return;
     }
-    if (mark == held.marks.end() || mark->lifetime.expired())
+    const bool known = mark != held.marks.end() && ! mark->lifetime.expired();
+    if (! known || told)
     {
-        // Beyond the bound a control is reported as text only.
-        if (mark == held.marks.end() && held.marks.size() >= ControlHost::PaintMarks::kMost)
-            return;
+        if (mark == held.marks.end() && held.marks.size() >= ControlHost::PaintMarks::kHeld)
+        {
+            // Full: the entry of a control that is gone or inside its bounds goes first, then one of a control that is not seen. With
+            // none of them, the control is reported as text only until one goes.
+            const auto gone = [](const ControlHost::PaintMarks::Mark& entry) noexcept { return entry.lifetime.expired() || ! entry.outside; };
+            auto leaving    = std::ranges::find_if(held.marks, gone);
+            if (leaving == held.marks.end())
+                leaving = std::ranges::find_if(held.marks,
+                                               [&host](const ControlHost::PaintMarks::Mark& entry) noexcept
+                {
+                    D2D1_RECT_F place = UnionRect(entry.control->GetBounds(), entry.drawn);
+                    return ! PaintMarkPlace(host, *entry.control, entry.world, place);
+                });
+            if (leaving == held.marks.end())
+                return;
+            held.changed = held.changed || leaving->shown;
+            held.marks.erase(leaving);
+            mark = held.marks.end();
+        }
         const D2D1_RECT_F bounds = control._bounds;
         const auto dip           = [](float value) { return std::format(L"{}", std::round(value * 10.0f) / 10.0f + 0.0f); };
         ControlHost::PaintMarks::Mark made;
         made.control  = &control;
         made.lifetime = control._lifetimeToken;
-        made.label    = std::format(L"{} paints outside its bounds (bounds {} x {}, draws {} x {}). See the debugger output.",
-                                    ClassName(control),
-                                    dip(bounds.right - bounds.left),
-                                    dip(bounds.bottom - bounds.top),
-                                    dip(drawn->right - drawn->left),
-                                    dip(drawn->bottom - drawn->top));
+        if (known) // told again: the label's numbers follow, the mark stays where it is
+        {
+            made.shown = mark->shown;
+            made.place = mark->place;
+        }
+        made.label = std::format(L"{} paints outside its bounds (bounds {} x {}, draws {} x {}). See the debugger output.",
+                                 ClassName(control),
+                                 dip(bounds.right - bounds.left),
+                                 dip(bounds.bottom - bounds.top),
+                                 dip(drawn->right - drawn->left),
+                                 dip(drawn->bottom - drawn->top));
         if (mark == held.marks.end())
             mark = held.marks.insert(mark, std::move(made));
         else
             *mark = std::move(made);
     }
-    mark->drawn = *drawn;
-    mark->world = world;
-    if (PlaceMark(host, *mark, held.on))
-        held.changed = true;
+    mark->outside = true;
+    mark->drawn   = *drawn;
+    mark->world   = world;
+    if (known && told && mark->shown)
+        held.changed = true; // its label
+    PlaceMark(host, held, *mark);
 }
 
 void PaintExtentAccess::RefreshPaintMarks(ControlHost& host) noexcept
@@ -4168,10 +4216,13 @@ void PaintExtentAccess::RefreshPaintMarks(ControlHost& host) noexcept
             mark         = held.marks.erase(mark);
             continue;
         }
-        if (PlaceMark(host, *mark, held.on))
-            held.changed = true;
         ++mark;
     }
+    // The ones shown first: a place one of them leaves goes to one that waits.
+    for (ControlHost::PaintMarks::Mark& mark : held.marks)
+        if (mark.shown)
+            PlaceMark(host, held, mark);
+    PlaceWaitingMarks(host, held);
     if (held.changed)
         MarkFull(host);
 }
@@ -4189,7 +4240,16 @@ void PaintExtentAccess::PaintMarksShown(ControlHost& host) noexcept
 
 size_t PaintExtentAccess::PaintMarkCount(const ControlHost& host) noexcept
 {
-    return host._paintMarks ? static_cast<size_t>(std::ranges::count(host._paintMarks->marks, true, &ControlHost::PaintMarks::Mark::shown)) : 0u;
+    return host._paintMarks ? ShownMarks(*host._paintMarks) : 0u;
+}
+
+std::wstring_view PaintExtentAccess::PaintMarkLabel(const ControlHost& host, const Control& control) noexcept
+{
+    if (host._paintMarks)
+        for (const ControlHost::PaintMarks::Mark& mark : host._paintMarks->marks)
+            if (mark.control == &control && mark.shown)
+                return mark.label;
+    return {};
 }
 
 void PaintExtentAccess::DrawPaintMarks(ControlHost& host) noexcept
@@ -4380,10 +4440,14 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
             outside = drawn.left * scale < std::floor(held.left * scale) - kRounding || drawn.top * scale < std::floor(held.top * scale) - kRounding ||
                       drawn.right * scale > std::ceil(held.right * scale) + kRounding || drawn.bottom * scale > std::ceil(held.bottom * scale) + kRounding;
         }
-        shapesNoted          = true;
-        shapesOutside        = outside;
-        tellShapesOutside    = outside && (control->_paintFlags & kShapesOutside) == 0u;
-        control->_paintFlags = static_cast<uint8_t>(outside ? (control->_paintFlags | kShapesOutside) : (control->_paintFlags & ~kShapesOutside));
+        shapesNoted       = true;
+        shapesOutside     = outside;
+        tellShapesOutside = outside && (control->_paintFlags & kShapesOutside) == 0u;
+        // Told once for its bounds: again only after a paint inside other bounds than those it was told of.
+        if (tellShapesOutside)
+            control->_paintFlags = static_cast<uint8_t>((control->_paintFlags | kShapesOutside) & ~kBoundsChanged);
+        else if (! outside && (control->_paintFlags & kBoundsChanged) != 0u)
+            control->_paintFlags = static_cast<uint8_t>(control->_paintFlags & ~kShapesOutside);
     }
 #endif
     if (clipSuspended)
@@ -4405,7 +4469,10 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
         DeliverPaintOutsideReport(host, *control, shapes.drawn, shapes.world, PaintOutsideText(*control, allowed, shapes.drawn, textOutside, repaintsView));
     }
     else if (shapesNoted && host._paintMarks)
-        NotePaintMark(host, *control, shapesOutside ? &shapes.drawn : nullptr, shapes.world);
+    {
+        const Failure::Scope failureScope; // as above: a control that had no entry gets one here
+        NotePaintMark(host, *control, shapesOutside ? &shapes.drawn : nullptr, shapes.world, false);
+    }
 #endif
 }
 

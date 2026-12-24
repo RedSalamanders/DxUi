@@ -1157,8 +1157,11 @@ struct PaintExtentAccess final
     // paint, cleared when its host changes. A state set before it lands at once (AssignAnimated, Button::MoveMotion).
     static constexpr uint8_t kPainted = 16u;
 #if defined(_DEBUG)
-    // Debug builds only: the last paint drew a shape beyond bounds plus reach, and the developer was told (NoteShape).
+    // Debug builds only: a paint drew a shape beyond bounds plus reach, and the developer was told (NoteShape). It stays through
+    // paints inside the same bounds (a control outside only while hovered) and goes at a paint inside other ones.
     static constexpr uint8_t kShapesOutside = 32u;
+    // Debug builds only: the bounds changed since the developer was told.
+    static constexpr uint8_t kBoundsChanged = 64u;
 #endif
     [[nodiscard]] static bool HasPainted(const Control& control) noexcept
     {
@@ -1361,11 +1364,12 @@ struct PaintExtentAccess final
     [[nodiscard]] static bool PaintMarksChanged(const ControlHost& host) noexcept;
     // A frame that is shown was painted whole: its marks are the ones on screen.
     static void PaintMarksShown(ControlHost& host) noexcept;
-    // Tests: how many marks the last frame drew.
+    // Tests: how many marks the last frame drew, and the line of text of a control's mark (empty: it has none).
     [[nodiscard]] static size_t PaintMarkCount(const ControlHost& host) noexcept;
+    [[nodiscard]] static std::wstring_view PaintMarkLabel(const ControlHost& host, const Control& control) noexcept;
     // A paint of `control` ended: it is outside its bounds (`drawn`: the box of its shapes; `world`: the transform it painted
-    // under) or inside them (null).
-    static void NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world) noexcept;
+    // under) or inside them (null). `told`: with a message, whose numbers the label takes.
+    static void NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world, bool told) noexcept;
     // For its lifetime the shapes noted are cut to `rectDip`: a control draws them under a clip of its own.
     class ShapeClipScope final
     {

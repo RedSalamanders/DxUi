@@ -4,7 +4,7 @@
 // repainted by no region frame and stays on screen when the control moves or goes. Included once from Embedded.Tests.Embedded.cpp
 // after the reset model call tests; uses Check, Hr and StoppedTestClock from there. The Embedded suite runs RunAll, and alone
 // `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|mark|
-// reporttext|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
+// reporttext|hover|places|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
 //   width 200, and of width 0, 2, 7 and 8 with height 40: every pixel outside the bounds grown by the reach equals the same
@@ -25,6 +25,9 @@
 //   it does not change, and there are 16 at most. A Release build draws none.
 // - reporttext: the message says that the part outside is not repainted for shapes alone, and that every change repaints the whole
 //   view for text outside too or below a panel that declares no extent; the frames after it agree.
+// - hover: a control outside only while hovered: one message at the same bounds, the mark each time, no allocation from the second
+//   time on, a second message once it had room and lost it.
+// - places: a control on a hidden panel takes none of the 16 places, and a place that frees goes to a control outside without one.
 // - others (a measure, not part of RunAll): each control of the motion catalog at bounds of 0 x 0, 3 x 3 and 7 x 7 DIP in the
 //   middle of the view: one line for each that draws outside its bounds grown by the reach.
 #include "Controls/DxUi.Internal.h"
@@ -43,6 +46,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace DxUi
+{
+// The shared helpers of src/Controls/DxUi.Controls.cpp a Debug build notes shapes in.
+void FillRectangleWithColor(ControlHost& host, const D2D1_RECT_F& rect, const D2D1_COLOR_F& color) noexcept;
+} // namespace DxUi
 
 namespace SmallBoundsPaintTests
 {
@@ -677,6 +686,33 @@ public:
     ~PlainApplicationPanel() override                              = default;
 };
 
+// A panel with a declared extent whose paint is `draw`, then its children, then `drawAfter`.
+class ShapeProbe final : public DxUi::Panel
+{
+public:
+    using Draw = void (*)(DxUi::ControlHost&, const DxUi::Control&);
+    ShapeProbe()
+    {
+        DeclarePaintOverhang();
+        DeclareHitTestReported();
+    }
+    ShapeProbe(const ShapeProbe&)            = delete;
+    ShapeProbe& operator=(const ShapeProbe&) = delete;
+    ShapeProbe(ShapeProbe&&)                 = delete;
+    ShapeProbe& operator=(ShapeProbe&&)      = delete;
+    ~ShapeProbe() override                   = default;
+    void Paint(DxUi::ControlHost& host) const override
+    {
+        if (draw)
+            draw(host, *this);
+        DxUi::Panel::Paint(host);
+        if (drawAfter)
+            drawAfter(host, *this);
+    }
+    Draw draw      = nullptr;
+    Draw drawAfter = nullptr;
+};
+
 inline void TestMarkIsDrawnWhileOutside(GraphicsFixture& gpu)
 {
     constexpr bool kMarks = kReportsPaintOutsideBounds;
@@ -886,6 +922,170 @@ inline void TestReportSaysHowTheOutsideIsRepainted(GraphicsFixture& gpu)
     std::cout << "PASS the message says how the part outside is repainted\n";
 }
 
+// A control outside only while hovered: one message for its bounds, the mark at each hover, no allocation from the second one on.
+inline void TestHoverOutsideIsToldOnce(GraphicsFixture& gpu)
+{
+    constexpr bool kMarks  = kReportsPaintOutsideBounds;
+    constexpr size_t kOnce = kMarks ? 1u : 0u;
+    const PaintReports reports;
+    const PaintMarksOn on;
+    {
+        SmallView scene(gpu);
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        auto* const bar = root->AddChild<DxUi::MenuBar>();
+        bar->SetItems({DxUi::MenuBarItem{.text = L"An item wider than its bar", .mnemonic = L'A', .enabled = true}});
+        bar->SetBounds(D2D1::RectF(100.0f, 60.0f, 140.0f, 96.0f));
+        scene.View().Controls().SetRoot(std::move(root));
+        const auto settle = [&]
+        {
+            for (int frame = 0; frame < 60; ++frame)
+                scene.Frame();
+            return CountMarkPixels(scene.Pixels()) != 0u;
+        };
+        const auto hover = [&](bool over)
+        {
+            static_cast<void>(scene.View().DispatchPointer({DxUi::PointerAction::Move, over ? 110.0f : 10.0f, over ? 75.0f : 220.0f}));
+            return settle();
+        };
+        Check(! settle() && PaintReports::Take().empty(), "a MenuBar at rest is not reported");
+        size_t told = 0u;
+        for (int time = 0; time < 3; ++time)
+        {
+            Check(hover(true) == kMarks, "the mark is there at each hover");
+            Check(! hover(false), "and goes with it");
+            told += PaintReports::Take().size();
+        }
+        std::cout << std::format("  [paint report] a MenuBar hovered three times at the same bounds: {} message(s)\n", told);
+        Check(told == kOnce, "a control outside at each hover at the same bounds is reported once");
+        bar->SetBounds(D2D1::RectF(100.0f, 60.0f, 440.0f, 96.0f));
+        static_cast<void>(settle()); // the pointer is told of the new bounds once they are prepared
+        Check(! hover(true) && bar->GetHoveredIndex().has_value() && ! hover(false), "a hovered MenuBar with room is not marked");
+        bar->SetBounds(D2D1::RectF(100.0f, 60.0f, 152.0f, 96.0f));
+        static_cast<void>(settle());
+        Check(hover(true) == kMarks, "squeezed again it is marked");
+#if defined(_DEBUG)
+        Check(DxUi::PaintExtentAccess::PaintMarkLabel(scene.View().Controls(), *bar).find(L"bounds 52 x 36") != std::wstring_view::npos,
+              "and its label has its bounds now");
+#endif
+        const std::vector<std::wstring> again = PaintReports::Take();
+        Check(again.size() == kOnce, "given room, then squeezed: a second message");
+        Check(again.empty() || again.front().find(L"52 x 36 DIP") != std::wstring::npos, "with its bounds now");
+    }
+    // The frames themselves, on a control whose paint allocates nothing.
+    SmallView scene(gpu);
+    auto root       = std::make_unique<DxUi::Panel>();
+    auto* const box = root->AddChild<ShapeProbe>();
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+    box->SetBounds(D2D1::RectF(100.0f, 60.0f, 140.0f, 96.0f));
+    scene.View().Controls().SetRoot(std::move(root));
+    const auto frameAllocations = [&](bool outside)
+    {
+        box->draw = outside ? [](DxUi::ControlHost& host, const DxUi::Control& control)
+        {
+            const D2D1_RECT_F at = control.GetBounds();
+            DxUi::FillRectangleWithColor(host, D2D1::RectF(at.left, at.top, at.right + 60.0f, at.bottom), D2D1::ColorF(0x30A040u));
+        } : +[](DxUi::ControlHost& host, const DxUi::Control& control) { DxUi::FillRectangleWithColor(host, control.GetBounds(), D2D1::ColorF(0x30A040u)); };
+        scene.View().MarkDirty(); // whole: no region frame repaints the part outside
+        const size_t before = allocations;
+        countAllocations    = true;
+        scene.Frame();
+        countAllocations = false;
+        return allocations - before;
+    };
+    std::vector<size_t> made;
+    for (const bool shown : {true, false})
+    {
+        DxUi::Diagnostics::paintBoundsMark.store(shown);
+        for (int time = 0; time < 4; ++time)
+        {
+            made.push_back(frameAllocations(true));
+            made.push_back(frameAllocations(false));
+        }
+    }
+    std::cout << "  [paint mark] allocations of the frames out, in, out, in ... (then with the switch off):";
+    for (const size_t count : made)
+        std::cout << ' ' << count;
+    std::cout << '\n';
+    Check(PaintReports::Take().size() == kOnce, "a control outside again at the same bounds is reported once");
+    Check(std::all_of(made.begin() + 2, made.end(), [](size_t count) { return count == 0u; }), "from the second time on a frame of it allocates nothing");
+    std::cout << "PASS a control outside at each hover is reported once and marked each time\n";
+}
+
+// Places: a mark that is not shown takes none, and one that frees goes to a control that waits.
+inline void TestMarkPlaces(GraphicsFixture& gpu)
+{
+#if defined(_DEBUG)
+    const PaintReports reports;
+    const PaintMarksOn on;
+    const D2D1_RECT_F view = D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight));
+    const auto fill        = [](DxUi::Panel& panel, int count)
+    {
+        std::vector<DxUi::Checkbox*> made;
+        for (int index = 0; index < count; ++index)
+        {
+            const float x = 40.0f + 50.0f * static_cast<float>(index % 8);
+            const float y = 20.0f + 40.0f * static_cast<float>(index / 8);
+            made.push_back(panel.AddChild<DxUi::Checkbox>(L""));
+            made.back()->SetBounds(D2D1::RectF(x, y, x, y));
+        }
+        return made;
+    };
+    {
+        SmallView scene(gpu);
+        const auto marks = [&]
+        {
+            for (int frame = 0; frame < 3; ++frame)
+                scene.Frame();
+            return DxUi::PaintExtentAccess::PaintMarkCount(scene.View().Controls());
+        };
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(view);
+        auto* const group = root->AddChild<DxUi::Panel>();
+        group->SetBounds(view);
+        auto* const last = root->AddChild<DxUi::Checkbox>(L"");
+        last->SetBounds(D2D1::RectF(240.0f, 200.0f, 270.0f, 230.0f));
+        static_cast<void>(fill(*group, 16));
+        scene.View().Controls().SetRoot(std::move(root));
+        Check(marks() == 16u, "sixteen controls outside have sixteen marks");
+        group->SetVisible(false);
+        last->SetBounds(D2D1::RectF(240.0f, 200.0f, 240.0f, 200.0f));
+        Check(marks() == 1u && CountMarkPixels(scene.Pixels()) != 0u, "sixteen marked controls on a hidden panel take no place");
+        group->SetVisible(true);
+        Check(marks() == 16u, "shown again, there are sixteen marks at most");
+        Check(scene.Pixels() == scene.WholePixels(), "and the view equals a whole repaint of it");
+    }
+    {
+        SmallView scene(gpu);
+        const auto marks = [&]
+        {
+            for (int frame = 0; frame < 3; ++frame)
+                scene.Frame();
+            return DxUi::PaintExtentAccess::PaintMarkCount(scene.View().Controls());
+        };
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(view);
+        const std::vector<DxUi::Checkbox*> boxes = fill(*root, 40);
+        scene.View().Controls().SetRoot(std::move(root));
+        Check(marks() == 16u, "forty controls outside have sixteen marks");
+        for (size_t index = 0u; index < 38u; ++index)
+        {
+            const D2D1_RECT_F at = boxes[index]->GetBounds();
+            boxes[index]->SetBounds(D2D1::RectF(at.left, at.top, at.left + 30.0f, at.top + 30.0f));
+            if (const size_t now = marks(); now != (std::min)(size_t{16u}, 39u - index))
+            {
+                std::cout << std::format("  [paint mark] {} control(s) outside, {} mark(s)\n", 39u - index, now);
+                Check(false, "a place that frees goes to a control outside that had none");
+            }
+        }
+        Check(PaintReports::Take().size() == 57u, "each control was reported once");
+    }
+    std::cout << "PASS the places of the marks go to controls that are seen outside\n";
+#else
+    static_cast<void>(gpu);
+#endif
+}
+
 // Each control of the motion catalog, once, with the name of the first row that makes it.
 [[nodiscard]] inline std::vector<std::pair<Maker, const char*>> CatalogMakers()
 {
@@ -1021,6 +1221,8 @@ inline void RunAll(GraphicsFixture& gpu)
     TestReportsAgreeWithPixels(gpu);
     TestMarkIsDrawnWhileOutside(gpu);
     TestReportSaysHowTheOutsideIsRepainted(gpu);
+    TestHoverOutsideIsToldOnce(gpu);
+    TestMarkPlaces(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -1046,6 +1248,10 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestMarkIsDrawnWhileOutside(gpu);
     else if (name == L"reporttext")
         TestReportSaysHowTheOutsideIsRepainted(gpu);
+    else if (name == L"hover")
+        TestHoverOutsideIsToldOnce(gpu);
+    else if (name == L"places")
+        TestMarkPlaces(gpu);
     else if (name == L"others")
         MeasureOtherControls(gpu);
     else
