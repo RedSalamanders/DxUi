@@ -682,8 +682,10 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   the tab came from; it is released there. The travel is drawn only: the order and the layout, which hit testing and UI
   Automation read, are final before it starts. A drop's `SetOnTabReordered` callback runs in the same call, just after
   the travel has started, and a callback that changes the tabs or selects another one ends the travel there. Meanwhile
-  the slot shows the gap, and the picture is on whole device pixels. Like a gliding tab it passes its place by up to 2
-  percent of the way before it rests. A frame in flight allocates, lays out and creates nothing and repaints the header
+  the slot shows the gap, and the picture is on whole device pixels. It stops where it first reaches the slot: its
+  spring passes the slot by up to 2 percent of the way and comes back, as a gliding tab shows, but no frame draws the
+  picture past the slot, and the first tick that finds the spring less than half a device pixel short of the slot, or
+  past it, releases the picture. A frame in flight allocates, lays out and creates nothing and repaints the header
   band only; the last one draws the tab in its slot. The picture is released at once, with no travel, where it is less
   than half a device pixel from the slot, under both forms of reduced motion, and where the control is disabled, hidden
   or not seen. A travel ends in the call that changes the tabs or selects another one, moves a tab by key, disables or

@@ -11035,6 +11035,13 @@ struct TabControl::LiftedTab final
     Detail::PageSnapshot shot; // the tab and its shadow
     // The travel: the distance along the row from the tab's slot, to 0. A scroll of the strip takes the picture with the slot.
     Detail::AnimatedFloat travel{0.0f, Detail::MotionToken::SpringSpatial};
+    float travelSide = 1.0f; // the side of the slot the travel started on: the sign of its first distance
+    // A value of the travel as the picture is drawn: the spring passes the slot and comes back, the picture stops where it first
+    // reaches it (unlike a gliding tab, which shows its spring's pass). The tick and the paint both read the travel through this.
+    [[nodiscard]] float DrawnTravel(float value) const noexcept
+    {
+        return travelSide < 0.0f ? (std::min)(value, 0.0f) : (std::max)(value, 0.0f);
+    }
     // What the picture was made under: a paint under another releases it.
     wil::com_ptr_nothrow<ID2D1Device> device;
     float dpi = 0.0f;
@@ -13233,7 +13240,7 @@ float TabControl::GetLiftedOffsetDip(const LiftedTab& lifted, float pixelScale) 
 {
     float left = lifted.leftDip;
     if (lifted.travels && _selectedIndex) // the selected tab is the picture's (GetShownLiftedTab)
-        left = GetTabRect(_selectedIndex.value()).left + Detail::ShownValue(GetHost(), lifted.travel);
+        left = GetTabRect(_selectedIndex.value()).left + lifted.DrawnTravel(Detail::ShownValue(GetHost(), lifted.travel));
     const float offset = left - lifted.tabRect.left;
     return pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(offset * pixelScale) / pixelScale : offset;
 }
@@ -13256,6 +13263,7 @@ bool TabControl::TravelLiftedTab() noexcept
     if (std::fabs(from) * PaintExtentAccess::PixelScale(*host) < 0.5f)
         return ReleaseLiftedTab();
     const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
+    lifted.travelSide    = from < 0.0f ? -1.0f : 1.0f;
     lifted.travel.Snap(from);
     lifted.travel.Retarget(0.0f, Detail::MotionToken::SpringSpatial, nowUs, Detail::HostMotionPolicy(*host));
     // A probe names the field while the picture is held (~LiftedTab).
@@ -13282,18 +13290,17 @@ bool TabControl::TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept
             InvalidateHeaderBand(host);
         return false;
     }
-    Detail::AnimatedFloat& field  = _motion->lifted->travel;
-    const uint64_t nowUs          = Detail::AnimationClockUs(nowTickMs);
-    const float scale             = PaintExtentAccess::PixelScale(host);
-    constexpr float kFrameSeconds = 1.0f / 60.0f;
-    bool again                    = GetShownLiftedTab() && ! PageTransitionAccess::IsNotShown(host, *this) && ! field.StartsAfter(nowUs) &&
-                                    field.Advance(nowUs, Detail::HostMotionPolicy(host));
+    LiftedTab& lifted            = *_motion->lifted;
+    Detail::AnimatedFloat& field = lifted.travel;
+    const uint64_t nowUs         = Detail::AnimationClockUs(nowTickMs);
+    const float scale            = PaintExtentAccess::PixelScale(host);
+    bool again                   = GetShownLiftedTab() && ! PageTransitionAccess::IsNotShown(host, *this) && ! field.StartsAfter(nowUs) &&
+                                   field.Advance(nowUs, Detail::HostMotionPolicy(host));
+    // It lands where it first reaches the slot: at the first tick that finds its spring less than half a device pixel short of
+    // the slot, where it is drawn at the slot already, or past it. The spring's speed there is not waited out, and its pass of
+    // the slot is never drawn (LiftedTab::DrawnTravel).
     if (again)
-    {
-        // It lands as a gliding tab does (TickReorderGlide): drawn at the slot already, and slower than half a pixel in a frame.
-        const Detail::MotionSample sample = field.Sample(nowUs);
-        again                             = std::fabs(sample.value) * scale >= 0.5f || std::fabs(sample.velocity) * scale * kFrameSeconds >= 0.5f;
-    }
+        again = std::fabs(lifted.DrawnTravel(field.Sample(nowUs).value)) * scale >= 0.5f;
     // The last frame draws the tab in its slot; this tick then releases the block.
     if (! again)
         ReleaseLiftedTab();

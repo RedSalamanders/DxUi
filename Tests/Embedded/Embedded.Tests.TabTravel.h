@@ -39,9 +39,10 @@ inline void StartTravel(TabView& view, const TravelEnd& end)
     end.run(view, DragAway(view, end.elsewhere));
 }
 
-// At each such end the picture is where it was, then goes to the tab's slot without turning back before it, passes it by no more
-// than its spring does and comes back, by whole device pixels, and is released there with the motion block. The order and the
-// callback are done at the release and not again. Both flows, four scales.
+// At each such end the picture is where it was, then goes to the tab's slot without turning back and stops where it first reaches
+// it: no frame draws it past the slot (its spring passes its target and comes back; the picture does not), by whole device pixels,
+// and it is released there with the motion block. The order and the callback are done at the release and not again. Both flows,
+// four scales.
 inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu)
 {
     for (const bool rtl : {false, true})
@@ -56,6 +57,9 @@ inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu)
                 const float x                  = DragAway(view, end.elsewhere);
                 const float from               = LiftedLeft(view);
                 const std::vector<float> slots = {view.rest[0].left, view.rest[1].left};
+                DxUi::Detail::MotionProbe probe;
+                DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+                const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
                 end.run(view, x);
                 const size_t index       = end.commits ? 1u : 0u;
                 const std::wstring order = end.commits ? L"Bravo,Alpha,Charlie,Delta" : L"Alpha,Bravo,Charlie,Delta";
@@ -64,11 +68,29 @@ inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu)
                 const float scale = dpi / 96.0f;
                 const float slot  = view.Rest(index);
                 check(std::fabs(LiftedLeft(view) - from) * scale <= 1.01f && std::fabs(slot - from) > 5.0f, "it starts where the drag left it");
+                const float way = slot > from ? 1.0f : -1.0f;
+                // The travel's own spring, which a motion probe names while the picture is held: its distance from the slot.
+                const DxUi::Detail::MotionProbe::Start* spring = nullptr;
+                size_t springs                                 = 0u;
+                for (size_t start = 0u; start < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++start)
+                {
+                    const DxUi::Detail::MotionProbe::Start& one = probe.starts[start];
+                    if (one.control == view.tabs && ! one.landed && one.scalar && one.token == DxUi::Detail::MotionToken::SpringSpatial &&
+                        std::fabs(one.scalar->Value(view.Host()) - (from - slot)) * scale <= 1.01f)
+                    {
+                        spring = &one;
+                        ++springs;
+                    }
+                }
+                check(springs == 1u, "a motion probe names the travel's spring, which starts at the picture's distance from the slot");
                 float last       = LiftedLeft(view);
+                float beyondPx   = 0.0f;                                // the furthest a frame drew it past the slot, in device pixels
+                float lastStepPx = 0.0f;                                // its last step while it was held, in device pixels
+                float shortPx    = (std::numeric_limits<float>::max)(); // the least the spring was short of the slot in a frame with the picture
                 bool oneWay      = true;
-                bool reached     = false;
                 bool wholePixels = true;
                 size_t between   = 0u;
+                size_t held      = 0u; // the frames that drew the picture
                 size_t frames    = 0u;
                 for (; frames < 300u && view.TickRequested(); ++frames)
                 {
@@ -79,18 +101,29 @@ inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu)
                     const float now    = LiftedLeft(view);
                     const float pixels = (now - from) * scale;
                     wholePixels        = wholePixels && std::fabs(pixels - std::round(pixels)) < 0.01f;
-                    // One way to the slot, then within the 2 percent spring.spatial passes its target by, as the gliding tabs do.
-                    reached = reached || (slot - now) * (slot - from) <= 0.0f;
-                    oneWay  = oneWay &&
-                              (reached ? std::fabs(now - slot) <= 0.025f * std::fabs(slot - from) + 1.0f / scale : (now - last) * (slot - from) >= -1.0e-3f);
+                    // One way to the slot, and never past it: on whole device pixels, at most half a pixel beyond.
+                    oneWay     = oneWay && (now - last) * way >= -1.0e-3f;
+                    beyondPx   = (std::max)(beyondPx, (now - slot) * way * scale);
+                    lastStepPx = (now - last) * way * scale;
+                    // The spring at this frame's clock, on the side it started from: the spring goes on past the slot and comes
+                    // back, so a frame that still draws the picture is one whose tick found the spring short of the slot.
+                    if (spring && spring->scalar)
+                        shortPx = (std::min)(shortPx, spring->scalar->Value(view.Host()) * -way * scale);
                     between += std::fabs(now - from) > 1.0f && std::fabs(now - slot) > 1.0f ? 1u : 0u;
                     last = now;
+                    ++held;
                 }
                 std::cout << "tab travel (" << end.what << ", " << dpi << " DPI, rtl " << rtl << "): from " << from << " to " << slot << ", " << between
-                          << " frames between, last at " << last << ", " << frames << " frames\n";
-                check(between >= 3u && oneWay, "it goes to the slot without turning back, then stays within 2.5 percent of the way and a pixel of it");
+                          << " frames between, last at " << last << ", at most " << beyondPx << " px beyond, the spring at least " << shortPx << " px short, "
+                          << held << " of " << frames << " frames with the picture\n";
+                check(between >= 3u && oneWay, "it goes to the slot without turning back");
+                check(beyondPx <= 0.51f, "no frame draws it past the slot");
                 check(wholePixels, "it is on whole device pixels at every frame");
-                check(std::fabs(last - slot) <= 3.0f, "it is at the slot when it is released");
+                // Released by the first tick that finds the spring at the slot (less than half a device pixel short of it, or past
+                // it): the frame after the picture's last one draws the tab there, no further from the picture's last place than the
+                // picture's own last step and a pixel.
+                check(shortPx >= 0.49f, "the tick that finds the spring at the slot releases the picture: no frame waits for the spring to rest");
+                check((slot - last) * way * scale <= (std::max)(lastStepPx, 0.0f) + 1.01f, "it is at the slot when it is released");
                 check(frames < 300u && LiftedBytes(view) == 0u && ! DxUi::PageTransitionAccess::TabMotionHeld(*view.tabs), "nothing is held at rest");
                 check(calls == (end.commits ? 1u : 0u), "the travel makes no callback");
             }
