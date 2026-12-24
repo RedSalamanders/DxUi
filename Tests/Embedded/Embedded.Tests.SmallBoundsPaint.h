@@ -768,6 +768,11 @@ inline void TestMarkIsDrawnWhileOutside(GraphicsFixture& gpu)
         const std::vector<uint8_t> shown = marked.Frames();
         std::cout << std::format("  [paint mark] a Toggle at 0 x 0 DIP: {} pixel(s) of the mark's colour\n", CountMarkPixels(shown));
         Check((CountMarkPixels(shown) != 0u) == kMarks, "a Toggle at 0 x 0 is marked in a Debug build only");
+#if defined(_DEBUG)
+        Check(DxUi::PaintExtentAccess::PaintMarkLabel(marked.scene.View().Controls(), *marked.toggle)
+                  .starts_with(L"DxUi::Toggle: bounds 0 x 0, draws 34 x 20 (paints outside its bounds"),
+              "the label starts with the class and the two sizes, which a narrow view does not cut");
+#endif
         Check(HasMark(shown, kMarked) == kMarks, "the mark's outline is around what the control drew and its bounds, its label under it");
         Check(kMarks || shown == plain, "a Release build's picture is the one without the mark");
         Check(shown == marked.scene.WholePixels(), "the marked picture equals a whole repaint of it");

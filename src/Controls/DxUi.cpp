@@ -4194,7 +4194,8 @@ void PaintExtentAccess::NotePaintMark(ControlHost& host, const Control& control,
             made.shown = mark->shown;
             made.place = mark->place;
         }
-        made.label = std::format(L"{} paints outside its bounds (bounds {} x {}, draws {} x {}). See the debugger output.",
+        // What a narrow view cuts is its end.
+        made.label = std::format(L"{}: bounds {} x {}, draws {} x {} (paints outside its bounds; see the debugger output)",
                                  ClassName(control),
                                  dip(bounds.right - bounds.left),
                                  dip(bounds.bottom - bounds.top),
