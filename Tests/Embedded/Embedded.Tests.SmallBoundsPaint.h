@@ -18,8 +18,8 @@
 //   where the bounds leave the accent no room.
 // - report, reportcatalog, reportoracle: a Debug build tells the developer, through the diagnostics sink, that a control paints
 //   outside its bounds; a Release build says nothing. report: one message at the paint where a Toggle starts to be outside, none
-//   until it was inside again. reportcatalog: no message from any row of the motion catalog at its usual bounds. reportoracle:
-//   at 0 x 0, 3 x 3 and 7 x 7 DIP every control reported draws pixels outside, and the controls the message misses are a fixed list.
+//   until it was inside again. reportcatalog: no message from any row of the motion catalog at its usual bounds but the MenuBar's, whose item is wider than its
+//   bar. reportoracle: at 0 x 0, 3 x 3 and 7 x 7 DIP every control reported draws pixels outside, and the controls the message misses are a fixed list.
 // - mark: a Debug build draws an outline and one line of text over each control reported (Diagnostics::paintBoundsMark, which
 //   this program turns off for every other test); it goes with its cause, follows a move or a scroll, costs no whole frame while
 //   it does not change, and there are 16 at most. A Release build draws none.
@@ -607,10 +607,17 @@ inline void TestCatalogAtUsualBoundsIsNotReported(GraphicsFixture& gpu)
 {
     const PaintReports reports;
     size_t reported    = 0u;
+    size_t menuBars    = 0u;
     const auto collect = [&](const char* name, std::string_view when)
     {
         for (const std::wstring& message : PaintReports::Take())
         {
+            // The MenuBar rows' item is wider than their bar: its highlight goes outside, which each row's scene is told once.
+            if (when == "through its change" && message.find(L"Control: DxUi::MenuBar,") != std::wstring::npos)
+            {
+                ++menuBars;
+                continue;
+            }
             ++reported;
             std::cout << "  [paint report] \"" << name << "\" " << when << ":\n" << Narrow(message) << '\n';
         }
@@ -642,7 +649,8 @@ inline void TestCatalogAtUsualBoundsIsNotReported(GraphicsFixture& gpu)
     }
     std::cout << std::format(
         "  [paint report] {} catalog rows and {} controls at 6 scales: {} message(s)\n", ControlMotionCatalog::kRows.size(), atScales.size(), reported);
-    Check(reported == 0u, "no control of the motion catalog is reported at its usual bounds");
+    Check(menuBars == (kReportsPaintOutsideBounds ? 3u : 0u), "the three MenuBar rows, whose item is wider than its bar, are reported once each");
+    Check(reported == 0u, "no other control of the motion catalog is reported at its usual bounds");
     std::cout << "PASS no control at its usual bounds is reported\n";
 }
 

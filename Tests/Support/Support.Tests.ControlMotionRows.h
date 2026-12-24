@@ -288,7 +288,7 @@ template <bool Increase> DxUi::Control* MakeStepperButton(DxUi::Panel& parent)
 inline DxUi::Control* MakeCatalogMenuBar(DxUi::Panel& parent)
 {
     auto* const bar = parent.AddChild<DxUi::MenuBar>();
-    bar->SetItems({DxUi::MenuBarItem{.text = L"Motion catalog item", .mnemonic = L'M', .enabled = true}});
+    bar->SetItems({DxUi::MenuBarItem{.text = L"Motion catalog menu item", .mnemonic = L'M', .enabled = true}});
     bar->SetOnOpenItem([](size_t, POINT, bool) {});
     return bar;
 }
