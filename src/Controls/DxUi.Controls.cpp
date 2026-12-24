@@ -628,6 +628,26 @@ float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept
     return LineCenterDipAt(PaintExtentAccess::PixelScale(host), centerDip, HairlineWidthPx(host));
 }
 
+#if defined(_DEBUG)
+namespace
+{
+// Debug builds only: a shape about to be drawn, for the report of a control that paints outside its bounds. Its box is grown by
+// a stroke's half width; a shape with no alpha or an empty box is nothing.
+void NoteShapeDrawn(ControlHost& host, const D2D1_RECT_F& box, const D2D1_COLOR_F& color, float growX = 0.0f, float growY = 0.0f) noexcept
+{
+    const D2D1_RECT_F grown = D2D1::RectF(box.left - growX, box.top - growY, box.right + growX, box.bottom + growY);
+    if (color.a > 0.0f && grown.right > grown.left && grown.bottom > grown.top)
+        PaintExtentAccess::NoteShape(host, grown);
+}
+
+[[nodiscard]] D2D1_RECT_F EllipseBox(const D2D1_ELLIPSE& ellipse) noexcept
+{
+    return D2D1::RectF(
+        ellipse.point.x - ellipse.radiusX, ellipse.point.y - ellipse.radiusY, ellipse.point.x + ellipse.radiusX, ellipse.point.y + ellipse.radiusY);
+}
+} // namespace
+#endif
+
 void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounded, const D2D1_COLOR_F& color) noexcept
 {
     auto* dc = host.GetDeviceContext();
@@ -638,6 +658,9 @@ void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounde
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, rounded.rect, color);
+#endif
         dc->FillRoundedRectangle(&rounded, brush);
     }
 }
@@ -652,6 +675,9 @@ void DrawRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounde
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, rounded.rect, color, strokeWidth * 0.5f, strokeWidth * 0.5f);
+#endif
         dc->DrawRoundedRectangle(&rounded, brush, strokeWidth);
     }
 }
@@ -666,6 +692,9 @@ void FillRectangleWithColor(ControlHost& host, const D2D1_RECT_F& rect, const D2
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, rect, color);
+#endif
         dc->FillRectangle(rect, brush);
     }
 }
@@ -680,6 +709,15 @@ void DrawLineWithColor(ControlHost& host, D2D1_POINT_2F from, D2D1_POINT_2F to, 
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        // Flat ends: the stroke grows the line only across its direction.
+        if (const float length = std::hypot(to.x - from.x, to.y - from.y); length > 0.0f)
+            NoteShapeDrawn(host,
+                           D2D1::RectF((std::min)(from.x, to.x), (std::min)(from.y, to.y), (std::max)(from.x, to.x), (std::max)(from.y, to.y)),
+                           color,
+                           strokeWidth * 0.5f * std::abs(to.y - from.y) / length,
+                           strokeWidth * 0.5f * std::abs(to.x - from.x) / length);
+#endif
         dc->DrawLine(from, to, brush, strokeWidth);
     }
 }
@@ -694,6 +732,9 @@ void FillEllipseWithColor(ControlHost& host, const D2D1_ELLIPSE& ellipse, const 
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, EllipseBox(ellipse), color);
+#endif
         dc->FillEllipse(&ellipse, brush);
     }
 }
@@ -708,6 +749,9 @@ void DrawEllipseWithColor(ControlHost& host, const D2D1_ELLIPSE& ellipse, const 
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, EllipseBox(ellipse), color, strokeWidth * 0.5f, strokeWidth * 0.5f);
+#endif
         dc->DrawEllipse(&ellipse, brush, strokeWidth);
     }
 }
@@ -8816,7 +8860,10 @@ void Slider::Paint(ControlHost& host) const
     {
         // Constrain only the extra touch feedback; ancestor viewport and host clips stay stacked, ScrollPanel's transform included.
         dc->PushAxisAlignedClip(GetBounds(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        auto restoreClip            = wil::scope_exit([dc] { dc->PopAxisAlignedClip(); });
+        auto restoreClip = wil::scope_exit([dc] { dc->PopAxisAlignedClip(); });
+#if defined(_DEBUG)
+        const PaintExtentAccess::ShapeClipScope noteClip(host, GetBounds());
+#endif
         const D2D1_RECT_F touchHalo = GetTouchHaloRect();
         const float touchRadius     = (touchHalo.right - touchHalo.left) * 0.5f;
         if (theme.highContrast)

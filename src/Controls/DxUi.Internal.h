@@ -1156,6 +1156,10 @@ struct PaintExtentAccess final
     // The control has painted since it joined its host (W5.4): set by a PaintingScope outside the frame verifier's reference
     // paint, cleared when its host changes. A state set before it lands at once (AssignAnimated, Button::MoveMotion).
     static constexpr uint8_t kPainted = 16u;
+#if defined(_DEBUG)
+    // Debug builds only: the last paint drew a shape beyond bounds plus reach, and the developer was told (NoteShape).
+    static constexpr uint8_t kShapesOutside = 32u;
+#endif
     [[nodiscard]] static bool HasPainted(const Control& control) noexcept
     {
         return (control._paintFlags & kPainted) != 0u;
@@ -1334,6 +1338,32 @@ struct PaintExtentAccess final
     static void NoteTextInk(ControlHost& host, IDWriteTextLayout* layout, D2D1_POINT_2F origin) noexcept;
     // Text whose ink the host cannot know (DrawText without a layout) counts as escaping.
     static void NoteUnknownTextInk(ControlHost& host) noexcept;
+#if defined(_DEBUG)
+    // Debug builds only: a shape drawn while a control paints, its box `boxDip` (a stroke's half width included) under the
+    // context's transform now. Where a control with a bounded limit drew outside it, the end of its PaintingScope tells the
+    // developer once (DeliverPaintOutsideReport, DxUi.cpp). It changes nothing a paint, a region or the ink escape reads.
+    static void NoteShape(ControlHost& host, D2D1_RECT_F boxDip) noexcept;
+    [[nodiscard]] static const Control* ParentOf(const Control& control) noexcept
+    {
+        return control._parent;
+    }
+    struct PaintingScope;
+    // For its lifetime the shapes noted are cut to `rectDip`: a control draws them under a clip of its own.
+    class ShapeClipScope final
+    {
+    public:
+        ShapeClipScope(const ControlHost& host, const D2D1_RECT_F& rectDip) noexcept;
+        ~ShapeClipScope();
+        ShapeClipScope(const ShapeClipScope&)            = delete;
+        ShapeClipScope& operator=(const ShapeClipScope&) = delete;
+        ShapeClipScope(ShapeClipScope&&)                 = delete;
+        ShapeClipScope& operator=(ShapeClipScope&&)      = delete;
+
+    private:
+        const PaintingScope* _painting = nullptr;
+        D2D1_RECT_F _outer{};
+    };
+#endif
     // The registry row of Panel::_paintExtent (DxUi.RetainedCaches.cpp).
     [[nodiscard]] static size_t CachedExtents(const Control& control) noexcept;
     static void DropCachedExtent(Control& control) noexcept;
@@ -1383,6 +1413,20 @@ struct PaintExtentAccess final
         bool outerClipBounded = false;
         // W5.3: the control's render effects, pushed before everything above reads the world transform and popped last.
         RenderEffectsAccess::Pushed effects{};
+#if defined(_DEBUG)
+        // Debug builds only: the shapes the control drew itself (NoteShape), in its coordinates.
+        struct Shapes final
+        {
+            const PaintingScope* outer        = nullptr; // the scope this one is inside, on this thread
+            const ID2D1DeviceContext* context = nullptr; // null: nothing is noted
+            const ID2D1Image* target          = nullptr; // identity only
+            D2D1_MATRIX_3X2_F world{};                   // the transform the control paints under, to the view's DIPs
+            D2D1_RECT_F clip{};                          // the clips of its own effects and of its own Paint
+            D2D1_RECT_F drawn{};
+            bool any = false;
+        };
+        mutable Shapes shapes{};
+#endif
         // Opacity 0 or a non-invertible transform: the caller does not call Paint (a caller that does draws into an empty clip).
         [[nodiscard]] bool SkipsPaint() const noexcept
         {

@@ -3,7 +3,8 @@
 // (Detail::kLibraryPaintReachDip, the margin every region frame grants a control around its bounds): a pixel drawn beyond it is
 // repainted by no region frame and stays on screen when the control moves or goes. Included once from Embedded.Tests.Embedded.cpp
 // after the reset model call tests; uses Check, Hr and StoppedTestClock from there. The Embedded suite runs RunAll, and alone
-// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
+// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|others]` (WARP,
+// no window, 96 DPI so a DIP is a pixel).
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
 //   width 200, and of width 0, 2, 7 and 8 with height 40: every pixel outside the bounds grown by the reach equals the same
@@ -15,6 +16,10 @@
 // - textfield, combobox: a focused TextField and Modern ComboBox at widths and heights from 0 to 9 DIP and at their usual size:
 //   the accent's own pixels (two pictures whose themes differ by its colour) lie inside the bounds themselves, and there are none
 //   where the bounds leave the accent no room.
+// - report, reportcatalog, reportoracle: a Debug build tells the developer, through the diagnostics sink, that a control paints
+//   outside its bounds; a Release build says nothing. report: one message at the paint where a Toggle starts to be outside, none
+//   until it was inside again. reportcatalog: no message from any row of the motion catalog at its usual bounds. reportoracle:
+//   at 0 x 0, 3 x 3 and 7 x 7 DIP every control reported draws pixels outside, and the controls the message misses are a fixed list.
 // - others (a measure, not part of RunAll): each control of the motion catalog at bounds of 0 x 0, 3 x 3 and 7 x 7 DIP in the
 //   middle of the view: one line for each that draws outside its bounds grown by the reach.
 #include "Controls/DxUi.Internal.h"
@@ -28,6 +33,7 @@
 #include <format>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -430,12 +436,311 @@ inline void MeasureOtherControls(GraphicsFixture& gpu)
         "[small bounds others] {} catalog controls at 0, 3 and 7 DIP: {} (control, size) pair(s) draw outside bounds + reach\n", makes.size(), drawing);
 }
 
+#if defined(_DEBUG)
+constexpr bool kReportsPaintOutsideBounds = true;
+#else
+constexpr bool kReportsPaintOutsideBounds = false;
+#endif
+
+// The messages about a control that paints outside its bounds, taken from the diagnostics sink while one lives.
+class PaintReports
+{
+public:
+    PaintReports() noexcept : _previous(DxUi::Diagnostics::sink)
+    {
+        Held().clear();
+        DxUi::Diagnostics::sink = [](std::wstring_view level, std::wstring_view message) noexcept
+        {
+            if (message.find(L"paints outside its bounds") != std::wstring_view::npos)
+                Held().push_back(std::wstring(level) + L": " + std::wstring(message));
+        };
+    }
+    PaintReports(const PaintReports&)            = delete;
+    PaintReports& operator=(const PaintReports&) = delete;
+    PaintReports(PaintReports&&)                 = delete;
+    PaintReports& operator=(PaintReports&&)      = delete;
+    ~PaintReports()
+    {
+        DxUi::Diagnostics::sink = _previous;
+    }
+    [[nodiscard]] static std::vector<std::wstring> Take()
+    {
+        return std::exchange(Held(), {});
+    }
+
+private:
+    [[nodiscard]] static std::vector<std::wstring>& Held() noexcept
+    {
+        static std::vector<std::wstring> held;
+        return held;
+    }
+    DxUi::Diagnostics::Sink _previous;
+};
+
+// The messages are ASCII but for a control's text, which is printed as '?' where it is not.
+[[nodiscard]] inline std::string Narrow(std::wstring_view text)
+{
+    std::string narrow;
+    for (const wchar_t unit : text)
+        narrow.push_back(unit < 0x80 ? static_cast<char>(unit) : '?');
+    return narrow;
+}
+
+// The size a message tells the developer to give ("give it at least W x H DIP").
+[[nodiscard]] inline D2D1_SIZE_F SizeToGive(const std::wstring& message)
+{
+    constexpr std::wstring_view kBefore = L"give it at least ";
+    const size_t at                     = message.find(kBefore);
+    if (at == std::wstring::npos)
+        return {};
+    const wchar_t* const from = message.c_str() + at + kBefore.size();
+    wchar_t* end              = nullptr;
+    const float width         = std::wcstof(from, &end);
+    if (std::wstring_view(end).substr(0u, 3u) != L" x ")
+        return {};
+    return D2D1::SizeF(width, std::wcstof(end + 3, nullptr));
+}
+
+inline void TestReportComesOnceUntilInside(GraphicsFixture& gpu)
+{
+    const PaintReports reports;
+    SmallView scene(gpu);
+    auto root = std::make_unique<DxUi::Panel>();
+    root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+    auto* const toggle = root->AddChild<DxUi::Toggle>(L"Motion");
+    toggle->SetAccessibleAutomationId(L"motion-toggle");
+    toggle->SetBounds(D2D1::RectF(240.0f, 100.0f, 240.0f, 100.0f));
+    scene.View().Controls().SetRoot(std::move(root));
+
+    // How many messages three frames and two whole repaints at `size` bring.
+    std::wstring last;
+    const auto paint = [&](D2D1_SIZE_F size)
+    {
+        toggle->SetBounds(D2D1::RectF(240.0f, 100.0f, 240.0f + size.width, 100.0f + size.height));
+        for (int frame = 0; frame < 3; ++frame)
+            scene.Frame();
+        for (int repaint = 0; repaint < 2; ++repaint)
+            static_cast<void>(scene.WholePixels());
+        const std::vector<std::wstring> taken = PaintReports::Take();
+        if (! taken.empty())
+            last = taken.back();
+        return taken.size();
+    };
+    constexpr size_t kOnce = kReportsPaintOutsideBounds ? 1u : 0u;
+    const size_t squeezed  = paint(D2D1::SizeF(0.0f, 0.0f));
+    std::cout << "  [paint report] a Toggle at 0 x 0 DIP: " << squeezed << " message(s)\n" << Narrow(last) << '\n';
+    Check(squeezed == kOnce, "a Toggle at 0 x 0 is reported once in a Debug build, at its first paint, and never in a Release build");
+    if constexpr (kReportsPaintOutsideBounds)
+    {
+        for (const std::wstring_view part : {std::wstring_view(L"warning: "),
+                                             std::wstring_view(L"DxUi::Toggle \"Motion\""),
+                                             std::wstring_view(L"motion-toggle"),
+                                             std::wstring_view(L"DxUi::Panel"),
+                                             std::wstring_view(L"left 240, top 100, 0 x 0 DIP"),
+                                             std::wstring_view(L"3 DIP around"),
+                                             std::wstring_view(L"above"),
+                                             std::wstring_view(L"below"),
+                                             std::wstring_view(L"SetVisible(false)")})
+            if (last.find(part) == std::wstring::npos)
+            {
+                std::cout << "  the message does not say: " << Narrow(part) << '\n';
+                Check(false, "the message names the control, its bounds, what it drew and how to fix it");
+            }
+        Check(std::ranges::count(last, L'\n') < 12, "the message is under a dozen lines");
+        const D2D1_SIZE_F size = SizeToGive(last);
+        Check(size.width > 0.0f && size.height > 0.0f, "the message says the size to give");
+        Check(paint(size) == 0u, "a Toggle given the size the message says is not reported");
+    }
+    Check(paint(D2D1::SizeF(160.0f, 36.0f)) == 0u, "a Toggle at its usual size is not reported");
+    Check(paint(D2D1::SizeF(0.0f, 0.0f)) == kOnce, "a Toggle squeezed again after a paint inside its bounds is reported once more");
+    Check(paint(D2D1::SizeF(1.0f, 1.0f)) == 0u, "a Toggle that stays outside is not reported again");
+    // Its render effects skip its paint, or clip it to its bounds: nothing it draws shows outside.
+    Check(paint(D2D1::SizeF(160.0f, 36.0f)) == 0u, "a Toggle at its usual size is not reported (before the effects)");
+    toggle->SetOpacity(0.0f);
+    Check(paint(D2D1::SizeF(0.0f, 0.0f)) == 0u, "a Toggle whose opacity skips its paint is not reported");
+    toggle->SetOpacity(1.0f);
+    Check(paint(D2D1::SizeF(0.0f, 0.0f)) == kOnce, "a Toggle shown again outside its bounds is reported");
+    std::cout << "PASS a control that paints outside its bounds is reported once until it paints inside them\n";
+}
+
+// The test against false reports: each row of the motion catalog at the catalog's bounds, before, during and after its change, and
+// each of its controls at rest at fractional scales, where borders and rings land on whole device pixels.
+inline void TestCatalogAtUsualBoundsIsNotReported(GraphicsFixture& gpu)
+{
+    const PaintReports reports;
+    size_t reported    = 0u;
+    const auto collect = [&](const char* name, std::string_view when)
+    {
+        for (const std::wstring& message : PaintReports::Take())
+        {
+            ++reported;
+            std::cout << "  [paint report] \"" << name << "\" " << when << ":\n" << Narrow(message) << '\n';
+        }
+    };
+    std::set<Maker> atScales;
+    for (const ControlMotionCatalog::Row& row : ControlMotionCatalog::kRows)
+    {
+        {
+            ControlMotionCatalog::Scene scene;
+            ControlMotionCatalog::Build(scene, row, gpu);
+            for (const bool on : {true, false})
+            {
+                row.apply(scene, on);
+                ControlMotionCatalog::Settle(scene, 1'000u);
+            }
+            collect(row.name, "through its change");
+        }
+        if (! atScales.insert(row.make).second)
+            continue;
+        for (const float dpi : {96.0f, 120.0f, 144.0f, 150.5f, 168.0f, 192.0f})
+        {
+            SmallView scene(gpu);
+            auto root = std::make_unique<DxUi::Panel>();
+            row.make(*root)->SetBounds(D2D1::RectF(10.3f, 10.3f, 170.3f, 46.3f));
+            scene.View().Controls().SetRoot(std::move(root));
+            Hr(scene.View().Prepare(kViewWidth, kViewHeight, dpi), "paint report frame at a scale");
+            collect(row.name, std::format("at {} DPI", dpi));
+        }
+    }
+    std::cout << std::format(
+        "  [paint report] {} catalog rows and {} controls at 6 scales: {} message(s)\n", ControlMotionCatalog::kRows.size(), atScales.size(), reported);
+    Check(reported == 0u, "no control of the motion catalog is reported at its usual bounds");
+    std::cout << "PASS no control at its usual bounds is reported\n";
+}
+
+// Each control of the motion catalog, once, with the name of the first row that makes it.
+[[nodiscard]] inline std::vector<std::pair<Maker, const char*>> CatalogMakers()
+{
+    std::vector<std::pair<Maker, const char*>> makers;
+    for (const ControlMotionCatalog::Row& row : ControlMotionCatalog::kRows)
+        if (std::ranges::find(makers, row.make, &std::pair<Maker, const char*>::first) == makers.end())
+            makers.emplace_back(row.make, row.name);
+    return makers;
+}
+
+[[nodiscard]] inline std::string ClassOf(Maker make)
+{
+    DxUi::Panel parent;
+    const DxUi::Control& control = *make(parent);
+    std::string name             = typeid(control).name();
+    if (const size_t scope = name.rfind(':'); scope != std::string::npos)
+        name.erase(0u, scope + 1u);
+    return name;
+}
+
+inline void TestReportsAgreeWithPixels(GraphicsFixture& gpu)
+{
+    const PaintReports reports;
+    size_t outsidePairs = 0u, reportedPairs = 0u, falseReports = 0u, stillOutside = 0u;
+    std::set<std::string> missed;
+    for (const auto& [make, name] : CatalogMakers())
+        for (const float extent : {0.0f, 3.0f, 7.0f})
+        {
+            const D2D1_RECT_F rect               = D2D1::RectF(240.0f, 100.0f, 240.0f + extent, 100.0f + extent);
+            const std::vector<uint8_t> reference = Render(gpu, nullptr, rect);
+            static_cast<void>(PaintReports::Take());
+            const std::vector<uint8_t> shown         = Render(gpu, make, rect);
+            const std::vector<std::wstring> messages = PaintReports::Take();
+            const Outside outside                    = CountOutside(shown, reference, rect);
+            const std::string type                   = ClassOf(make);
+            outsidePairs += outside.count != 0u ? 1u : 0u;
+            reportedPairs += messages.empty() ? 0u : 1u;
+            if (outside.count != 0u && messages.empty())
+            {
+                missed.insert(std::format("{} {}", type, extent));
+                std::cout << std::format("  [paint report] missed: {} (\"{}\") at {} x {} DIP: {} pixel(s) outside, box {}\n",
+                                         type,
+                                         name,
+                                         extent,
+                                         extent,
+                                         outside.count,
+                                         BoxText(outside));
+            }
+            if (outside.count == 0u && ! messages.empty())
+            {
+                ++falseReports;
+                std::cout << std::format(
+                    "  [paint report] FALSE: {} (\"{}\") at {} x {} DIP draws nothing outside\n{}\n", type, name, extent, extent, Narrow(messages.front()));
+            }
+            if (messages.empty())
+                continue;
+            // The size the message says is enough.
+            const D2D1_SIZE_F size = SizeToGive(messages.front());
+            static_cast<void>(Render(gpu, make, D2D1::RectF(240.0f, 100.0f, 240.0f + size.width, 100.0f + size.height)));
+            if (const std::vector<std::wstring> after = PaintReports::Take(); ! after.empty())
+            {
+                ++stillOutside;
+                std::cout << std::format("  [paint report] {} (\"{}\") given the {} x {} DIP the message at {} says is reported again:\n{}\n",
+                                         type,
+                                         name,
+                                         size.width,
+                                         size.height,
+                                         extent,
+                                         Narrow(after.front()));
+            }
+        }
+    std::cout << std::format("  [paint report] {} (control, size) pair(s) draw outside, {} reported, {} false, {} still outside at the size said\n",
+                             outsidePairs,
+                             reportedPairs,
+                             falseReports,
+                             stillOutside);
+    for (const std::string& miss : missed)
+        std::cout << "  [paint report] missed class and size: " << miss << '\n';
+    Check(falseReports == 0u, "every control reported outside its bounds draws pixels outside them");
+    Check(stillOutside == 0u, "a control given the size its message says is not reported");
+    if constexpr (kReportsPaintOutsideBounds)
+    {
+        // Why each is not seen. Slider, PageIndicator, ColorPicker: they declare the reach of what a small box cannot hold, so a
+        // region frame repaints it. ComboBox, TabControl, Tree: controls that clip their text have no limit to compare with.
+        // MenuBar: only its text goes outside. Splitter: it draws its handle on the device context directly. TagPicker: its inner
+        // ComboBox draws outside. MenuContentControl: a class that declares no extent. Button: the NumericStepper's, whose
+        // stepper the picture without it lacks (nothing of the Button is outside).
+        const std::set<std::string> known{"Button 0",
+                                          "Button 3",
+                                          "Button 7",
+                                          "ColorPicker 0",
+                                          "ColorPicker 3",
+                                          "ColorPicker 7",
+                                          "ComboBox 0",
+                                          "ComboBox 3",
+                                          "ComboBox 7",
+                                          "MenuBar 0",
+                                          "MenuBar 3",
+                                          "MenuBar 7",
+                                          "PageIndicator 0",
+                                          "PageIndicator 3",
+                                          "PageIndicator 7",
+                                          "Slider 0",
+                                          "Slider 3",
+                                          "Slider 7",
+                                          "Splitter 3",
+                                          "TabControl 0",
+                                          "TabControl 3",
+                                          "TabControl 7",
+                                          "TagPicker 3",
+                                          "TagPicker 7",
+                                          "Tree 0",
+                                          "Tree 3",
+                                          "Tree 7",
+                                          "MenuContentControl 0",
+                                          "MenuContentControl 3",
+                                          "MenuContentControl 7"};
+        Check(missed == known, "the controls that draw outside their bounds without a message are the known ones");
+    }
+    else
+        Check(reportedPairs == 0u, "a Release build reports no control");
+    std::cout << "PASS the reports of controls outside their bounds agree with the pixels\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestSwatchStaysInsideItsReach(gpu);
     TestRemovalLeavesNoStraySwatchRow(gpu);
     TestTextFieldAccentStaysInsideSmallBounds(gpu);
     TestComboBoxAccentStaysInsideSmallHeights(gpu);
+    TestReportComesOnceUntilInside(gpu);
+    TestCatalogAtUsualBoundsIsNotReported(gpu);
+    TestReportsAgreeWithPixels(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -451,6 +756,12 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestTextFieldAccentStaysInsideSmallBounds(gpu);
     else if (name == L"combobox")
         TestComboBoxAccentStaysInsideSmallHeights(gpu);
+    else if (name == L"report")
+        TestReportComesOnceUntilInside(gpu);
+    else if (name == L"reportcatalog")
+        TestCatalogAtUsualBoundsIsNotReported(gpu);
+    else if (name == L"reportoracle")
+        TestReportsAgreeWithPixels(gpu);
     else if (name == L"others")
         MeasureOtherControls(gpu);
     else

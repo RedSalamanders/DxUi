@@ -3888,6 +3888,173 @@ void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) n
     SurfaceBackdropAccess::BeginPass(host);
 }
 
+#if defined(_DEBUG)
+// ---- A control that paints outside its bounds, said to the developer (Debug builds only) --------------------------------
+namespace
+{
+thread_local const PaintExtentAccess::PaintingScope* t_paintingScope = nullptr; // the innermost one on this thread
+
+// What a control drew outside its bounds. `text` is the whole message.
+struct PaintOutsideReport final
+{
+    std::wstring text;
+};
+
+// The only place that knows where a report goes. It runs on the UI thread, inside the frame's paint, once the control's own
+// painting scope has put the host's state back: a sink finds the host as it is between two controls.
+void DeliverPaintOutsideReport(const PaintOutsideReport& report) noexcept
+{
+    Debug::Warning(L"{}", report.text);
+    OutputDebugStringW(report.text.c_str());
+    OutputDebugStringW(L"\n");
+}
+
+[[nodiscard]] std::wstring ClassName(const Control& control)
+{
+    std::string_view name = typeid(control).name();
+    if (name.starts_with("class "))
+        name.remove_prefix(6u);
+    else if (name.starts_with("struct "))
+        name.remove_prefix(7u);
+    return std::wstring(name.begin(), name.end());
+}
+
+// The control's class, the name a user or a test knows it by, and where it is in the tree.
+[[nodiscard]] std::wstring DescribeControl(const Control& control)
+{
+    std::wstring_view name = control.GetAccessibleName();
+    if (name.empty())
+    {
+        if (const auto* const button = dynamic_cast<const Button*>(&control))
+            name = button->GetText();
+        else if (const auto* const label = dynamic_cast<const Label*>(&control))
+            name = label->GetText();
+    }
+    std::wstring text = ClassName(control);
+    if (! name.empty())
+    {
+        constexpr size_t kLongest = 60u;
+        std::wstring shown(name.substr(0u, kLongest));
+        std::ranges::replace_if(shown, [](wchar_t unit) noexcept { return unit < L' '; }, L' ');
+        text += std::format(L" \"{}{}\"", shown, name.size() > kLongest ? L"..." : L"");
+    }
+    if (const std::wstring_view id = control.GetAccessibleAutomationId(); ! id.empty())
+        text += std::format(L" (automation id {})", id);
+    const Control* child = &control;
+    for (const Control* parent = PaintExtentAccess::ParentOf(control); parent; child = parent, parent = PaintExtentAccess::ParentOf(*parent))
+    {
+        text += L", ";
+        if (const auto* const panel = dynamic_cast<const Panel*>(parent))
+        {
+            const auto& children = panel->GetChildren();
+            for (size_t index = 0u; index < children.size(); ++index)
+                if (children[index].get() == child)
+                    text += std::format(L"child {} ", index);
+        }
+        text += L"of " + ClassName(*parent);
+    }
+    return text;
+}
+
+// `limit`: the bounds plus the reach the library allows the control.
+[[nodiscard]] std::wstring PaintOutsideText(const Control& control, const D2D1_RECT_F& limit, const D2D1_RECT_F& drawn, bool textOutside)
+{
+    const D2D1_RECT_F bounds = control.GetBounds();
+    const auto dip           = [](float value) { return std::format(L"{}", std::round(value * 10.0f) / 10.0f + 0.0f); };
+    std::wstring past;
+    const auto side = [&](float distance, const wchar_t* where)
+    {
+        if (distance >= 0.05f)
+            past += std::format(L"{}{} DIP {}", past.empty() ? L"" : L", ", dip(distance), where);
+    };
+    side(bounds.left - drawn.left, L"on the left");
+    side(bounds.top - drawn.top, L"above");
+    side(drawn.right - bounds.right, L"on the right");
+    side(drawn.bottom - bounds.bottom, L"below");
+    const std::wstring reach[]{dip(bounds.left - limit.left), dip(bounds.top - limit.top), dip(limit.right - bounds.right), dip(limit.bottom - bounds.bottom)};
+    const std::wstring margin = reach[0] == reach[1] && reach[0] == reach[2] && reach[0] == reach[3]
+                                    ? std::format(L"{} DIP around them", reach[0])
+                                    : std::format(L"{} DIP on the left, {} above, {} on the right and {} below", reach[0], reach[1], reach[2], reach[3]);
+    // The box around the bounds and what was drawn: at least the box itself, and enough for parts placed from an edge.
+    const float width  = std::ceil((std::max)(bounds.right, drawn.right) - (std::min)(bounds.left, drawn.left));
+    const float height = std::ceil((std::max)(bounds.bottom, drawn.bottom) - (std::min)(bounds.top, drawn.top));
+    return std::format(L"DxUi: a control paints outside its bounds.\n"
+                       L"Control: {}.\n"
+                       L"Its bounds: left {}, top {}, {} x {} DIP. The library allows it {}.\n"
+                       L"It drew: left {}, top {}, {} x {} DIP, which goes past its bounds by {}.{}\n"
+                       L"Why it matters: it paints over its neighbours, and the part outside is not repainted when it changes, moves or goes.\n"
+                       L"To fix it: give it at least {} x {} DIP, or let its panel measure it, or hide it with SetVisible(false) where the layout "
+                       L"leaves it no room.\n"
+                       L"Debug builds only. This is said once, until the control paints inside its bounds again.",
+                       DescribeControl(control),
+                       dip(bounds.left),
+                       dip(bounds.top),
+                       dip(bounds.right - bounds.left),
+                       dip(bounds.bottom - bounds.top),
+                       margin,
+                       dip(drawn.left),
+                       dip(drawn.top),
+                       dip(drawn.right - drawn.left),
+                       dip(drawn.bottom - drawn.top),
+                       past,
+                       textOutside ? L" Its text goes outside too." : L"",
+                       width,
+                       height);
+}
+
+[[nodiscard]] D2D1_RECT_F CutTo(const D2D1_RECT_F& rect, const D2D1_RECT_F& clip) noexcept
+{
+    return D2D1::RectF(
+        (std::max)(rect.left, clip.left), (std::max)(rect.top, clip.top), (std::min)(rect.right, clip.right), (std::min)(rect.bottom, clip.bottom));
+}
+} // namespace
+
+void PaintExtentAccess::NoteShape(ControlHost& host, D2D1_RECT_F boxDip) noexcept
+{
+    const PaintingScope* const painting = t_paintingScope;
+    ID2D1DeviceContext* const dc        = host.GetDeviceContext();
+    if (! painting || &painting->host != &host || ! host._paintingLimitBounded || ! dc || painting->shapes.context != dc || ! IsFiniteExtent(boxDip))
+        return;
+    PaintingScope::Shapes& shapes = painting->shapes;
+    // Drawn into another target (a mask, a snapshot): where it ends up is not known here.
+    wil::com_ptr_nothrow<ID2D1Image> target;
+    dc->GetTarget(target.put());
+    if (target.get() != shapes.target)
+        return;
+    D2D1_MATRIX_3X2_F now{};
+    dc->GetTransform(&now);
+    now = DipWorld(host, now);
+    if (std::memcmp(&now, &shapes.world, sizeof(now)) != 0)
+    {
+        // The control's Paint set a transform of its own: through it to the view, then back to the control's coordinates.
+        D2D1::Matrix3x2F back = *D2D1::Matrix3x2F::ReinterpretBaseType(&shapes.world);
+        if (! back.Invert())
+            return;
+        boxDip = TransformBox(*D2D1::Matrix3x2F::ReinterpretBaseType(&now) * back, boxDip);
+    }
+    boxDip = CutTo(boxDip, shapes.clip);
+    if (IsEmptyExtent(boxDip))
+        return;
+    shapes.drawn = shapes.any ? UnionRect(shapes.drawn, boxDip) : boxDip;
+    shapes.any   = true;
+}
+
+PaintExtentAccess::ShapeClipScope::ShapeClipScope(const ControlHost& host, const D2D1_RECT_F& rectDip) noexcept
+{
+    if (! t_paintingScope || &t_paintingScope->host != &host)
+        return;
+    _painting              = t_paintingScope;
+    _outer                 = _painting->shapes.clip;
+    _painting->shapes.clip = CutTo(_outer, rectDip);
+}
+
+PaintExtentAccess::ShapeClipScope::~ShapeClipScope()
+{
+    if (_painting)
+        _painting->shapes.clip = _outer;
+}
+#endif
+
 PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept : PaintingScope(paintingHost, control, nullptr)
 {
 }
@@ -3901,6 +4068,9 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
       outerBounded(paintingHost._paintingLimitBounded),
       outerEscaped(paintingHost._paintingInkEscaped)
 {
+#if defined(_DEBUG)
+    shapes.outer = std::exchange(t_paintingScope, this);
+#endif
     // W5.3: the control's render effects first, so everything below reads the world transform it paints under. W5.5: under a
     // panel's layout glide, composed with the glide (the same push: a child that only translates is painted at device scale).
     if (glide) [[unlikely]]
@@ -3950,6 +4120,21 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
     control._paintFlags        = static_cast<uint8_t>(control._paintFlags & ~kInkEscaped);
     host._paintingLimitBounded = (control._paintFlags & kClipsText) == 0u && OwnExtent(host, control, host._paintingLimitDip);
     control._paintFlags        = static_cast<uint8_t>(control._paintFlags | (wasEscaped ? kInkEscaped : 0u));
+#if defined(_DEBUG)
+    if (ID2D1DeviceContext* const dc = host.GetDeviceContext(); dc && host._paintingLimitBounded)
+    {
+        wil::com_ptr_nothrow<ID2D1Image> target;
+        dc->GetTarget(target.put());
+        shapes.context = dc;
+        shapes.target  = target.get();
+        dc->GetTransform(&shapes.world);
+        shapes.world = DipWorld(host, shapes.world);
+        shapes.clip  = D2D1::InfiniteRect();
+        if (RenderEffectsAccess::Has(control))
+            if (const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(control); sample.clip)
+                shapes.clip = sample.clipRect.rect;
+    }
+#endif
 }
 
 PaintExtentAccess::PaintingScope::~PaintingScope()
@@ -3971,6 +4156,30 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
             }
         }
     }
+#if defined(_DEBUG)
+    t_paintingScope           = shapes.outer;
+    bool tellShapesOutside    = false;
+    const bool textOutside    = host._paintingInkEscaped;
+    const D2D1_RECT_F allowed = host._paintingLimitDip;
+    // The frame verifier's reference paint reports nothing and clears nothing: it is no paint of the application.
+    if (control && host._paintingLimitBounded && ! lifetime.expired() && ! Detail::VerifierPaintDropsRequests())
+    {
+        // Outside: beyond the device pixels a region frame repaints for the control, its limit snapped outward in the view (a
+        // border or a ring on whole device pixels may pass the limit by a part of a pixel).
+        bool outside = false;
+        if (shapes.any)
+        {
+            constexpr float kRounding = 1.0f / 64.0f;
+            const float scale         = PixelScale(host);
+            const D2D1_RECT_F held    = TransformBox(shapes.world, allowed);
+            const D2D1_RECT_F drawn   = TransformBox(shapes.world, shapes.drawn);
+            outside = drawn.left * scale < std::floor(held.left * scale) - kRounding || drawn.top * scale < std::floor(held.top * scale) - kRounding ||
+                      drawn.right * scale > std::ceil(held.right * scale) + kRounding || drawn.bottom * scale > std::ceil(held.bottom * scale) + kRounding;
+        }
+        tellShapesOutside    = outside && (control->_paintFlags & kShapesOutside) == 0u;
+        control->_paintFlags = static_cast<uint8_t>(outside ? (control->_paintFlags | kShapesOutside) : (control->_paintFlags & ~kShapesOutside));
+    }
+#endif
     if (clipSuspended)
         host._paintClipBounded = outerClipBounded;
     host._paintingControl      = outerControl;
@@ -3979,6 +4188,14 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
     host._paintingLimitBounded = outerBounded;
     host._paintingInkEscaped   = outerEscaped;
     RenderEffectsAccess::Pop(host, effects);
+#if defined(_DEBUG)
+    if (tellShapesOutside) [[unlikely]]
+    {
+        // As Debug::Write: an unexpected formatting exception keeps the original throw for the fatal report.
+        const Failure::Scope failureScope;
+        DeliverPaintOutsideReport({PaintOutsideText(*control, allowed, shapes.drawn, textOutside)});
+    }
+#endif
 }
 
 PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control) noexcept : OverlayScope(overlayHost, control, nullptr)
