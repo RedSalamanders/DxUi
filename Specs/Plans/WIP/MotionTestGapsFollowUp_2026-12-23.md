@@ -490,13 +490,16 @@ then records and which becomes work of this plan or of its own.
     with nothing scroll-specific built there. The scroll rectangle is built after the merge, under its own plan,
     [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md), at medium priority. The scroll layer stays with the
     compositor plan. This item is ticked as answered, not as confirmed.
-- [ ] **D9 The colour pairs test accepts a pair that sits on its threshold.** From `W5.14`, the hovered field's text
+- [x] **D9 The colour pairs test accepts a pair that sits on its threshold.** From `W5.14`, the hovered field's text
   colour in High Contrast. With that colour, one pair of the colour pairs test (the `TagPicker` field border, in the
   test's black High Contrast theme) measures within the margin (0.0005) of the threshold (0.02) between the two colour
   spaces, and the test refused any such pair. The conductor changed the test alone (`107931646`): such a pair takes the
   side the library measures, is marked in the printed list and counted, and fewer than one pair in fifty may be so.
   Kept. To decide otherwise: change the test theme's colours so that no pair sits on the threshold, and restore the
   refusal.
+  - **Confirmed by the developer on 24 December 2026** ("Yes, keep it", to "Keep the colour pairs test accepting a pair
+    that sits on its threshold (D9)?"). The other choice put was to change the test theme so that no pair sits on the
+    threshold and to restore the refusal.
 - [ ] **D10 A dropped tab's picture passes its slot and comes back.** From the tab drag picture, the travel of a
   dropped tab's picture. The travel runs under `spring.spatial`, which passes its target by 2 percent (1 DIP on a
   travel of 98) and comes back, as the gliding tabs do; the specification says so. Kept. To decide otherwise: land the
