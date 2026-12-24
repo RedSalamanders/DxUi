@@ -13908,8 +13908,8 @@ void TabControl::Paint(ControlHost& host) const
         const PaintExtentAccess::HostScaleScope hostScale(host); // the picture is at the surface's DPI (W5.13)
         const float offset    = GetLiftedOffsetDip(*shown, glideScale);
         const D2D1_RECT_F& at = shown->shot.rectDip;
-        // A picture under the pointer is where it belongs; one that travels is away from its slot.
-        Detail::NoteMotionOffsetPaint(shown->travels && Detail::ShownValue(&host, shown->travel) != 0.0f);
+        // A picture under the pointer is where it belongs; one that travels is away from its slot until it is drawn there.
+        Detail::NoteMotionOffsetPaint(shown->travels && shown->DrawnTravel(Detail::ShownValue(&host, shown->travel)) != 0.0f);
         PageTransitionAccess::DrawSnapshot(*dc, *shown->shot.bitmap, D2D1::RectF(at.left + offset, at.top, at.right + offset, at.bottom), 1.0f, clipRect);
     }
     else if (GetHost() == &host)

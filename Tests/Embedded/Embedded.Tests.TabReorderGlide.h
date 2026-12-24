@@ -44,7 +44,8 @@ struct TabView
                      bool rightToLeft                  = false,
                      bool reducedMotion                = false,
                      size_t hidden                     = SIZE_MAX,
-                     DxUi::EmbeddedCallbacks callbacks = {})
+                     DxUi::EmbeddedCallbacks callbacks = {},
+                     bool runningClock                 = false)
         : gpu(device),
           dpi(viewDpi)
     {
@@ -52,7 +53,15 @@ struct TabView
         height = static_cast<UINT>(std::lround(120.0f * dpi / 96.0f));
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "tab reorder glide graphics");
-        Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "tab reorder glide attach");
+        // The stopped clock keeps every read between two advances at the last advance's time. A running clock is this view's
+        // own clockMs: a read between two advances (a stamp, a frame with no tick before it) then takes the time the test has
+        // moved the clock to, as in an application whose clock runs on.
+        if (runningClock)
+        {
+            callbacks.context   = this;
+            callbacks.nowTickMs = [](void* context) noexcept { return static_cast<TabView*>(context)->clockMs; };
+        }
+        Hr(view.Attach(std::move(graphics), runningClock ? callbacks : StoppedTestClock(callbacks)), "tab reorder glide attach");
         SetReducedMotion(reducedMotion);
         auto root = std::make_unique<DxUi::Panel>();
         tabs      = root->AddChild<DxUi::TabControl>();
@@ -2742,6 +2751,7 @@ inline void TestTabLiftedPictureStaysWhileTheStripScrolls(GraphicsFixture& gpu)
 
 // The travel of a dropped or cancelled tab's picture: defined in Embedded.Tests.TabTravel.h.
 inline void TestTabTravelGoesToTheSlot(GraphicsFixture& gpu);
+inline void TestTabTravelAFrameWithNoTickStopsAtTheSlot(GraphicsFixture& gpu);
 inline void TestTabTravelLeavesAGapThenTheTab(GraphicsFixture& gpu);
 inline void TestTabTravelIsDrawnWhereItIs(GraphicsFixture& gpu);
 inline void TestTabTravelHighContrast(GraphicsFixture& gpu);
@@ -2809,6 +2819,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTabLiftedPictureReducedMotionFollowsThePointer", &TestTabLiftedPictureReducedMotionFollowsThePointer},
     {L"TestTabLiftedPictureStaysWhileTheStripScrolls", &TestTabLiftedPictureStaysWhileTheStripScrolls},
     {L"TestTabTravelGoesToTheSlot", &TestTabTravelGoesToTheSlot},
+    {L"TestTabTravelAFrameWithNoTickStopsAtTheSlot", &TestTabTravelAFrameWithNoTickStopsAtTheSlot},
     {L"TestTabTravelLeavesAGapThenTheTab", &TestTabTravelLeavesAGapThenTheTab},
     {L"TestTabTravelIsDrawnWhereItIs", &TestTabTravelIsDrawnWhereItIs},
     {L"TestTabTravelHighContrast", &TestTabTravelHighContrast},
