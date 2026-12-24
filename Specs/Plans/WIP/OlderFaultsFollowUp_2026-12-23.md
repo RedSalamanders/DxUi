@@ -40,7 +40,7 @@ pixels at three scales, to explain first. `F26` to `F32` came from the audit rem
 with part 2, and from the review made that day of its second attach correction: `F26` and `F28` wait for a decision,
 `F27` needs a design, `F29` and `F31` go with `F2`, `F30` and `F32` are verified first. `F33` and `F34` came from the
 developer's answer on the `Tree`'s view at a drop (24 December 2026): `F33` waits for a decision, `F34` is what that
-change left.
+change left, `F35` is a look its review found.
 
 ## Items
 
@@ -396,3 +396,12 @@ change left.
     selected rows, without a model call; a row under another selected row needs a walk up its parents. The same holds
     for any drag whose delegate publishes its move after the `Tree` has painted again: that paint's first row anchors
     the view (the rows' glide has the same limit).
+- [ ] **F35 A dragged row scrolled out of view during the drag appears at once at its place, and gliding rows pass over
+  it.** Low. A look only.
+  - **From the review of the same change, by reading; not seen on screen**: a row the drag's paints did not draw has no
+    start place, so after the drop it stands at its place at once, with no background of its own and not drawn above
+    the others, while its children and the rows between glide across it. The contract says so for any row that was not
+    in view; before the change the view followed the children and the row was just above the view. In the test's case
+    of that kind (a child of the dragged row first in view), of 9 rows that move 7 glide: which two do not was not
+    examined.
+  - **The way, if it is wanted**: when any row of the dragged rows glides, draw all of them above the others.

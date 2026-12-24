@@ -427,6 +427,12 @@ then records and which becomes work of this plan or of its own.
     anchor the drag does not carry is kept. Left, in the plan of older faults: `F33` (a row dropped just before the
     first row in view lands above the view; older) and `F34` (a row under another selected row; a move published after
     the next paint). This item is ticked as answered, not as confirmed.
+  - **Reviewed independently on 24 December 2026, by reading**: no fault of lifetime or of a stale row, and the rows'
+    glide is as before. One point corrected in `990795e93`: another selected row counts as carried only when the
+    pressed row belongs to the selection (an application that changes the selection during the drag leaves it out, and
+    the drop then moves that row alone); a sixth case shows it, seen failing first. The test now also checks the
+    glide's start where the view was not scrolled during the drag. The texts were made exact (which rows, when the move
+    is published, "another row in view"). One point recorded and not corrected: `F35` of the plan of older faults.
 - [ ] **D4 A hidden or minimized native window keeps its text layouts.** Kept as built. From `W5.4`, the pictures
   released while a window is hidden. As recorded: To put to the developer: the wider way, not taken: the native host
   calling `OnHidden` on its root, as the embedded host does. It would also free, while the window is hidden or
