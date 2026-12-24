@@ -110,6 +110,40 @@ correcting fractional inward rounding while preserving minima, gaps and applicab
 extents or incompatible numeric limits fail before any bounds callback. `Measure` reports preferred size;
 `GetContentSize` after a successful arrangement also includes the occupied represented extent and padding.
 
+## A control smaller than what it draws
+
+Give a control the size it needs, or hide it with `SetVisible(false)`. Some parts keep a fixed size whatever the bounds: a
+`Toggle`'s track, a `Checkbox`'s box, a `RadioButton`'s ring. Laid out at 0 by 0 or a few DIP, such a
+control paints outside its bounds, over its neighbours, and the part outside can stay on screen when the control changes,
+moves or goes ([the rule](../Specs/UI/UI_ControlsAndLayout.md#controls-smaller-than-what-they-draw)).
+
+With a Debug build of DxUi you see it in the window: a magenta outline around the control's bounds and what it drew, with
+one line of text such as `DxUi::Toggle paints outside its bounds (bounds 0 x 0, draws 34 x 20). See the debugger output.`
+The whole message is in the debugger's output window and in `DxUi::Diagnostics::sink` (level `warning`) when you set one. It
+names the control, its parents and its automation id, says how far it paints past each side, and gives a size to give it:
+
+```text
+DxUi: a control paints outside its bounds.
+Control: DxUi::Toggle "Motion" (automation id motion-toggle), child 0 of DxUi::Panel.
+Its bounds: left 240, top 100, 0 x 0 DIP. The library allows it 3 DIP around them.
+It drew: left 201, top 90, 34 x 20 DIP, which goes past its bounds by 39 DIP on the left, 10 DIP above, 10 DIP below. Its text goes outside too.
+```
+
+The size it gives is where the control's own shapes fit; its text may need more, so prefer the size the control measures. The
+message comes once, until the control paints inside its bounds again; the mark goes at that paint, and when the control is
+hidden or removed. The mark takes no focus or input and is not in the UI Automation tree; at most 16 controls of a window are
+marked. Your sink runs inside the paint: record the text and return, and change no control there.
+
+A program that compares pictures of a Debug build turns the marks off at its start; the messages still come:
+
+```cpp
+#include <DxUi/Diagnostics.h>
+DxUi::Diagnostics::paintBoundsMark = false; // the whole process; read at each host's next frame
+```
+
+No message is not a proof: it does not see a `Tree`, a `ComboBox` or a `TabControl`, text alone, or your own subclass of a
+library control unless its constructor calls `DeclarePaintOverhang()`. A Release build draws and says nothing.
+
 `performance-forms.ps1` runs the library's synthetic manual/form comparison with layout and pixel parity checked
 before timing. It retains a candidate-only diagnostic report and raw native bytes; it cannot qualify the paired
 regression policy or consumer performance. See the [performance guide](performance.md).

@@ -20,7 +20,8 @@ Behaviour an existing application meets without changing its code, and the addit
 [scrolling motion](#scrolling-motion), [paint scale inside translated
 controls](#paint-scale-inside-translated-controls), [hairlines and popup shadows](#hairlines-and-popup-shadows), [touch
 and pen as pointer input](#touch-and-pen-as-pointer-input), [control motion](#control-motion), [tab
-reorder](#tab-reorder), [page transitions](#page-transitions), [overlay materials](#overlay-materials), [public
+reorder](#tab-reorder), [page transitions](#page-transitions), [overlay materials](#overlay-materials), [marks of a Debug
+build](#marks-of-a-debug-build), [public
 structures that grew](#public-structures-that-grew) and [additive surface](#additive-surface).
 
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
@@ -420,6 +421,16 @@ against the window background, these marks take the accent (the text colour when
 instead: the Hyperlink button text, the ProgressBar fill, the Slider touch halo, the `Grid` busy glyphs, the icon of an
 unselected `List`, `Grid` or `Tree` row and `ThemePalette::focusStroke` (focused field border, caret, current row
 rectangle). Other themes, and high-contrast themes whose selection colour reads, do not change.
+
+### Marks of a Debug build
+
+A Debug build of DxUi now draws a magenta outline and a line of text over a control that paints outside its bounds because
+its layout gave it too little room, and writes a message to the debugger's output and to `DxUi::Diagnostics::sink`. Nothing
+changes in a Release build. If a mark appears, correct the layout: the message says which control and gives a size, and
+[the guide](layout.md#a-control-smaller-than-what-it-draws) says how to read it. A test harness that compares pictures of a
+Debug build either corrects the layout or sets `DxUi::Diagnostics::paintBoundsMark = false` (`<DxUi/Diagnostics.h>`) at its
+start; a sink that fails a test on any warning meets the new message too. `ControlHost` has one more data member in a Debug
+build only: build the library and the application in the same configuration, as before.
 
 ### Public structures that grew
 

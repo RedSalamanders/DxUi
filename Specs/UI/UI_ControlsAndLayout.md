@@ -1454,6 +1454,38 @@ distinct strings than that its controls are repainted with the whole view and no
 their text under a clip inside their bounds (`Tree`, `Grid`, `TextField`, `ComboBox`, `RichTextEditor`, `TabControl`) are not
 checked.
 
+### Controls smaller than what they draw
+
+A library control laid out smaller than what it draws is promised nothing: its parts keep their fixed sizes (a `Toggle`'s
+track, a `Checkbox`'s box, a `RadioButton`'s ring), so it may paint outside its bounds plus reach, over its neighbours, and a
+region frame does not repaint the part outside when the control changes, moves or goes. The layout gives a control its size or
+hides it. A `Slider`, a `PageIndicator` and a `ColorPicker` paint over their neighbours in a small box too, but declare it as
+their reach (above), so it is repainted. Text outside the extent is repainted through its ink escape; a shape is not.
+
+A Debug build of the library (`_DEBUG`) tells the developer. When a control whose extent is declared and bounded draws a shape
+beyond the device pixels its bounds plus reach touch, the end of its paint makes one message: the control's class, name and
+place in the tree, its bounds, the reach, the box it drew and how far that passes each side, whether its text escaped too, what
+it means and the size to give it. The message goes to `Diagnostics::sink` at level `warning` and to the debugger's output, once,
+until a paint draws the control inside again (or it joins another host). The host's state is back as it is between two controls
+when the sink is called, and the host reads nothing of the control after it.
+
+The host also marks the control in its window or view while it stays outside: a 2 DIP outline around its bounds and what it
+drew, at least 12 by 12 DIP, and one line of text under it (above it at the view's bottom) with its class, its bounds at the
+report and what it drew. The marks are black on magenta in every theme (6.7 to 1), at most 16 for a host, and are drawn last in
+the frame, over the overlays and the tooltip. They are no control: nothing hits, focuses, lays out, animates or publishes them,
+and nothing waits for them. A mark goes when the control paints inside its bounds, is hidden or leaves the host, and follows
+its moves, its render effects and the scrolls above it. A frame in which the set of marks or the place of one changes is
+painted and presented whole; an unchanged mark is repainted by region frames like anything else and costs no whole frame.
+`Diagnostics::paintBoundsMark` (on by default, one for the process) is read at the start of each host's frame and turns the
+marks off, not the messages. A Release build has the switch and none of the rest.
+
+The message does not see every case. It sees the shapes the library draws through its shared fill and stroke helpers: at 0, 3
+and 7 DIP it reports every `Toggle`, `Checkbox` and `RadioButton`. It does not see what a class that clips its text draws
+(`Tree`, `ComboBox`, `TabControl` and the others above: they have no limit to compare with), a control inside another that keeps
+bounds of its own (`TagPicker`), a shape drawn on the device context directly (a `Splitter`'s handle), text alone (a `MenuBar`'s
+items), an undeclared class, an application's subclass of a library control included unless it declares its extent, or what a
+class declared as its reach.
+
 A host trusts the extent only of a declared control: a library class exactly (the same 35 classes as the hit test,
 `Control::IsHitTestReported`), or a class outside the library whose own constructor calls `DeclarePaintOverhang`. The
 declaration covers exactly that class: a subclass of `Button` that does not declare is undeclared even though it inherits
