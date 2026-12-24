@@ -25,6 +25,8 @@
 //   it does not change, and there are 16 at most. A Release build draws none.
 // - reporttext: the message says that the part outside is not repainted for shapes alone, and that every change repaints the whole
 //   view for text outside too or below a panel that declares no extent; the frames after it agree.
+// - notoutside: shapes under a clip of the control's render effect, under a transform of its own paint (at five scales, below a
+//   translated panel), around a child's paint, and a Slider's touch halo: reported where they are, not where their box is.
 // - hover: a control outside only while hovered: one message at the same bounds, the mark each time, no allocation from the second
 //   time on, a second message once it had room and lost it.
 // - places: a control on a hidden panel takes none of the 16 places, and a place that frees goes to a control outside without one.
@@ -515,6 +517,26 @@ private:
     if (std::wstring_view(end).substr(0u, 3u) != L" x ")
         return {};
     return D2D1::SizeF(width, std::wcstof(end + 3, nullptr));
+}
+
+// The box a message says the control drew ("It drew: left L, top T, W x H DIP").
+[[nodiscard]] inline D2D1_RECT_F BoxDrawn(const std::wstring& message)
+{
+    constexpr std::wstring_view kBefore = L"It drew: left ";
+    const size_t at                     = message.find(kBefore);
+    if (at == std::wstring::npos)
+        return {};
+    float value[4]{};
+    const wchar_t* from = message.c_str() + at + kBefore.size();
+    for (float& number : value)
+    {
+        while (*from != L'\0' && *from != L'-' && (*from < L'0' || *from > L'9'))
+            ++from;
+        wchar_t* end = nullptr;
+        number       = std::wcstof(from, &end);
+        from         = end;
+    }
+    return D2D1::RectF(value[0], value[1], value[0] + value[2], value[1] + value[3]);
 }
 
 inline void TestReportComesOnceUntilInside(GraphicsFixture& gpu)
@@ -1018,6 +1040,120 @@ inline void TestHoverOutsideIsToldOnce(GraphicsFixture& gpu)
     std::cout << "PASS a control outside at each hover is reported once and marked each time\n";
 }
 
+// The ways a shape is not outside though its own box is: each was written against a false report.
+inline void TestShapesThatAreNotOutsideAreNotReported(GraphicsFixture& gpu)
+{
+    constexpr size_t kOnce = kReportsPaintOutsideBounds ? 1u : 0u;
+    using Draw             = ShapeProbe::Draw;
+    const PaintReports reports;
+    const D2D1_RECT_F bounds = D2D1::RectF(100.0f, 60.0f, 140.0f, 96.0f);
+    const Draw inside        = [](DxUi::ControlHost& host, const DxUi::Control& control)
+    { DxUi::FillRectangleWithColor(host, control.GetBounds(), D2D1::ColorF(0x30A040u)); };
+    const Draw outside = [](DxUi::ControlHost& host, const DxUi::Control& control)
+    {
+        const D2D1_RECT_F at = control.GetBounds();
+        DxUi::FillRectangleWithColor(host, D2D1::RectF(at.left, at.top, at.right + 60.0f, at.bottom), D2D1::ColorF(0x30A040u));
+    };
+    // The messages of a view whose root holds a panel moved by a fraction of a pixel, which holds what `build` adds.
+    const auto messages = [&](float dpi, auto&& build)
+    {
+        SmallView scene(gpu);
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        auto* const moved = root->AddChild<DxUi::Panel>();
+        moved->SetBounds(root->GetBounds());
+        moved->SetRenderTransform(D2D1::Matrix3x2F::Translation(7.3f, 4.1f));
+        build(*moved);
+        scene.View().Controls().SetRoot(std::move(root));
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            scene.View().MarkDirty();
+            Hr(scene.View().Prepare(kViewWidth, kViewHeight, dpi), "paint report frame of a probe");
+        }
+        return PaintReports::Take();
+    };
+    const auto probe = [&](DxUi::Panel& parent, Draw draw)
+    {
+        auto* const made = parent.AddChild<ShapeProbe>();
+        made->SetBounds(bounds);
+        made->draw = draw;
+        return made;
+    };
+    // A render effect that clips the control to its bounds.
+    Check(messages(96.0f, [&](DxUi::Panel& parent) { static_cast<void>(probe(parent, outside)); }).size() == kOnce, "a shape outside is reported");
+    Check(messages(96.0f, [&](DxUi::Panel& parent) { probe(parent, outside)->SetClip(bounds); }).empty(),
+          "a shape a render effect clips to the control's bounds is not reported");
+    // A transform the control sets during its own paint, below a translated panel, whose context is at device scale at some DPIs.
+    for (const float dpi : {96.0f, 120.0f, 144.0f, 150.5f, 168.0f})
+    {
+        Check(messages(dpi, [&](DxUi::Panel& parent) { static_cast<void>(probe(parent, inside)); }).empty(), "a shape inside is not reported at any scale");
+        const Draw broughtBack = [](DxUi::ControlHost& host, const DxUi::Control& control)
+        {
+            ID2D1DeviceContext* const dc = host.GetDeviceContext();
+            D2D1::Matrix3x2F world;
+            dc->GetTransform(&world);
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(-60.0f, 0.0f) * world);
+            const D2D1_RECT_F at = control.GetBounds();
+            DxUi::FillRectangleWithColor(host, D2D1::RectF(at.left + 60.0f, at.top, at.right + 60.0f, at.bottom), D2D1::ColorF(0x30A040u));
+            dc->SetTransform(world);
+        };
+        Check(messages(dpi, [&](DxUi::Panel& parent) { static_cast<void>(probe(parent, broughtBack)); }).empty(),
+              "a shape the control's own transform brings back inside is not reported");
+        const Draw movedOut = [](DxUi::ControlHost& host, const DxUi::Control& control)
+        {
+            ID2D1DeviceContext* const dc = host.GetDeviceContext();
+            D2D1::Matrix3x2F world;
+            dc->GetTransform(&world);
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(60.0f, 0.0f) * world);
+            DxUi::FillRectangleWithColor(host, control.GetBounds(), D2D1::ColorF(0x30A040u));
+            dc->SetTransform(world);
+        };
+        const std::vector<std::wstring> told = messages(dpi, [&](DxUi::Panel& parent) { static_cast<void>(probe(parent, movedOut)); });
+        Check(told.size() == kOnce, "a shape the control's own transform moves outside is reported");
+        Check(told.empty() || told.front().find(L"It drew: left 160, top 60, 40 x 36 DIP") != std::wstring::npos, "where it is, in the control's coordinates");
+    }
+    // A child's paint in the middle of its parent's: each has its own note.
+    const auto nested = [&](Draw child, Draw after)
+    {
+        return messages(96.0f,
+                        [&](DxUi::Panel& parent)
+        {
+            ShapeProbe* const holder = probe(parent, inside);
+            holder->SetAccessibleAutomationId(L"holder");
+            holder->drawAfter = after;
+            probe(*holder, child)->SetAccessibleAutomationId(L"held");
+        });
+    };
+    Check(nested(inside, inside).empty(), "a parent that draws after its children inside its bounds is not reported");
+    const std::vector<std::wstring> parentTold = nested(inside, outside);
+    Check(parentTold.size() == kOnce && (parentTold.empty() || parentTold.front().find(L"(automation id holder), child") != std::wstring::npos),
+          "a shape a parent draws outside after its children is the parent's");
+    const std::vector<std::wstring> childTold = nested(outside, inside);
+    Check(childTold.size() == kOnce && (childTold.empty() || childTold.front().find(L"(automation id held), child") != std::wstring::npos),
+          "a shape a child draws outside is the child's alone");
+    // The Slider's touch halo, larger than a low Slider, which its paint clips to the bounds.
+    {
+        SmallView scene(gpu);
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        auto* const slider = root->AddChild<DxUi::Slider>();
+        slider->SetBounds(D2D1::RectF(100.0f, 60.0f, 260.0f, 84.0f));
+        scene.View().Controls().SetRoot(std::move(root));
+        scene.Frame();
+        const D2D1_RECT_F thumb = slider->DebugGetThumbRect();
+        DxUi::PointerEvent press{DxUi::PointerAction::Down, (thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f};
+        press.pointer.device = DxUi::PointerDevice::Touch;
+        press.pointer.id     = 7u;
+        static_cast<void>(scene.View().DispatchPointer(press));
+        for (int frame = 0; frame < 60; ++frame)
+            scene.Frame();
+        const D2D1_RECT_F halo = slider->DebugGetTouchHaloRect();
+        Check(slider->DebugGetTouchHaloProgress() == 1.0f && halo.top < 60.0f - 2.0f * DxUi::kLibraryPaintReachDip, "the touch halo is larger than the Slider");
+        Check(PaintReports::Take().empty(), "the touch halo a Slider clips to its bounds is not reported");
+    }
+    std::cout << "PASS shapes that are not outside are not reported\n";
+}
+
 // Places: a mark that is not shown takes none, and one that frees goes to a control that waits.
 inline void TestMarkPlaces(GraphicsFixture& gpu)
 {
@@ -1180,14 +1316,22 @@ inline void TestReportsAgreeWithPixels(GraphicsFixture& gpu)
 {
     const PaintReports reports;
     size_t outsidePairs = 0u, reportedPairs = 0u, falseReports = 0u, stillOutside = 0u;
+    size_t boxesCompared = 0u, otherBoxes = 0u;
     std::set<std::string> missed;
-    for (const auto& [make, name] : CatalogMakers())
+    // The catalog's controls, and those whose shapes go outside without a text.
+    std::vector<std::pair<Maker, const char*>> makers = CatalogMakers();
+    makers.emplace_back([](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Toggle>(L""); }, "Toggle without text");
+    makers.emplace_back([](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Checkbox>(L""); }, "Checkbox without text");
+    makers.emplace_back([](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::RadioButton>(L""); }, "RadioButton without text");
+    for (const auto& [make, name] : makers)
         for (const float extent : {0.0f, 3.0f, 7.0f})
         {
             const D2D1_RECT_F rect               = D2D1::RectF(240.0f, 100.0f, 240.0f + extent, 100.0f + extent);
             const std::vector<uint8_t> reference = Render(gpu, nullptr, rect);
             static_cast<void>(PaintReports::Take());
+            const DxUi::Detail::WorkCounterScope work;
             const std::vector<uint8_t> shown         = Render(gpu, make, rect);
+            const auto text                          = work.Delta().text;
             const std::vector<std::wstring> messages = PaintReports::Take();
             const Outside outside                    = CountOutside(shown, reference, rect);
             const std::string type                   = ClassOf(make);
@@ -1195,7 +1339,7 @@ inline void TestReportsAgreeWithPixels(GraphicsFixture& gpu)
             reportedPairs += messages.empty() ? 0u : 1u;
             if (outside.count != 0u && messages.empty())
             {
-                missed.insert(std::format("{} {}", type, extent));
+                missed.insert(std::format("{} at {}", name, extent));
                 std::cout << std::format("  [paint report] missed: {} (\"{}\") at {} x {} DIP: {} pixel(s) outside, box {}\n",
                                          type,
                                          name,
@@ -1212,6 +1356,26 @@ inline void TestReportsAgreeWithPixels(GraphicsFixture& gpu)
             }
             if (messages.empty())
                 continue;
+            // With no text drawn, the box the message says is the box of the control's pixels (the edge's antialiasing apart).
+            if (text.textLayoutCacheHits + text.textLayoutCacheMisses + text.textLayoutCacheBypasses == 0u)
+            {
+                const D2D1_RECT_F said = BoxDrawn(messages.front());
+                const RECT drawn       = CountOutside(shown, reference, D2D1::RectF(-100.0f, -100.0f, -100.0f, -100.0f)).box;
+                const auto apart       = [](float box, LONG pixels) { return std::fabs(box - static_cast<float>(pixels)) > 1.0f; };
+                ++boxesCompared;
+                if (apart(said.left, drawn.left) || apart(said.top, drawn.top) || apart(said.right, drawn.right) || apart(said.bottom, drawn.bottom))
+                {
+                    ++otherBoxes;
+                    std::cout << std::format("  [paint report] \"{}\" at {} DIP: pixels ({},{})-({},{}), the message says otherwise:\n{}\n",
+                                             name,
+                                             extent,
+                                             drawn.left,
+                                             drawn.top,
+                                             drawn.right,
+                                             drawn.bottom,
+                                             Narrow(messages.front()));
+                }
+            }
             // The size the message says is enough.
             const D2D1_SIZE_F size = SizeToGive(messages.front());
             static_cast<void>(Render(gpu, make, D2D1::RectF(240.0f, 100.0f, 240.0f + size.width, 100.0f + size.height)));
@@ -1232,8 +1396,8 @@ inline void TestReportsAgreeWithPixels(GraphicsFixture& gpu)
                              reportedPairs,
                              falseReports,
                              stillOutside);
-    for (const std::string& miss : missed)
-        std::cout << "  [paint report] missed class and size: " << miss << '\n';
+    std::cout << std::format("  [paint report] {} box(es) compared with the pixels, {} other\n", boxesCompared, otherBoxes);
+    Check(otherBoxes == 0u, "the box a message says is the box of the pixels drawn");
     Check(falseReports == 0u, "every control reported outside its bounds draws pixels outside them");
     Check(stillOutside == 0u, "a control given the size its message says is not reported");
     if constexpr (kReportsPaintOutsideBounds)
@@ -1241,39 +1405,50 @@ inline void TestReportsAgreeWithPixels(GraphicsFixture& gpu)
         // Why each is not seen. Slider, PageIndicator, ColorPicker: they declare the reach of what a small box cannot hold, so a
         // region frame repaints it. ComboBox, TabControl, Tree: controls that clip their text have no limit to compare with.
         // MenuBar: only its text goes outside. Splitter: it draws its handle on the device context directly. TagPicker: its inner
-        // ComboBox draws outside. MenuContentControl: a class that declares no extent. Button: the NumericStepper's, whose
-        // stepper the picture without it lacks (nothing of the Button is outside).
-        const std::set<std::string> known{"Button 0",
-                                          "Button 3",
-                                          "Button 7",
-                                          "ColorPicker 0",
-                                          "ColorPicker 3",
-                                          "ColorPicker 7",
-                                          "ComboBox 0",
-                                          "ComboBox 3",
-                                          "ComboBox 7",
-                                          "MenuBar 0",
-                                          "MenuBar 3",
-                                          "MenuBar 7",
-                                          "PageIndicator 0",
-                                          "PageIndicator 3",
-                                          "PageIndicator 7",
-                                          "Slider 0",
-                                          "Slider 3",
-                                          "Slider 7",
-                                          "Splitter 3",
-                                          "TabControl 0",
-                                          "TabControl 3",
-                                          "TabControl 7",
-                                          "TagPicker 3",
-                                          "TagPicker 7",
-                                          "Tree 0",
-                                          "Tree 3",
-                                          "Tree 7",
-                                          "MenuContentControl 0",
-                                          "MenuContentControl 3",
-                                          "MenuContentControl 7"};
+        // ComboBox draws outside. MenuPopup: a class that declares no extent. The two NumericStepper buttons and the TagPicker's
+        // ComboBox: the row's control is a part of another, which the picture without it lacks.
+        struct Known
+        {
+            const char* row;
+            std::string_view sizes; // 0, 3 and 7 DIP
+        };
+        constexpr Known kKnown[]{
+            {"Slider thumb hover", "037"},
+            {"Slider thumb press", "037"},
+            {"Slider touch halo", "037"},
+            {"Slider keyboard value", "037"},
+            {"PageIndicator selected dot", "037"},
+            {"TabControl selected tab chrome", "037"},
+            {"Slider focus ring", "037"},
+            {"PageIndicator focus ring", "037"},
+            {"TabControl focus ring", "037"},
+            {"TabControl page change", "037"},
+            {"MenuBar item hover", "037"},
+            {"MenuPopup row highlight in", "037"},
+            {"Tree scrollbar hot colour", "037"},
+            {"Tree expander chevron", "037"},
+            {"Splitter hover", "3"},
+            {"NumericStepper increase button hover", "037"},
+            {"NumericStepper decrease button hover", "037"},
+            {"ColorPicker focus ring", "037"},
+            {"ComboBox Window hover", "037"},
+            {"ComboBox Edit hover", "37"},
+            {"ComboBox Modern hover", "37"},
+            {"TagPicker frame hover in", "37"},
+            {"TagPicker frame focus in", "037"},
+        };
+        std::set<std::string> known;
+        for (const Known& entry : kKnown)
+            for (const char size : entry.sizes)
+                known.insert(std::format("{} at {}", entry.row, size));
+        for (const std::string& name : known)
+            if (! missed.contains(name))
+                std::cout << "  [paint report] known and now reported: " << name << '\n';
+        for (const std::string& name : missed)
+            if (! known.contains(name))
+                std::cout << "  [paint report] newly missed: " << name << '\n';
         Check(missed == known, "the controls that draw outside their bounds without a message are the known ones");
+        Check(boxesCompared >= 9u, "the box reported is compared with the pixels of controls that draw no text");
     }
     else
         Check(reportedPairs == 0u, "a Release build reports no control");
@@ -1291,6 +1466,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestReportsAgreeWithPixels(gpu);
     TestMarkIsDrawnWhileOutside(gpu);
     TestReportSaysHowTheOutsideIsRepainted(gpu);
+    TestShapesThatAreNotOutsideAreNotReported(gpu);
     TestHoverOutsideIsToldOnce(gpu);
     TestMarkPlaces(gpu);
     TestNoMarkDuringAPageTransition(gpu);
@@ -1319,6 +1495,8 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestMarkIsDrawnWhileOutside(gpu);
     else if (name == L"reporttext")
         TestReportSaysHowTheOutsideIsRepainted(gpu);
+    else if (name == L"notoutside")
+        TestShapesThatAreNotOutsideAreNotReported(gpu);
     else if (name == L"hover")
         TestHoverOutsideIsToldOnce(gpu);
     else if (name == L"places")
