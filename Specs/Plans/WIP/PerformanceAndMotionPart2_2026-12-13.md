@@ -647,6 +647,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
           built (`D1` of `MotionTestGapsFollowUp_2026-12-23.md`). Not corrected: at a reset of the interaction state
           with the inner box hovered or focused, the box's own fields move (the `ComboBox` has no landing for a reset)
           and the frame follows. No model and no callback is involved. To decide with the `ComboBox`: land or leave.
+        - Answered by the developer on 24 December 2026 ("Land at once"): built in `20cfccf3a`. The look a reset takes from
+          a `ComboBox` lands at once, with every other look of that box still in flight, and the picker's frame lands with
+          its inner box; the two tests were seen failing first. `D1` of the plan of deferred tests has the detail.
         - [x] Its landings test FAILS at one case, in the frame verifier: after a picker is removed from a `StackPanel`
           whose layout transition is on, one row stays on screen in frames whose region does not cover it (472 pixels,
           row 67). The conductor first read it as the panel's picture of a removed child: WRONG. A third worker found

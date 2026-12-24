@@ -385,10 +385,17 @@ Each was an open question of the part 2 plan. Each is answered "kept as built", 
 changed that night. A tick here is the developer's word on the item: a confirmation, or another answer, which the item
 then records and which becomes work of this plan or of its own.
 
-- [ ] **D1 A reset of the interaction state lets a `ComboBox`'s hover and focus looks fade.** Kept as built. From
+- [x] **D1 A reset of the interaction state lets a `ComboBox`'s hover and focus looks fade.** Kept as built. From
   `W5.4`, the `ComboBox`'s field looks. As recorded: Not corrected: at a reset of the interaction state with the inner
   box hovered or focused, the box's own fields move (the `ComboBox` has no landing for a reset) and the frame follows.
   No model and no callback is involved. To decide with the `ComboBox`: land or leave.
+  - **Answered by the developer on 24 December 2026: "Land at once"** (to "Leave a ComboBox's hover and focus looks
+    fading out after a reset?"). Built on the part 2 branch (`20cfccf3a`): the hover, focus or open look that a reset
+    takes from a `ComboBox` lands at once, with every other look of that box still in flight, and a `TagPicker`'s frame
+    lands with its inner box. A box the reset takes nothing from finishes a fade it had started: the host tells only
+    the captured, the hovered and the focused control. Both tests were seen failing on the unchanged library first (14
+    ticks after the reset; the box and the picker each starting a fade). This item is ticked as answered, not as
+    confirmed.
 - [ ] **D2 A selection change reads the rows around the view from the model once more.** Kept as built. From `W5.4`,
   the `Tree`'s selection highlight. As recorded: With a multiple selection, a change whose ids are not already
   collected (a plain click, the setter of one item, a removal through UI Automation) reads the rows around the view
