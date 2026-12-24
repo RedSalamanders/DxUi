@@ -5,10 +5,11 @@ and the older faults.** Created on 23 December 2026 on the developer's decision,
 remaining test gaps should be closed on this branch?": "user visible only but ensure you are keeping the remaining in
 another spec for later". The part 2 plan still listed as open many rows that no user of an application meets: tests
 never shown able to fail, cases no test reaches, the same test on a native window or on a hardware adapter, allocation
-counts. Closing each on the branch kept moving its close. They are logged here instead, 37 items, so that none is lost.
-None is started. It also lists, as `D1` to `D10`, what the conductor decided on the night of 23 December 2026 while the
-developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"): each is
-"kept as built" and waits for the developer's word. A ticked item is done or confirmed; an unticked item is not.
+counts. Closing each on the branch kept moving its close. They are logged here instead, 40 items, so that none is lost.
+None is started. It also lists, as `D1` to `D11`, what the conductor decided on the night of 23 to 24 December 2026
+while the developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"):
+each is "kept as built" and waits for the developer's word. A ticked item is done or confirmed; an unticked item is
+not.
 
 - **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
   the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
@@ -16,7 +17,7 @@ developer was away ("don't block on question for the following you are on your o
   `Tree`'s reorder glide in High Contrast, the pixels of a dragged tab over gliding tabs) with the frozen pictures of
   the gallery. The runs in Release and under the sanitizer that a quoted row names are not items here: that branch's
   final proof round runs every suite it touched in the three configurations. The frozen gallery pictures a quoted row
-  names are not items here either: they are made on that branch.
+  names are not items here either: they are made on that branch, except the four of `T38`.
 - **Priority and start**: low, below the [audit simplifications](AuditSimplifications_2026-12-22.md), which the
   developer named the next plan to run, and below the [older faults](OlderFaultsFollowUp_2026-12-23.md); the order is
   the conductor's proposal and the developer's to change. This plan is committed on the part 2 branch so that it merges
@@ -48,7 +49,8 @@ First the items where a behaviour is known by reading only and a test could find
 (`T2`, `T6`, `T11`, `T13`, `T25`, `T26`, `T27`, `T28`, `T30`, `T35`), which need a quiet machine. Then the guards to
 show able to fail (`T3`, `T12`, `T17` to `T22`, `T36`), and the rest in any order. The small work (`T31` to `T34`) has
 no order: `T31` is a watch list, `T32` is a pass by script. `T37` waits for the developer. `SIM2` of the audit
-simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those three run after it.
+simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those three run after it. `T38` to `T40` are
+work on the gallery, in any order.
 
 ## Items
 
@@ -267,6 +269,24 @@ simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those
   offset where it was (a spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels) still repaints the whole
   panel. The pixels are proven unchanged; repainting the scroll bar alone needs a finer invalidation. Not assigned.
 
+### Gallery pictures
+
+- [ ] **T38 Gallery pictures of four more motions held half way.** From `W5.4` and `W5.5`. The part 2 branch made the
+  half-way pictures of the `ComboBox` (hover, list highlight), of the `TagPicker`'s frame, of the `Tree` (row hover,
+  selection) and of the `Grid`'s row hover, with the two edge fades. Not made, the worker's budget spent: the `Grid`'s
+  selection, a tab's page fade, a tooltip's fade and the `Grid`'s rows glide. The helper `CaptureHeldMotionForGallery`
+  (`Tests/Controls/DxUi.Tests.Gallery.cpp`) holds a motion at half in a window of its own.
+- [ ] **T39 The half-way tiles' tests in the other themes, and a fault for the edge fades.** From the same pictures.
+  `TestGalleryFrozenMotionTiles` and `TestGalleryEdgeFadeTiles` run in Light and in High Contrast only: Dark and the
+  two rainbow themes are not covered (in the rainbow themes three of the six motions land at once, by the code; the
+  `Tree`'s rainbow hover should land by the same condition, not checked). No temporary fault was tried for the edge
+  fade test. The `Tree` selection's text colours were looked at, not tested. That no earlier tile moved follows from
+  the loop that places the new ones last; no capture of the base was compared.
+- [ ] **T40 A gallery tile laid at a place that is not a whole pixel.** Seen at 175%: the border of the read-only
+  `TextField / Focused` tile is soft (three colours across the bottom edge), where the same field painted directly on
+  the sheet is sharp. By a worker's reading the gallery centres that tile's bitmap at a fractional place. A matter of
+  the gallery, not of the control; not verified by a second reading.
+
 ### Needs a person at the screen
 
 - [ ] **T37 A look on screen at rows that cross during a glide.** From `W5.5`. Nobody looked on screen at the `Tree`'s
@@ -351,3 +371,9 @@ own.
   dropped tab's picture. The travel runs under `spring.spatial`, which passes its target by 2 percent (1 DIP on a
   travel of 98) and comes back, as the gliding tabs do; the specification says so. Kept. To decide otherwise: land the
   picture where it first reaches the slot (`TabControl::TickLiftedTab`).
+- [ ] **D11 During a highlight's fade the text passes through a colour that is hard to read.** From `W5.4`, the
+  `ComboBox` list's highlight, and the selections that fade the same way. Decided in the night of 23 to 24 December
+  2026. Seen in the gallery's picture `ComboBox / List highlight (half way)` in the light theme: while the fill turns
+  from the list's colour to the accent and the text from black to white, the text at the middle of the motion is a mid
+  grey on a mid blue. It lasts for the time of the motion under `spring.micro`. Kept. To decide otherwise: change the
+  text colour in one step at the middle of the motion, or fade the fill first and the text after it.

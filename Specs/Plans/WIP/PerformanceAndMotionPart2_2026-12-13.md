@@ -514,6 +514,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
           (76,800 pixels), the cost listed above.
         - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement); the frozen pictures in the gallery.
+          - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `ComboBox / Hover (half
+            way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
+            documentation of part 1 lacked).
       - [x] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
         row to row under `spring.micro`, as the `Tree`'s row hover, on this branch since 21 December
         2026 (`343ab66e5`), on the default material only. Not started by the worker of the open look,
@@ -562,6 +565,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
           of them whole; under the three blurred materials no fade and no frame asked.
         - [ ] Not done: the sanitizer, which the worker did not run (its budget); the frozen pictures
           in the gallery.
+          - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `ComboBox / List
+            highlight (half way)` (the worker's six commits and what was read and looked at are recorded with the
+            pictures the documentation of part 1 lacked).
         - Moved to the plan of older faults (`F11`) on 23 December 2026, by the developer's decision on older faults.
           Open: a change that lands (reduced motion, High Contrast, a blurred material) repaints the whole view, as
           before this work, where a change that fades repaints the popup alone. The worker's narrower repaint for a
@@ -695,6 +701,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
           - The window host is deferred to the plan of deferred tests (`T35` of `MotionTestGapsFollowUp_2026-12-23.md`)
             on 23 December 2026, by the developer's decision ("user visible only"). The frozen pictures are made on
             this branch; the sanitizer and `NativeTextInput` are with the final proof round.
+          - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `TagPicker / Focus
+            frame (half way)` (the worker's six commits and what was read and looked at are recorded with the pictures
+            the documentation of part 1 lacked).
         Checked by the conductor: the first commit's diff and the second's corrections, read; the picker
         fault and its correction; the failing lines and the figures in the kept logs; the quick checks
         on the merged tip. The first commit replaced the unused `ComboBoxMotionAccess::ShownFieldStyle`
@@ -949,7 +958,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           a model change. `Embedded` passes whole in Debug with this change in (`b1bfedded`, the round of
           the Alt keys). In Release that run stopped at its first test, which is not of this change (see
           "Checks owed across items"): owed again.
-        - [ ] Not done: the frozen pictures in the gallery.
+        - [x] Not done: the frozen pictures in the gallery.
+          - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `Tree / Row hover (half
+            way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
+            documentation of part 1 lacked).
       - [x] The `Tree`'s selection highlight is on this branch since 20 December 2026 (`624b7ba33`, and
         `3d54cb0fe` for the setup of an older test), built by a worker. Every colour the selection changes
         moves together under `spring.micro`: the fill, the text, the icon, the expander, the badge and the
@@ -1026,7 +1038,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           2026): the suites `Tree`, `Animation`, `Rendering` and `Embedded` pass whole in Debug and in
           Release; the catalog counts 71 rows in three themes there (211 runs, none failed); under a
           held arrow key at most four looks move and the frames allocate nothing in Release.
-        - [ ] Not done: the frozen pictures in the gallery.
+        - [x] Not done: the frozen pictures in the gallery.
+          - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `Tree / Selection (half
+            way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
+            documentation of part 1 lacked).
       - [ ] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`2b18e9b14`), built
         by a worker; two faults found in it are corrected (`1d4da35f3`, below). Before it a reorder showed
         a marker and the row never followed the pointer; the drop calls the delegate, and the
@@ -1190,6 +1205,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - [ ] Not done: the suites that hover a `Grid` row and were not run by name
           (`GridMultilineRendering`, `GridVirtualRows`, `ScrollFeel`); the sanitizer on the merged tip; the
           frozen pictures in the gallery.
+          - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `Grid / Row hover (half
+            way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
+            documentation of part 1 lacked).
       - [x] The `Grid`'s selection highlight fades in and out under `spring.micro` on this branch since
         21 December 2026 (`70ab9dcf8`), written by a second worker on 20 December and proven and
         committed by a third. A change records, on its own stack, the rows around the view before it
@@ -2253,7 +2271,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
 - [x] The focus-taking suite `MenuTextLayoutResources` had not run on the changes of part 1. Run by the conductor
   on 19 December 2026 with the developer's agreement, in Debug, on this branch (`c83faf076`): it passes whole, 0
   capability skips. Not run in Release.
-- [ ] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
+- [x] Pictures the documentation of part 1 still lacks (none was generated): `Grid` and `Tree` edge fades, the DWM
   menu backdrop and the live `ComboBox` blur, hairlines at 150 and 175%, and frozen-progress frames of a page
   transition and of a `StackPanel` glide.
   - Two of them exist since: the frozen frames of a page transition and of a `StackPanel` glide are the tiles `PageHost
@@ -2261,6 +2279,45 @@ and the tab drag picture. Two items that edit the same source file do not run at
     at 150 and 175%, are with a worker since the night of 23 December 2026, with the half-way pictures of this plan's
     own motions; that worker is to say whether the gallery's capture (a window's own bitmap, never the desktop) can
     show the DWM menu backdrop and a live blur at all.
+  - [x] Made by that worker and picked in the night of 23 to 24 December 2026, six commits (`cc920ea11`, `b053cb40e`,
+    `6109b20cd`, `ca5f29456`, `844aae42f`, `28a4ee264`), one file (`Tests/Controls/DxUi.Tests.Gallery.cpp`), nothing
+    under `src` or `include`. Eight tiles, placed after all the others: `ComboBox / Hover (half way)`, `ComboBox / List
+    highlight (half way)`, `TagPicker / Focus frame (half way)`, `Tree / Row hover (half way)`, `Tree / Selection (half
+    way)`, `Grid / Row hover (half way)`, `Tree / Edge fades` and `Grid / Edge fades`. Each is captured in a window of
+    its own whose theme plays full motion, its clock stopped and the motion held at half by the motion probe; a pointer
+    move goes through the host's own message handling (no real input, and the pointer is not moved). In High Contrast
+    the six motions show the landed look, as decided; in the two rainbow themes the list highlight, the `Tree`'s
+    selection and the `Grid`'s hover show the landed look too, as the code lands them there, although the caption says
+    "half way". Two tests in `Rendering`: `TestGalleryFrozenMotionTiles` (Light and High Contrast, 100 and 150%: two
+    captures equal in every pixel; in Light each named place strictly between its two ends, in High Contrast equal to
+    the end) and `TestGalleryEdgeFadeTiles`. Read by the conductor in the worker's logs: with the probe's hold taken
+    out the first test fails by name (the held colour is the start colour in every Light tile); both pass in Debug and
+    in Release; two Release captures of every tile at 100, 150 and 175% are identical (540 of 540 at each scale). The
+    conductor looked at the eight tiles in the five themes at 150% and read the helper that shows the window and moves
+    the pointer. Not done: no fault was tried for the edge fade test; the tests do not cover Dark or the rainbow
+    themes; the `Tree` selection's text colours were looked at, not tested (`T39` of
+    `MotionTestGapsFollowUp_2026-12-23.md`). Not made: the pictures of the `Grid`'s selection, of a tab's page fade, of
+    a tooltip's fade and of the `Grid`'s rows glide (`T38`). The published pictures come with the gallery's republish.
+    The conductor's own run on `a0fe3fe6a` (this branch with `main` merged) in Debug in the night of 23 to 24 December
+    2026 passes: the seven quick checks and all nineteen suites that take no focus, the whole embedded program among
+    them. Release and the sanitizer: the final round, on the same tip.
+  - The hairlines at 150 and 175%, looked at by the worker in Light (the `Grid`, the `TabControl`, the single-line
+    `TextField`): whole and not blurred, each two device pixels thick at both scales (a line of 1 DIP is 1.5 and 1.75
+    device pixels). One row separator of `Grid / Cell variants` at 175% reads two close greys where the bottom edge
+    fade begins. The border of the read-only `TextField / Focused` tile is soft at 175%: by the worker's reading the
+    gallery lays that tile's bitmap at a place that is not a whole pixel, and the field painted directly on the sheet
+    is sharp (`T40`).
+  - The DWM menu backdrop and a live blur behind a native popup cannot be shown by the gallery: its capture reads the
+    host's own back buffer before presentation, and the desktop compositor draws that backdrop afterwards (read in the
+    source by the worker, not tried). A `ComboBox` list's blur inside its own view is painted by the library and is
+    shown by the existing tile `ComboBox / Acrylic open over text`.
+  - Seen in the pictures. Light, the list highlight half way: the rows' text passes through a mid grey on a mid blue
+    for the time of the motion (black turning white while the fill turns blue); decided by the conductor that night,
+    while the developer was away, to confirm: kept as built (`D11` of `MotionTestGapsFollowUp_2026-12-23.md`). Rainbow
+    dark, an open list: the selected row that is no longer the highlighted one is black text on a dark slate. Light,
+    `Grid / Cell variants`: in the selected row of a `Grid` without the focus the badge is a black pill with dark blue
+    text. Both were traced by a second reader, by reading: the same expressions on `main`, older; logged in the plan of
+    older faults (`F23`, `F24`).
 - [ ] The window-host motion catalog outgrows the time a test may take. The suite `Animation` runs every row of
   the control motion catalog on a real window host in three tests, one per theme
   (`TestControlMotionCatalogOnWindowHostLight`, `Dark`, `HighContrast`), and the runner ends a test after 300 s.
@@ -5905,11 +5962,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             three places were corrected by the fourth worker: the host the control left is asked nothing more (below).
             The library-wide part stays as recorded, and the second review found its twin in the hosts' own dispatch
             (below).
-          - [ ] Possible, new with the other-button commit: if a left release never reaches the control, a later right
+          - [x] Possible, new with the other-button commit: if a left release never reaches the control, a later right
             release now leaves the gesture, and the window host releases the capture without telling the control; a
             pointer move could then go on with a drag. No ordinary route to that state was found. Asked of the fourth
             worker only if a test can produce it. Not made by the fourth worker.
-            - [ ] The state IS reachable, as a worker showed in the night of 23 to 24 December 2026, and it is
+            - [x] The state IS reachable, as a worker showed in the night of 23 to 24 December 2026, and it is
               corrected for the `TabControl` and the `Grid` (`7991176ad`, "End a tab or Grid drag when its capture is
               gone and no button is down"; its fragment made exact by the conductor, `c24e09083`). The window host
               releases the capture after a button's release when the other button is not in the message's keys, and
@@ -5930,6 +5987,28 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               with a running host change, the page changes, the High Contrast colours, the `Tree`'s reorder glide, the
               tab reorder glide, the small bounds and the control motions. Release and the sanitizer: with the final
               round.
+              - [x] The `Grid`'s lifetime at the end of its gesture, corrected by a worker and picked that night
+                (`b62f94bc0`, "Leave a Grid alone that a request destroys as its gesture ends"; the fragment's
+                sentence, the conductor's, `e77197a5d`). `Grid::OnCaptureLost` takes its lifetime token before
+                `FinishScrollPan` and tests it after it and after `SyncScrollbarAnimation`; `Grid::ApplyScrollMotion`
+                tests it after its `Invalidate`, a third place the worker found (the end of a pan past the end reads
+                the `Grid` there first). 21 cases, `--test-landing-drops gesture` (seven gestures by the three routes;
+                a pan has the direct route only), also in the whole embedded program: an idle embedded view whose
+                application destroys the `Grid` in the first request. Read by the conductor in the worker's logs: under
+                the sanitizer the code before reads freed memory in the six thumb cases and in the two pans past the
+                end; the other cases never read the `Grid` afterwards and pass before and after (the three "before"
+                logs of the column resize prove nothing: its press missed the column's edge, corrected since); three
+                temporary faults each bring back the reads they guard (6, 2 and 2 cases); the 21 cases pass one by one
+                under the sanitizer and in Debug, as do the whole landing drops group, the `Grid`'s rows glide, the tab
+                reorder glide, the unseen motion, the animation request and the control motion groups under the
+                sanitizer, and the suite `Grid` in Debug. The source change (nine lines) was read whole by the
+                conductor; no second review (a small follow-up of a reviewed change). Older, the same shape on `main`,
+                not corrected here: the left release of `Grid::OnMouseUp`, a thumb drag's move and the press go on
+                using the `Grid` after `SyncScrollbarAnimation` or `Invalidate` when the handler is called directly on
+                an idle embedded host (`F22` of `OlderFaultsFollowUp_2026-12-23.md`). The conductor's own run on
+                `a0fe3fe6a` (this branch with `main` merged) in Debug in the night of 23 to 24 December 2026 passes:
+                the seven quick checks and all nineteen suites that take no focus, the whole embedded program among
+                them. Release and the sanitizer: the final round, on the same tip.
             - An independent review by reading (the same night, nothing built or run) said "integrate after
               corrections". It found no route that ends a drag the user is still making in ordinary use: touch and pen
               moves carry the button, and their slot counts as a capture. To correct: `Grid::OnCaptureLost` goes on

@@ -33,7 +33,9 @@ implemented; an unticked item is not.
 when an application destroys a host or moves a control inside a callback). `F3`, `F4` and `F7` wait for a decision.
 `F5` and `F8` are verified before anything is changed. `F6` is a test. `F9` goes with `F2`: one line and its test.
 `F10` to `F19` came from the reconciliation of the part 2 plan on 23 December 2026, which still listed them as open:
-`F10` is the one a user pays for at every focus move; `F18` waits for a decision; the others are low.
+`F10` is the one a user pays for at every focus move; `F18` waits for a decision; the others are low. `F20` to `F24`
+came from the last night of the part 2 branch (23 to 24 December 2026): `F20` and `F21` are verified first; `F22` goes
+with `F2`; `F23` and `F24` are colours a user sees, in one theme each.
 
 ## Items
 
@@ -271,3 +273,34 @@ when an application destroys a host or moves a control inside a callback). `F3`,
     `ScrollPanel`'s thumb already ended at the next move.
   - **Correction**: the same rule in each, or the host telling the captured control when the application releases the
     capture.
+
+- [ ] **F22 A `Grid` destroyed inside a request of its own pointer handler is read afterwards.** Low. With `F2`.
+  - **By reading, on `main` too**: on an idle embedded host a request reaches the application at once, and the
+    application may destroy the `Grid` there. Part 2 corrected the end of a gesture without its left release
+    (`Grid::OnCaptureLost`, `Grid::ApplyScrollMotion`). The same shape remains where a handler is called directly on
+    such a host: the left release of `Grid::OnMouseUp` (after `SyncScrollbarAnimation` a thumb drag reads its scroll
+    offsets, after `Invalidate` a header reorder and a header press read the columns and the sort; this is the ordinary
+    end of a thumb drag, to take first), a thumb drag's move in `Grid::OnMouseMove` (`InvalidateScrollbar` after
+    `SyncScrollbarAnimation`) and `Grid::OnMouseDown` (the `switch` after `SyncScrollbarAnimation`). Not established:
+    whether a request can happen after `FinishScrollPan` returns a tap.
+  - **Proof**: the cases of `--test-landing-drops gesture` show the form of the test (an idle embedded view whose
+    application destroys the `Grid` in the first request, read under the sanitizer).
+
+- [ ] **F23 In rainbow dark a `ComboBox` list's selected row is black text on a dark fill.** Low.
+  - **Seen in the gallery's pictures and read, on `main` too**: in rainbow mode `ResolveComboBoxVisualStyle`
+    (`src/Controls/DxUi.Theme.cpp`) makes the fill of the selected row that is not the highlighted one from the accent
+    hover colour at 30% in a dark theme, and chooses its text with `ChooseContrastingTextColor`, which judges the
+    colour without its alpha: it finds a light blue and answers black, while the painted fill is that blue at 30% over
+    the dark list. The highlighted row's text is chosen the same way, at 86%. Nothing was built or measured.
+  - **Correction**: lay the fill over the list's own fill before choosing the text colour, as the `Grid`'s rainbow rows
+    do.
+
+- [ ] **F24 In a selected row of a `Grid` without the focus a badge is dark blue on black.** Low.
+  - **Seen in the gallery's pictures (`Grid / Cell variants`, Light) and read, on `main` too**: for a selected row
+    `ResolveGridBadgeVisualStyle` drops the badge's tone and swaps the row's colours (the pill takes the row's text
+    colour, its text the row's fill). Without the focus the row's fill is the inactive selection colour, which is
+    translucent, and the row's text is black: the pill is black and its text is that translucent blue over black, about
+    2 to 1 by a reader's arithmetic. With the focus the pill is white with opaque blue text (by reading). Part 2 added
+    a mix of the two looks while a selection fades; by reading it leaves the look at rest as it was.
+  - **Correction**: give the badge's text the row's fill laid over its surface, or keep the tone's own colours where
+    they reach the contrast.
