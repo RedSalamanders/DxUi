@@ -5862,6 +5862,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           overshoot is kept (it passes the slot by 2 percent, 1 DIP on a travel of 98, and comes back, as the gliding
           tabs do); a drop in place travels the short way from the pointer's place, and not at all when the picture is
           under half a device pixel from its slot; reordering turned off in mid-drag travels back.
+        - Answered by the developer on 24 December 2026 ("Stop at the slot"): built in `436a4102f`. The picture stops
+          where it first reaches its slot and is released by the tick that finds its spring there, so no frame draws
+          it past the slot; the tabs that glide out of its way keep their pass. `D10` of the plan of deferred tests
+          has the detail.
         - An independent review by reading of the first four commits found no High fault and no unsafe read, and asked
           three corrections, made by a second worker: the specification said the callback ran before the travel started
           (it now says it runs while the picture travels); "ends in the call that hides the window" was not true of a

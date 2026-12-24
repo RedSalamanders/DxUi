@@ -500,10 +500,14 @@ then records and which becomes work of this plan or of its own.
   - **Confirmed by the developer on 24 December 2026** ("Yes, keep it", to "Keep the colour pairs test accepting a pair
     that sits on its threshold (D9)?"). The other choice put was to change the test theme so that no pair sits on the
     threshold and to restore the refusal.
-- [ ] **D10 A dropped tab's picture passes its slot and comes back.** From the tab drag picture, the travel of a
+- [x] **D10 A dropped tab's picture passes its slot and comes back.** From the tab drag picture, the travel of a
   dropped tab's picture. The travel runs under `spring.spatial`, which passes its target by 2 percent (1 DIP on a
   travel of 98) and comes back, as the gliding tabs do; the specification says so. Kept. To decide otherwise: land the
   picture where it first reaches the slot (`TabControl::TickLiftedTab`).
+  - **Answered by the developer on 24 December 2026: "Stop at the slot"** (to "Keep a dropped tab's picture passing its
+    slot by 2 percent and coming back (D10)?"). Built in `436a4102f`: the picture of a dropped or cancelled tab stops
+    where it first reaches its slot and is released by the tick that finds its spring there; the tabs that glide out of
+    its way keep their pass. The specification and the fragment say so, and the travel test requires it.
 - [ ] **D11 During a highlight's fade the text passes through a colour that is hard to read.** From `W5.4`, the
   `ComboBox` list's highlight, and the selections that fade the same way. Decided in the night of 23 to 24 December
   2026. Seen in the gallery's picture `ComboBox / List highlight (half way)` in the light theme: while the fill turns
