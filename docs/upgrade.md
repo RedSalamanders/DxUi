@@ -466,7 +466,8 @@ No code change is needed for any of these:
   cursor) and `Tick`; `Grid` and `Tree` override `OnMouseMiddleDown` (a middle press stops a moving list, then is not
   handled), and `Tree` and `TabControl` override `OnHidden`.
 - `Tree::NotifyDataChanged` after rows were inserted or removed above the viewport keeps the rows in view where they
-  were. At a reorder drop the view does not follow a dragged row that was its first row: the scroll position stays.
+  were. At a reorder drop whose move is published inside `OnTreeReorder`, the view does not follow a dragged row that
+  was its first row: the scroll position stays.
 - Diagnostics builds: `ControlHost::DebugSetPointerDetails`, `Grid::DebugGetVerticalScrollOffsetDip`,
   `DebugSetVerticalScrollOffset`, `DebugGetHoveredRow`, `DebugGetPaintBookkeeping`, `DebugGetPlaceholderRowRects`,
   `DebugHoldsCellData`, `DebugCellDataCapacity`, `Tree::DebugGetVerticalScrollOffsetDip`,

@@ -3784,12 +3784,13 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
         const bool commit   = dragged && _reorderDrop.has_value() && _delegate != nullptr;
         const TreeDrop drop = _reorderDrop.value_or(TreeDrop{});
         // W10.1: the scroll anchor of the drop's data change must be a row the drag does not carry. One it carries (the pressed
-        // row or a row under it; with multiple selection, another selected row) would take the view to the place the rows are
-        // dropped at. It is read here, while the gesture still names its rows, and forgotten before the delegate's call.
+        // row or a row under it; when the pressed row belongs to a multiple selection, which a delegate may then move whole,
+        // another selected row) would take the view to the place the rows are dropped at. It is read here, while the gesture
+        // still names its rows, and forgotten before the delegate's call.
         const std::optional<uint64_t> carriedAnchorId =
             commit && _scrollAnchor && _scrollAnchor->bindingRevision == _modelBindingRevision &&
                     ((_scrollAnchor->visibleIndex >= _reorderSourceIndex && _scrollAnchor->visibleIndex < _reorderSubtreeEnd) ||
-                     (_multiSelect && _selection.IsSelected(_scrollAnchor->itemId)))
+                     (_multiSelect && _selection.IsSelected(_reorderSourceId) && _selection.IsSelected(_scrollAnchor->itemId)))
                 ? std::optional<uint64_t>(_scrollAnchor->itemId)
                 : std::nullopt;
         // A click (not a drag) on a row of a multi-selection selects that row alone once the pointer is up.
@@ -3825,7 +3826,7 @@ bool Tree::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
                     _reorderGlide->AddShownOffsets(host);
             }
             // W10.1: with no anchor the data change published inside the call, or before the Tree's next paint, keeps the scroll
-            // offset (the clamp alone): the rows after the dragged rows close the gap, as at a drop of any other row.
+            // offset (the clamp alone): the rows after the dragged rows close the gap, as at a drop of another row in view.
             if (carriedAnchorId && _scrollAnchor && _scrollAnchor->itemId == *carriedAnchorId)
                 _scrollAnchor.reset();
             _delegate->OnTreeReorder(drop);
