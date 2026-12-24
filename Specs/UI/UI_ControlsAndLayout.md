@@ -2497,7 +2497,12 @@ fill or a selection look in flight lands there with no row worked out, and the w
 A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus.
 It also keeps the rows in view where they were when rows were inserted or removed above the viewport: the tree looks up
 once, by id, the first row its last paint drew and moves the offset by the distance that row moved, then clamps. When
-that row is gone, or a wheel spring, fling, bounce or pan is moving the list, the offset is only clamped; an expand or
+that row is gone, or a wheel spring, fling, bounce or pan is moving the list, the offset is only clamped. At a reorder
+drop that row is forgotten before `OnTreeReorder` when the drag carries it (the pressed row or a row under it; with
+multiple selection, another selected row): the change published inside the call, or before the tree's next paint, only
+clamps the offset. The view then does not follow the dropped rows, and the rows after them close the gap, as at a drop
+of any other row; a row the drag does not carry anchors as at any change. A row under another selected row is not
+recognised as carried, and a move published after the next paint anchors on what that paint drew. An expand or
 collapse the tree asked for anchors nothing. Typeahead cycles after the current row on a fresh one-character search and retains the current match as the prefix grows. A first keyboard action that selects the first row reports that selection; movement reports its final landing once. Ctrl and Shift row-selection gestures do not trigger single-click invocation. Replacing the model or delegate, or disabling single-click invocation while a row pointer gesture is armed or active, cancels that gesture and releases host capture before the next pointer release. A wheel event directed outward at a scroll extent bubbles to an enclosing scroller, including partial detents.
 
 ### Tree item lookup and model notifications

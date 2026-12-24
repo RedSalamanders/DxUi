@@ -78,6 +78,8 @@ public:
     bool publish     = true;  // the delegate publishes its move inside the callback
     bool publishTwo  = false; // as two notifications: the row taken out, then put back at its new place
     bool applyToggle = true;  // false: the delegate applies an expand or collapse later (nothing changes, nothing is published)
+    // Multiple selection: the other selected rows, which the delegate moves with the pressed row (each put before it, in order).
+    std::vector<uint64_t> carried;
     size_t drops     = 0u;
     size_t dropCalls = 0u; // the model calls the Tree made from the release to the callback
     size_t callsAtUp = 0u;
@@ -112,6 +114,8 @@ public:
         ++drops;
         last = drop;
         Move(drop, publish && publishTwo);
+        for (const uint64_t id : carried)
+            Move(DxUi::TreeDrop{id, drop.sourceId, DxUi::TreeDropPlace::Before});
         if (publish && tree)
             tree->NotifyDataChanged();
     }
@@ -1694,6 +1698,108 @@ inline void TestTreeReorderGlideWhileARowLoads(GraphicsFixture& gpu)
     Check(! view.TickRequested() && equal, "Tree reorder glide with a loading row: its end is the Tree that never glided");
 }
 
+// ---- 19. A drop keeps the view where it is when the first row in view is one of the dragged rows ---------------------------
+// The scroll anchor of a data change is the first row the last paint drew (W10.1). A drop moves the dragged rows: an anchor
+// among them would take the view to the place they are dropped at. The offset stays instead: the rows after the dragged rows
+// close the gap, as at a drop of any other row, and the dropped row is in view at the drop line. An anchor the drag does not
+// carry is kept, with what it is for: rows taken from above the view leave the rows in view where they were (the last case).
+inline void TestTreeReorderDropKeepsTheView(GraphicsFixture& gpu)
+{
+    std::vector<std::string> failures;
+    struct Case
+    {
+        const char* name;
+        double offset;                  // the scroll offset the press is made under
+        size_t source;                  // the pressed row
+        std::optional<double> scrolled; // the offset the view is given during the drag
+        size_t first;                   // the first row in view at the release
+        size_t target;                  // dropped After this row
+        uint64_t still;                 // a row in view the drop must leave where it is drawn
+        std::vector<uint64_t> selected; // multiple selection: the selected rows (the delegate moves them all)
+        double expected;                // the scroll offset after the drop
+    };
+    // Rows 0 to 16 are 100, 101, 102 (2001, 2002), 103 to 111, 112 (2201, 2202); row 17 on is item 96 + row. A row is 28 DIP.
+    const Case cases[]{
+        {"the first row in view", 252.0, 9u, std::nullopt, 9u, 19u, 116u, {}, 252.0},
+        {"the first row in view, with its children", 392.0, 14u, std::nullopt, 14u, 22u, 119u, {}, 392.0},
+        {"a child of the dragged row, the view scrolled during the drag", 392.0, 14u, 420.0, 15u, 22u, 119u, {}, 420.0},
+        {"another selected row, carried by the drag", 252.0, 12u, std::nullopt, 9u, 19u, 116u, {107u, 110u}, 252.0},
+        {"a row the drag does not carry, the dragged row scrolled out above", 252.0, 9u, 560.0, 20u, 30u, 116u, {}, 532.0},
+    };
+    for (const Case& test : cases)
+    {
+        Model model;
+        TreeView view(gpu, model);
+        if (! test.selected.empty())
+        {
+            view.tree->SetMultiSelectEnabled(true);
+            view.tree->SetSelectedItemIds(test.selected);
+            for (const uint64_t id : test.selected)
+                if (id != model.rows[test.source].id)
+                    model.carried.push_back(id);
+        }
+        const auto show = [&](double offset)
+        {
+            view.tree->DebugSetVerticalScrollOffset(offset);
+            view.view.MarkDirty();
+            view.Frame();
+        };
+        show(test.offset);
+        view.Settle();
+        const uint64_t sourceId   = model.rows[test.source].id;
+        const D2D1_POINT_2F press = view.RowPoint(test.source);
+        view.Pointer(DxUi::PointerAction::Move, press);
+        view.Pointer(DxUi::PointerAction::Down, press);
+        view.Advance(16u);
+        if (test.scrolled)
+            show(*test.scrolled);
+        const D2D1_POINT_2F release = view.RowPoint(test.target, 0.9f);
+        view.Pointer(DxUi::PointerAction::Move, release);
+        view.Advance(16u);
+        const size_t first      = view.tree->DebugGetFirstVisibleIndex();
+        const auto before       = view.RestTops();
+        const size_t dropsSoFar = model.drops;
+        view.Pointer(DxUi::PointerAction::Up, release);
+        const double offset = view.tree->DebugGetVerticalScrollOffsetDip();
+        const auto after    = view.RestTops();
+        view.Frame();
+        const size_t frames                 = view.Settle();
+        const bool equal                    = view.Pixels() == view.WholePixels();
+        const std::optional<float> stillWas = TopOf(before, test.still);
+        const std::optional<float> stillIs  = TopOf(after, test.still);
+        const std::optional<float> dropped  = TopOf(after, sourceId);
+        std::cout << std::format("W10.1 Tree drop keeps the view ({}): first row in view {}, {} drop(s), offset {} after the drop (expected {}); row {} "
+                                 "drawn at {} then {}; the dropped row at {}; settled after {} frames, pixels equal a whole paint {}\n",
+                                 test.name,
+                                 first,
+                                 model.drops - dropsSoFar,
+                                 offset,
+                                 test.expected,
+                                 test.still,
+                                 stillWas.value_or(-1.0f),
+                                 stillIs.value_or(-1.0f),
+                                 dropped.value_or(-1.0f),
+                                 frames,
+                                 equal);
+        if (first != test.first || model.drops != dropsSoFar + 1u || model.last.place != DxUi::TreeDropPlace::After)
+        {
+            failures.push_back(std::format("{}: the drag did not end in an After drop with row {} first in view", test.name, test.first));
+            continue;
+        }
+        if (offset != test.expected)
+            failures.push_back(std::format("{}: the scroll offset is {} after the drop, expected {}", test.name, offset, test.expected));
+        if (! stillWas || ! stillIs || *stillWas != *stillIs)
+            failures.push_back(std::format("{}: row {} is not drawn where it was", test.name, test.still));
+        if (! dropped)
+            failures.push_back(std::format("{}: the dropped row is not in view", test.name));
+        if (! equal || view.Gliding() || view.TickRequested())
+            failures.push_back(std::format("{}: the drop does not come to rest on a whole paint", test.name));
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W10.1 Tree drop keeps the view: " << failure << '\n';
+    Check(failures.empty(), "W10.1: a drop keeps the view where it is when the first row in view is one of the dragged rows");
+}
+
 inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideDrops", &TestTreeReorderGlideDrops},
     {L"TestTreeReorderGlideChildrenTravel", &TestTreeReorderGlideChildrenTravel},
@@ -1719,6 +1825,7 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestTreeReorderGlideInHighContrast", &TestTreeReorderGlideInHighContrast},
     {L"TestTreeReorderGlideWhileAChevronTurns", &TestTreeReorderGlideWhileAChevronTurns},
     {L"TestTreeReorderGlideWhileARowLoads", &TestTreeReorderGlideWhileARowLoads},
+    {L"TestTreeReorderDropKeepsTheView", &TestTreeReorderDropKeepsTheView},
 };
 
 inline void RunAll(GraphicsFixture& gpu)
