@@ -1,11 +1,11 @@
 {
   "command": "gallery.ps1 -PublishDocs",
-  "sourceCommit": "109faaf76a24e78ea67068a359e64690ead8ef13",
+  "sourceCommit": "d3f63ec5410654dcb05c04648fff148e1a218021",
   "sourceDirty": false,
   "configuration": "Release",
   "platform": "x64",
   "nativeArchitecture": "X64",
-  "controlCount": 35,
+  "controlCount": 36,
   "images": [
     {
       "file": "embedded-controls.png",
@@ -13,23 +13,23 @@
     },
     {
       "file": "theme-controls-dark.png",
-      "sha256": "6BE58B32556906406390BF528C3AD183201F476DF31ABA023E9C5E58737740E5"
+      "sha256": "610EC8B28C0B13D6B9D5D0A9FC6D9A76AAF8B4EAC510674DAF783B42392C2DDB"
     },
     {
       "file": "theme-controls-high-contrast.png",
-      "sha256": "5EC93C713AD4D8EBE9A670C8E974D808DB83B7739E20647013A0735530AF5468"
+      "sha256": "7AC4E18315CF1C98A0EC377ADFC62733C3AC53C84AEEB1A70C374AE3D0C45E7C"
     },
     {
       "file": "theme-controls-light.png",
-      "sha256": "BE8B71D71506A87AF848A227D866ACA6FBC50512FC632222031E271AE6B8E5F4"
+      "sha256": "2213EA56020B4B29503D5F63CAD00A1A43E5313F80114AD05DC2036DB309446E"
     },
     {
       "file": "theme-controls-rainbow-dark.png",
-      "sha256": "1CA54EC7217B7C6909AB7F06D490C57CFB9B0F7C7C3E493C6673B824E2DBADAE"
+      "sha256": "5645187569C6B9C7B49515B38A93A334BB3027240EBCB948776756EB9B04F0EE"
     },
     {
       "file": "theme-controls-rainbow-light.png",
-      "sha256": "40E27C128FA1AAE4478F466A4521A0E9B9BF313FCD2EC35A996AE2D9D5C4C51C"
+      "sha256": "EDB7B5665043CF2ADE2C4A2E0E41E2F43B365222C257AFF96CE41BAD27A0FBBD"
     }
   ]
 }
