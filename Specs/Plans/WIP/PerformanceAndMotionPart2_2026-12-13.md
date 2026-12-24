@@ -3339,6 +3339,8 @@ the corrections.
     guard, but every normal path is balanced. The convention is a `wil::scope_exit` right after the push.
     Corrected (`1ff0a03a3` the `Tree`, `6413dda5b` the menu content): each clip is popped by a `wil::scope_exit`. No
     test could fail first. The run of the focus-taking `Menu` suite for the menu's clip is still owed.
+    Paid since: the suite `Menu` passes whole in the three configurations in the final proof of this branch (24
+    December 2026).
   - [x] Does not hold: the page transition's paint at the host's scale (its callers restore by a scope guard).
 - A row run's count:
   - [x] Holds, new: `Tree::Paint` and the `Tree`'s accessibility record take the count unclamped. The public
@@ -3464,6 +3466,8 @@ the corrections.
     Corrected (`69818a690` the `ComboBox` and the `TextField`; `6413dda5b` the layers file, the menu's clip, the
     Markdown syntax file's handler and the `Grid`'s test pass). Still open beside them, as said above: the width of the
     `ComboBox`'s accent, and the run of the `Menu` suite.
+    Settled since: the accent's width is `D5` of the plan of deferred tests, and the suite `Menu` passes whole in the
+    three configurations in the final proof of this branch (24 December 2026).
   - Seen on 22 December 2026 while this section was reconciled with the remediation record (each open bullet was
     matched to its correction, its commit checked to be in the history and the source looked at), not from the audit
     and not changed: the glide back of `TabControl::CancelTabReorderDrag` reads the control after releasing the pointer
@@ -5091,6 +5095,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             sanitizer; a tooltip check and a page cross-fade check in High Contrast under full motion; the `MenuBar`
             item and the menu popup highlight, owed to a focus-taking run. A fresh worker continues from that commit.
             All since done by the second worker, except the focus-taking run.
+            That run is paid since: the suite `Menu` passes whole in the three configurations in the final proof of
+            this branch (24 December 2026).
           - [x] Built by the second worker and picked onto this branch on 23 December 2026 (`e6656614a`, `f428b7ee5`,
             `b67a93faf`: "Land every state color at once in High Contrast", "Paint the colors a movement carries at
             their end in High Contrast", "Say that High Contrast shows no color between two system colors"); the three
@@ -5400,6 +5406,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             High Contrast term of a control is folded into it.
           - Owed to the conductor's focus-taking run: the `MenuBar` item and the menus in High Contrast (the worker
             cannot run the `Menu` suite).
+            Paid since: the suite `Menu` passes whole in the three configurations in the final proof of this branch (24
+            December 2026).
     - What was put to the developer: High Contrast, laid out; nothing of it changed in this item until the
       choice. Today the focus ring and tint land, the popup and menu row highlights and the `Grid` and `Tree`
       selection looks land, while the `Grid` and `Tree` row hover, the `MenuBar` item, the buttons' hover and
