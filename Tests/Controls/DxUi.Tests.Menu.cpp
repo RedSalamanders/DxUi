@@ -13462,7 +13462,12 @@ void TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce()
     callbacks.focusFirstNavigableItem = true;
     bool closed                       = false;
     const POINT anchor                = ClientScreenPointForTest(owner.Hwnd(), 20, 20, "credit seam menu anchor maps to screen");
-    Require(ContextMenu::ShowAsync(owner.Hwnd(), anchor, items, owner.Host().GetTheme(), [&](std::optional<int>) noexcept { closed = true; }, callbacks),
+    // The rows' highlight lands at once, as in FX4 (its theme removes motion). With the highlight's fade (W5.4) a key also starts a
+    // motion, and a frame of that motion is painted within the step's pump or after it as the display's timing has it.
+    ThemePalette theme      = owner.Host().GetTheme();
+    theme.reducedMotion     = true;
+    theme.reducedMotionForm = MotionMode::Remove;
+    Require(ContextMenu::ShowAsync(owner.Hwnd(), anchor, items, theme, [&](std::optional<int>) noexcept { closed = true; }, callbacks),
             "credit seam menu opens");
     const HWND popup = WaitForOwnedContextMenuPopupWindowByFirstItemText(owner.Hwnd(), items.front().text);
     Require(popup != nullptr, "credit seam menu appears");
