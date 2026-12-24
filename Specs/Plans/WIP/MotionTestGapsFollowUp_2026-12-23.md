@@ -469,10 +469,13 @@ then records and which becomes work of this plan or of its own.
     parent window starting its motion (D6)?"). Told with the question: the look once a second exists only for a host
     hidden through an ancestor window (a host that is itself minimised or hidden receives no wakes), and landing such
     a change would not remove that look for a loop or for a motion in flight when the window was hidden.
-- [ ] **D7 Under `Reduce` a panel's last removed child vanishes at once.** Kept as built. From `W5.14`, the fades that
+- [x] **D7 Under `Reduce` a panel's last removed child vanishes at once.** Kept as built. From `W5.14`, the fades that
   go on under `Reduce`. As recorded: Open, a choice of the conductor told to the developer: a removed child that
   nothing covers (the last one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true
   cross-fade for every removal needs the pictures drawn above the children.
+  - **Confirmed by the developer on 24 December 2026** ("Yes, keep it", to "Keep a removed child vanishing at once
+    under Reduce, even the last one (D7)?"). The other choice put was a fade for a removed child that no other child
+    covers.
 - [x] **D8 The scroll item (`W0.10`) closes with no scroll-specific work.** The judged run of 23 December 2026 (21:06,
   the 120 Hz display, five runs of about 1,192 refreshes for each way) gives 0 missed frames in every run for no way:
   with `HwndSwapChain`, a whole repaint misses 2, 2, 2, 3, 3 and the scroll rectangle 2, 1, 2, 0, 0; with
