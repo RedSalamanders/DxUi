@@ -457,7 +457,7 @@ then records and which becomes work of this plan or of its own.
   as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten extent, changes what such a
   child shows today); grow the repaint extent of a control to what it draws (no change of picture, needs each control's
   natural size); or clip such a control to its bounds and reach.
-- [ ] **D6 A state change under a hidden or minimised parent window still starts its motion.** Kept as built. From
+- [x] **D6 A state change under a hidden or minimised parent window still starts its motion.** Kept as built. From
   `W5.14`, the review of page changes that land where they are not shown. As recorded: Found by the review, by the
   specification, not changed: a `TabControl` below a hidden or minimised parent window lands its page change with
   nothing held, but its selected tab's own movement starts (a control under a hidden ancestor still starts its motion:
@@ -465,6 +465,10 @@ then records and which becomes work of this plan or of its own.
   long as it stays hidden (`Specs/Rendering/Rendering_Win32Host.md`). The window host test leaves that case out of its
   "asks nothing" check. Open, for every control and not for this one alone: whether a state change made while the
   window is not shown should land at once, as a page change now does, so that such a window sleeps whole.
+  - **Confirmed by the developer on 24 December 2026** ("Yes, keep it", to "Keep a state change under a hidden
+    parent window starting its motion (D6)?"). Told with the question: the look once a second exists only for a host
+    hidden through an ancestor window (a host that is itself minimised or hidden receives no wakes), and landing such
+    a change would not remove that look for a loop or for a motion in flight when the window was hidden.
 - [ ] **D7 Under `Reduce` a panel's last removed child vanishes at once.** Kept as built. From `W5.14`, the fades that
   go on under `Reduce`. As recorded: Open, a choice of the conductor told to the developer: a removed child that
   nothing covers (the last one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true
