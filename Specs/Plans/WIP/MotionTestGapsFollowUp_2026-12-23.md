@@ -402,7 +402,7 @@ then records and which becomes work of this plan or of its own.
     seen failing first. The fragment no longer claims a fade for a replaced root or a detach, where the box never faded
     on. Not examined: whether a popup can be open on a box that is not focused when a reset comes; its row highlight
     would then finish its fade.
-- [ ] **D2 A selection change reads the rows around the view from the model once more.** Kept as built. From `W5.4`,
+- [x] **D2 A selection change reads the rows around the view from the model once more.** Kept as built. From `W5.4`,
   the `Tree`'s selection highlight. As recorded: With a multiple selection, a change whose ids are not already
   collected (a plain click, the setter of one item, a removal through UI Automation) reads the rows around the view
   from the model once more, before the repaint reads them. Bounded by the view; a model that does not assign into its
@@ -410,6 +410,8 @@ then records and which becomes work of this plan or of its own.
   highlight. As recorded: Open: the record asks the model again for the id of every Ready row around the view (36 ids
   more at each change in the figures above), where the last paint asked for the same ids. The specification and the
   changelog state it. To reuse the ids of the last paint, or to keep.
+  - **Confirmed by the developer on 24 December 2026** ("Yes, keep it", to "Keep the extra read of the visible rows at
+    each selection change?").
 - [ ] **D3 The `Tree`'s view scrolls with a dropped row that was the first row in view.** Kept as built. From `W5.5`,
   the `Tree`'s reorder drop glide. As recorded: To put to the developer, with the choices above: the scroll anchor at a
   data change follows the first row of the last paint, as before this work. When that row is the dropped row the view
