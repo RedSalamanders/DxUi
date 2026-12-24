@@ -5,11 +5,11 @@ and the older faults.** Created on 23 December 2026 on the developer's decision,
 remaining test gaps should be closed on this branch?": "user visible only but ensure you are keeping the remaining in
 another spec for later". The part 2 plan still listed as open many rows that no user of an application meets: tests
 never shown able to fail, cases no test reaches, the same test on a native window or on a hardware adapter, allocation
-counts. Closing each on the branch kept moving its close. They are logged here instead, 40 items, so that none is lost.
-None is started. It also lists, as `D1` to `D11`, what the conductor decided on the night of 23 to 24 December 2026
+counts. Closing each on the branch kept moving its close. They are logged here instead, 44 items, so that none is lost.
+None is started. It also lists, as `D1` to `D12`, what the conductor decided on the night of 23 to 24 December 2026
 while the developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"):
-each is "kept as built" and waits for the developer's word. A ticked item is done or confirmed; an unticked item is
-not.
+each is "kept as built" (`D12`: closed as measured) and waits for the developer's word. A ticked item is done or
+confirmed; an unticked item is not.
 
 - **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
   the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
@@ -50,7 +50,8 @@ First the items where a behaviour is known by reading only and a test could find
 show able to fail (`T3`, `T12`, `T17` to `T22`, `T36`), and the rest in any order. The small work (`T31` to `T34`) has
 no order: `T31` is a watch list, `T32` is a pass by script. `T37` waits for the developer. `SIM2` of the audit
 simplifications merges the two rows glides that `T8`, `T9` and `T10` test: those three run after it. `T38` to `T40` are
-work on the gallery, in any order.
+work on the gallery, in any order. `T41` goes with `T8`. `T42` waits for the developer, as `T37` does. `T43` is one
+more gallery picture. `T44` needs a desktop, as every test of the suite `Menu` does.
 
 ## Items
 
@@ -91,6 +92,14 @@ work on the gallery, in any order.
   hidden view); and the test did not require the single landing of each change (asked of the worker above). The single
   landing is required since `888d14717`: one for the show and one for the hide, none for new text, which moves nothing.
 
+- [ ] **T44 What a key paints in a menu popup while the row highlight fades.** From `W5.4`, the menu popup's row
+  highlight. `TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce` requires one paint, no deferred paint and no
+  present without credit in each key step's pump. With the fade a key also starts a motion, whose first frame falls
+  within the pump or after it as the display's timing has it, and the test failed in some runs; since `d6a03871d` it
+  runs with a theme that removes motion, as `FX4` does. So no test states what a key step paints while the highlight
+  fades. To do: a second pass under full motion that requires at least one paint in the step's pump and no present
+  without credit, and counts the fade's frames apart from the key's paint.
+
 ### Rows glides (`W5.5`)
 
 - [ ] **T8 The `Tree` reorder glide: a mark taken by another change, a paint that drops a mark.** From `W5.5`, the
@@ -106,6 +115,11 @@ work on the gallery, in any order.
 - [ ] **T10 The `Grid` rows glide: the early returns of a group toggle after the landing.** From `W5.5`, the
   corrections of the `Grid`'s rows glide. As recorded: Not done: the conductor's own build and runs (the next round).
   Not tested: the early returns of a group toggle after the landing (read as repainted by whatever changed the `Grid`).
+
+- [ ] **T41 A drop during the `Tree` rows' own expansion slide.** From `W5.5`, the `Tree`'s reorder drop glide. No test
+  drops a row while the rows of a node that expands still slide. By reading, the drop is then drawn at once, with no
+  glide. To do: a test that expands a node, drops a row before the slide lands, and requires the new order at once and
+  every region frame equal to a whole paint.
 
 ### Whole device pixels (`W5.13`)
 
@@ -287,12 +301,22 @@ work on the gallery, in any order.
   the sheet is sharp. By a worker's reading the gallery centres that tile's bitmap at a fractional place. A matter of
   the gallery, not of the control; not verified by a second reading.
 
+- [ ] **T43 A gallery picture of the `Expander`'s focus mark in High Contrast.** From `W5.15`. The three `Expander`
+  tiles show the control without the keyboard focus, so no picture shows its focus mark, in High Contrast or elsewhere.
+  To do: one tile of a focused header, in the five themes.
+
 ### Needs a person at the screen
 
 - [ ] **T37 A look on screen at rows that cross during a glide.** From `W5.5`. Nobody looked on screen at the `Tree`'s
   reorder glide or at the `Grid`'s rows glide while rows cross each other (a sort, a drop over several rows). The
   pictures of the tests are compared at the end states and at frozen steps only. It needs a person at the screen; no
   agent does it.
+
+- [ ] **T42 A new `FX4` menu receipt.** From `W10.1`, whose gate asks for one. The menu fixture runs on real menu
+  windows only: `./performance-fixtures.ps1 -Fixture FX4 -Interactive -Replace` shows menus on the desktop and takes
+  the foreground. That is a measurement on screen, which the conductor starts only on the developer's word, each time;
+  it was not taken on the night of 23 to 24 December 2026. The focus-taking menu suites of that night's proof cover the
+  menus' behaviour; the receipt would add the fixture's own figures for one menu session.
 
 ## Decisions taken without the developer, to confirm
 
@@ -377,3 +401,13 @@ own.
   from the list's colour to the accent and the text from black to white, the text at the middle of the motion is a mid
   grey on a mid blue. It lasts for the time of the motion under `spring.micro`. Kept. To decide otherwise: change the
   text colour in one step at the middle of the motion, or fade the fill first and the text after it.
+
+- [ ] **D12 The one-virtualizer item (`W10.1`) closes on its memory series as measured, with no new `FX4` menu
+  receipt.** From `W10.1`. Decided on 24 December 2026. Its gate asked for the memory series at the proof round: taken
+  on `a0fe3fe6a` (Release, the embedded host, the trimmed sample of a shown `Grid`, one run on each adapter), 100,000
+  rows against 1,000,000 and 1,000,000 lean. The library's tracked bytes are 123,650 against 124,066 (+0.34%) and
+  124,050 (+0.32%) on both adapters, and the heap's live bytes are within 0.25% on the RTX 5080 and within 0.13% on
+  WARP. The process's private bytes are not within the clause's 1%: +2.64% and -0.15% on the RTX 5080, -15.31% and
+  -10.56% on WARP; in part 1 three runs of one variant already spread over 2.2%. Decided: the clause is read on the
+  tracked bytes and on the heap's live bytes, private bytes are recorded and not judged, and the menu receipt is `T42`.
+  To decide otherwise: several runs of each variant, or another clause.

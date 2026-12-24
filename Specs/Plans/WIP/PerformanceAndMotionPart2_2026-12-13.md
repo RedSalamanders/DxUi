@@ -7,7 +7,8 @@ it. A ticked item is implemented; an unticked item is not. A box marked "in pull
 work a worker was doing when this plan was written; it is ticked only when it lands with its tests.
 On 22 December 2026 the developer moved the compositor section (`W5.9`, `W9.8`, `W5.10`, `W5.11`) to
 [its own plan](PerformanceAndMotionCompositor_2026-12-22.md) ("Yes, split B"): this plan closes on its sections A and
-C.
+C. Since the final proof of the night of 23 to 24 December 2026 every row is ticked but one, the close itself in the
+pull request of this branch; what each item leaves open, and where it is kept, is in the Implementation record.
 
 - **Owning contracts**: [performance and resources](../../Core/Core_PerformanceAndResources.md),
   [architecture](../../Core/Core_Architecture.md), [controls and layout](../../UI/UI_ControlsAndLayout.md),
@@ -197,7 +198,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     - The receipt, its 123 raw reports and the run's log are in the measurement root under
       `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
 
-- [ ] **W5.4 Motion in every control (rest).**
+- [x] **W5.4 Motion in every control (rest).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Part 1**: slice one ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-control-motion.md)): the `Button` family, `Slider`,
     `ProgressBar`, `ThroughputGraph`,
     `PageIndicator` (`PageIndicator::SetPageCount` (`src/Controls/DxUi.Controls.cpp:6700`)), `TabControl` selection,
@@ -235,7 +239,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
       shown after the caret timeout (`SPI_GETCARETTIMEOUT`). `curve.blink` is a fixed 1,060 ms token and can
       express neither. The allow-list entry `kDefaultCaretBlinkTimeMs` is the fallback when `GetCaretBlinkTime`
       fails; its reason now says "not a transition". The row "the caret's `curve.blink`" below is closed by this.
-    - [ ] The `MenuPopup` slider item (`spring.control`). Its 160 ms ease-out lived on the popup's window and its
+    - [x] The `MenuPopup` slider item (`spring.control`). Its 160 ms ease-out lived on the popup's window and its
       behaviour tests are in the focus-taking suite `Menu` alone
       (`TestMenuGraphicalSliderSupportsClickDragAndAnimation` and two more). Decided by the developer on 19
       December 2026 ("Yes, move it"): the slider item moves on `spring.control`, like the library's other value
@@ -269,6 +273,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         (they ask that the shown position is below its target right after a press, which a spring that has just
         started gives). The conductor's run on this branch, in Debug: the suites `Animation` and `Control` pass
         whole. Not run: the suite `Menu` in Release and with the sanitizer.
+      - [x] Paid by the focus-taking runs of the final proof (the night of 23 to 24 December 2026; "The final proof of
+        this branch", under the checks owed): the suite `Menu` passes whole in Release, the sanitizer and Debug on
+        `d6a03871d`, once two of its tests were corrected for the row highlight's fade; the slider item's behaviour
+        tests are among its tests.
     Slice two, second half, started on 19 December 2026: the scrollbar hot color, the `Tree` expander chevron,
     the `Grid` sort glyph, the spinner and the marquee.
     - [x] The `Grid` sort glyph (`spring.micro`), built on 19 December 2026 by two workers and on this branch
@@ -332,7 +340,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
         and `Tree` whole in Release. The catalog reports 49 rows and 0 failed in both; the two `Grid` rows'
         allocation clause is checked in Release and reported as not checked in Debug. The format check and
         the motion core check pass. Not run by the conductor: the sanitizer.
-    - [ ] The `Tree` expander chevron (`spring.control`), built by a worker on 19 December 2026 and on this
+    - [x] The `Tree` expander chevron (`spring.control`), built by a worker on 19 December 2026 and on this
       branch. Up to four chevrons turn at once, each a progress from collapsed to expanded in a slot of the
       `Tree`'s motion block with the item it turns for. A fifth turn within the time a turn lasts (about
       420 ms, the worker's figure) lands the one nearest its landing and takes its slot, so the block never
@@ -358,7 +366,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
         failed). The suite `Embedded` ran in both builds up to the borrowed scheduler's paste test, which
         fails for a reason of its own ("Checks owed across items"); the embedded catalog is before it and
         passed. Not run by the conductor: the sanitizer; what `Embedded` runs after that test.
-    - [ ] The `Grid` spinner and marquee are on this branch since 20 December 2026 (`d7aaecf4d`), under
+      - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+        checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under
+        the sanitizer.
+    - [x] The `Grid` spinner and marquee are on this branch since 20 December 2026 (`d7aaecf4d`), under
       `curve.loop`: one loop in the `Grid`'s motion block serves the busy header's glyph, the spinner cells and
       the indeterminate marquee cells; it runs while one of them shows and stops when none does, when the
       `Grid` is hidden, disabled or off its host, and under reduced motion. The allow list holds no "later
@@ -393,6 +404,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
         neither the `Tree`, the `Grid` nor the `MenuBar`. Corrected by the second texts worker on 23 December 2026
         (below): by the code the glyph and the hot colour of the `Grid` and the `Tree` are on `spring.micro`, the tree
         chevron and the menu slider item on `spring.control`; only a caret's blink is on no token.
+      - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+        checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under
+        the sanitizer.
     - `Tree` hover and selection highlight (`spring.micro`; the expander chevron is done, above), reorder drop
       glide (`spring.spatial`).
     - `Grid` hover and selection highlight (`spring.micro`; the sort glyph is done, above), spinner and
@@ -401,7 +415,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
     - `MenuPopup` open and close and row highlight (its slider item is done, above); `MenuBar` item highlight.
     - `TooltipLayer` (`TooltipLayer::SetTooltip` (`src/Controls/DxUi.Controls.cpp:14775`)) show and hide (`curve.fade`,
       with the tooltip state machine).
-    - [ ] Slice three, first group (the input controls): a worker is on the `TextField`'s hover and focus looks
+    - [x] Slice three, first group (the input controls): a worker is on the `TextField`'s hover and focus looks
       (frame border and fill, the accent bar; `spring.micro`), then on the `ComboBox` field and the `TagPicker`
       frame, which is drawn from its inner `ComboBox` (launched on 19 December 2026). Read before the launch: the
       `TagPicker`'s tags have no hover, press or selection look today, so the row "hover, press and selection"
@@ -423,7 +437,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
         warm phase already does for the editable field; what the focus change costs is stated in the
         specification. Five older tests of the caret clock and of the frame schedule met the same fact and were
         adapted by that worker (two let the look land first, three run in High Contrast).
-      - [ ] The `TextField` part is on this branch since 20 December 2026 (`d1b0ef6c1`), finished by a second
+      - [x] The `TextField` part is on this branch since 20 December 2026 (`d1b0ef6c1`), finished by a second
         worker. The fixture `FX1` plays its focus changes to the read-only and to the multiline field in
         phases of their own (`readonly-focus`, `multiline-focus`), so its idle phases measure a field at rest
         and the gate keeps its number. Two new tests: after a blur whose look still moves the schedule stays
@@ -455,8 +469,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
           passes with the corrected test (`e25224f22`), as the bullet below says.
         - [x] With the corrected test (`e25224f22`, the conductor's next round the same day): `Embedded`
           passes whole in Debug and in Release.
-        - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
+        - [x] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement).
+          - [x] Paid by the focus-taking runs of the final proof (the night of 23 to 24 December 2026; "The final proof
+            of this branch", under the checks owed): the suite `NativeTextInput` passes in Release, the sanitizer and
+            Debug on `a0ef04820`.
       - [x] The `ComboBox` field's hover, open and focus looks move under `spring.micro` for each variant
         (`2105829bd`, 20 December 2026, built by a worker on the `TextField` model): one progress each in a
         block held only while one moves (the control grows by the pointer: 1,168 bytes in Debug, 1,056 in
@@ -512,11 +529,14 @@ and the tab drag picture. Two items that edit the same source file do not run at
           Debug. A later frame of the hover or of the focus motion repaints 7,828 pixels in one
           rectangle (the box is 200 by 32); a later frame of the open motion repaints the whole view
           (76,800 pixels), the cost listed above.
-        - [ ] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
+        - [x] Not done: the suite `NativeTextInput`, which takes the focus (with the developer's
           agreement); the frozen pictures in the gallery.
           - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `ComboBox / Hover (half
             way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
             documentation of part 1 lacked).
+          - [x] Paid by the focus-taking runs of the final proof (the night of 23 to 24 December 2026; "The final proof
+            of this branch", under the checks owed): the suite `NativeTextInput` passes in Release, the sanitizer and
+            Debug on `a0ef04820`.
       - [x] The popup's item highlight (the row under the pointer or reached by the arrow keys) fades from
         row to row under `spring.micro`, as the `Tree`'s row hover, on this branch since 21 December
         2026 (`343ab66e5`), on the default material only. Not started by the worker of the open look,
@@ -563,11 +583,14 @@ and the tab drag picture. Two items that edit the same source file do not run at
           77,559 pixels in one rectangle; 15 frames at 60 Hz of at most 77,559 pixels; a second fade
           creates no Direct2D resource; Down held over 20 rows, at most 4 rows fading, 52 frames, 20
           of them whole; under the three blurred materials no fade and no frame asked.
-        - [ ] Not done: the sanitizer, which the worker did not run (its budget); the frozen pictures
+        - [x] Not done: the sanitizer, which the worker did not run (its budget); the frozen pictures
           in the gallery.
           - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `ComboBox / List
             highlight (half way)` (the worker's six commits and what was read and looked at are recorded with the
             pictures the documentation of part 1 lacked).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
         - Moved to the plan of older faults (`F11`) on 23 December 2026, by the developer's decision on older faults.
           Open: a change that lands (reduced motion, High Contrast, a blurred material) repaints the whole view, as
           before this work, where a change that fades repaints the popup alone. The worker's narrower repaint for a
@@ -696,7 +719,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
           repaints 22,820 pixels in 1 rectangle of a 320 x 64 picker, over 15 frames, and nothing at
           rest; in Debug 29 region frames verified, 0 differ. Removed from a gliding panel: 32 ticks
           with and without a hover pending, the picker and its box start nothing.
-        - [ ] Not done: the sanitizer; the frozen pictures in the gallery; the window host; the suite
+        - [x] Not done: the sanitizer; the frozen pictures in the gallery; the window host; the suite
           `NativeTextInput`, which takes the focus (the picker's inner box is an editable field).
           - The window host is deferred to the plan of deferred tests (`T35` of `MotionTestGapsFollowUp_2026-12-23.md`)
             on 23 December 2026, by the developer's decision ("user visible only"). The frozen pictures are made on
@@ -704,12 +727,16 @@ and the tab drag picture. Two items that edit the same source file do not run at
           - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `TagPicker / Focus
             frame (half way)` (the worker's six commits and what was read and looked at are recorded with the pictures
             the documentation of part 1 lacked).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer. The suite `NativeTextInput` passes in Release, the sanitizer and Debug in that proof's
+            focus-taking runs (on `a0ef04820`).
         Checked by the conductor: the first commit's diff and the second's corrections, read; the picker
         fault and its correction; the failing lines and the figures in the kept logs; the quick checks
         on the merged tip. The first commit replaced the unused `ComboBoxMotionAccess::ShownFieldStyle`
         by `ComboBoxMotionAccess::Focus` (the frame reads the inner box's focus progress and nothing
         else of it) and corrected the catalog's comment that said the frame "moves with the ComboBox".
-    - [ ] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
+    - [x] Slice three, second group: the tooltip's show and hide (`curve.fade`; the state, the delays and the
       accessibility events keep their instants, only the picture fades) and the `MenuBar` item highlight
       (`spring.micro`). A worker was on both (19 and 20 December 2026). The popups are not in it.
       - [x] The tooltip's fade is on this branch since 20 December 2026 (`c90e79297`), built by a second
@@ -813,7 +840,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
         tree keeps showing and hiding at once, stated as a limit; a new text while one shows replaces it with no
         cross-fade; the fade's ticks are counted apart from the deadline ticks; a gate that counts what a tooltip
         costs is not changed by the worker.
-      - [ ] The `MenuBar` item highlight is on this branch since 20 December 2026 (`a8d7eccc6`). The
+      - [x] The `MenuBar` item highlight is on this branch since 20 December 2026 (`a8d7eccc6`). The
         highlighted item is the one it was (the pressed one, else the selected one, else the hovered one); its
         look fades in on the item it reaches and out of the item it leaves, and its tint moves between the
         header's hover and pressed fills, under `spring.micro`; the text colour does not move. Three
@@ -830,9 +857,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - [x] The conductor's runs (`d7aaecf4d`, 20 December 2026), the same round as the `Grid` spinner's:
           the suites above whole, the window-host catalog among them, in Debug and in Release; the embedded
           catalog in both builds.
-        - [ ] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
+        - [x] Not done: the sanitizer; the suite `Menu`, which takes the focus and is owed for the `MenuBar`
           (with the developer's agreement).
-      - [ ] The menu popup's row highlight is on this branch since 21 December 2026 (`bbcca9967`,
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer. In that proof's focus-taking runs the suite `Menu` passes whole in Release, the
+            sanitizer and Debug on `d6a03871d`, once two of its tests were corrected for the row highlight's fade.
+      - [x] The menu popup's row highlight is on this branch since 21 December 2026 (`bbcca9967`,
         `1fe4c8bb0`), by two workers; its focus-taking suites are owed (below). A first worker wrote the
         fade and stopped past its budget, with the code committed on its own branch: four slots with
         their item in a block the popup holds only while a row moves, started where the popup is asked
@@ -871,10 +902,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
           - The worker's suites: `Animation`, `Accessibility`, `Control`, `NewControls`,
             `EditorControls`, `Rendering` and `Embedded` in Debug; `Animation`, `Rendering` and
             `Embedded` in Release.
-          - [ ] Not done: the conductor's own build and runs (the next round). The change reaches the
+          - [x] Not done: the conductor's own build and runs (the next round). The change reaches the
             real popup window too (it now paints region frames and skips rows), which only the
             focus-taking suites below run.
-        - [ ] Owed, the conductor's, with the developer's agreement (they take the focus): the suites
+            - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+              under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+              Release and under the sanitizer.
+        - [x] Owed, the conductor's, with the developer's agreement (they take the focus): the suites
           `Menu`, `MenuResources`, `MenuResourceScaling` and `MenuTextLayoutResources`. The first worker
           names two places of `Menu` a fade may reach: the key-step test that asserts one popup paint,
           no deferred paint and no present without credit in each step's pump, and `FX4`'s 100 keyboard
@@ -887,12 +921,31 @@ and the tab drag picture. Two items that edit the same source file do not run at
             If it fails, to choose after the run: the fade lands while the keys step faster than it
             settles, or `FX4` runs with the highlight landing at once, or that counter leaves the
             comparison.
+          - [x] Paid by the focus-taking runs of the final proof (the night of 23 to 24 December 2026; "The final proof
+            of this branch", under the checks owed): the suite `Menu` passes whole in Release, the sanitizer and Debug
+            on `d6a03871d`, once two of its tests were corrected for the row highlight's fade; `MenuResources`,
+            `MenuResourceScaling` and `MenuTextLayoutResources` pass in Debug on `a0ef04820`. The runs found two faults
+            of this branch, both in tests and not in the library, both from the row highlight's fade; the conductor
+            corrected both, in one test file. First (`ccb5cec1d`): `TestMenuPopupAcrylicLightVisualBaseline` failed in
+            the three configurations on `a0ef04820` (21% of the pixels, at most 32 levels). The test hovers the first
+            row, parks the pointer and captured as soon as the popup's state said "not hovered": the row was still
+            fading out in the capture (seen by the conductor in the picture). The helper that prepares an unhovered
+            capture now waits until the popup has painted nothing for 300 ms. The suite stops at its first failure, so
+            its 18 last tests had not run before. Second (`d6a03871d`):
+            `TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce` asserts one paint in each key step's pump. It
+            passed three times on `a0ef04820`, then on `ccb5cec1d` it failed in Release and in Debug ("2 paints, 0
+            deferred" at the first step: the fade's first frame painted within the pump) and passed under the
+            sanitizer: the race the second worker had named. The test now runs with a theme that removes motion, as the
+            `FX4` fixture's theme does; for that reason `TestPerformanceFixtureFx4IsDeterministic` was not at risk, and
+            it passes. What a key step paints while the highlight fades is asserted nowhere now: `T44` of the plan of
+            deferred tests. Seen on the way, not changed: a menu row's highlight fades under Acrylic, where a
+            `ComboBox` list's lands at once (the developer's decision of 21 December 2026 named the `ComboBox` list).
         - Not built: the popup's open and close with motion. The first worker's reading: a fade of the
           content alone is possible without the compositor (the first frame drawn at progress 0, the
           shadow under the same opacity); a fade of the window itself needs W5.9; a close must not wait
           (the window is destroyed and the command sent at once), so a closing fade needs a surface
           that outlives the popup; the input and UI Automation never wait.
-    - [ ] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
+    - [x] Slice three, third group, the `Tree` row hover. Its first point is on this branch since 20 December
       2026 (`00020fefc`): a change of the hovered row repaints the row that lost the hover and the row that
       gained it, each as `Paint` clips it, and nothing else (it repainted the whole `Tree`). A scrollbar hot
       part or a tooltip change keeps its whole repaint; during an expansion's glide the whole `Tree`
@@ -1042,7 +1095,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
           - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `Tree / Selection (half
             way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
             documentation of part 1 lacked).
-      - [ ] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`2b18e9b14`), built
+      - [x] The `Tree`'s reorder drop glide is on this branch since 21 December 2026 (`2b18e9b14`), built
         by a worker; two faults found in it are corrected (`1d4da35f3`, below). Before it a reorder showed
         a marker and the row never followed the pointer; the drop calls the delegate, and the
         application's model then publishes a change that the `Tree` could not tell from any other. It
@@ -1137,7 +1190,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
               proof round. Not done: the conductor's own build and runs (the next round). Not tested: another change
               that takes the mark inside the call before the drop's own (by reading, the drop now joins it and glides);
               the paint that starts a glide dropping a remaining mark (by reading).
-        - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
+        - [x] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
           (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
           glide (not tested); a look on screen at rows that cross.
           - [x] The glide in High Contrast, with a chevron turning and with a row that loads, is tested since the night
@@ -1149,6 +1202,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
             tested: a drop during the rows' own expansion slide (by reading, it is drawn at once). The look on screen
             at rows that cross is `T37` of the plan of deferred tests. The conductor's own run on `c24e09083` is
             recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer. The drop during the rows' own expansion slide is `T41` of the plan of deferred tests.
         - Moved to the audit simplifications plan (`SIM2`) on 23 December 2026: the one rows glide settles both points.
           Open: with several rows selected and dragged, only the dragged row and its children are drawn above; the
           other selected rows glide in their order. The record, the key and the landing are written twice (the `Grid`'s
@@ -1202,12 +1258,15 @@ and the tab drag picture. Two items that edit the same source file do not run at
           and asks 8 cells, then 15 fade frames repaint 760,800 pixels and ask 120 cells (at most 8 in
           one); in Release a crossing of six rows allocates once, in the first move, and nothing in its
           frames. The embedded tooltip mark test passes with the wait kept at the merge.
-        - [ ] Not done: the suites that hover a `Grid` row and were not run by name
+        - [x] Not done: the suites that hover a `Grid` row and were not run by name
           (`GridMultilineRendering`, `GridVirtualRows`, `ScrollFeel`); the sanitizer on the merged tip; the
           frozen pictures in the gallery.
           - [x] The picture is made since the night of 23 to 24 December 2026: the gallery tile `Grid / Row hover (half
             way)` (the worker's six commits and what was read and looked at are recorded with the pictures the
             documentation of part 1 lacked).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
       - [x] The `Grid`'s selection highlight fades in and out under `spring.micro` on this branch since
         21 December 2026 (`70ab9dcf8`), written by a second worker on 20 December and proven and
         committed by a third. A change records, on its own stack, the rows around the view before it
@@ -1423,7 +1482,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     per row in Light, Dark and High Contrast; 0 allocations per animated frame on the window host.
   - **Needs**: nothing new. **Size**: L.
 
-- [ ] **W5.5 Layout transitions (rest).**
+- [x] **W5.5 Layout transitions (rest).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Part 1**: the shared before/after recorder, the `Tree`'s expand and collapse
     glide (`Tree::BeginTreeExpansionAnimation` (`src/Controls/DxUi.Tree.cpp:4674`)), and `StackPanel`'s opt-in
     `SetLayoutTransitionEnabled` (`src/Controls/DxUi.Controls.cpp:13002`) (off by default)
@@ -1471,7 +1533,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
         where it paints (`DeclarePaintOverhang`) has no bounded painted extent, so no picture is made for it: it
         disappears at once, and its `Paint` is not called by the removal. The first version of test 31 failed for
         that reason and not for the fault.
-    - [ ] `Grid` visible rows glide after a sort or an insert.
+    - [x] `Grid` visible rows glide after a sort or an insert.
       - [x] Built by a worker on 21 December 2026 and on this branch the same day (`c436accc9`), on the
         conductor's choices: opt-in and off by default, as the panels' glide
         (`Grid::SetLayoutTransitionEnabled` and `Grid::IsLayoutTransitionEnabled`, the only public
@@ -1598,6 +1660,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
           glide frame (the host repaints whole above half the view, `src/Controls/DxUi.cpp` near line
           3585). The specification had the first cost only and the controls guide neither: both state the
           two since the same day, and the changelog fragment no longer says "the body only".
+      - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+        checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under
+        the sanitizer.
     - [x] The `TabControl` reorder glide (slice 2 of the tab drag picture). Built by a worker on 19 December 2026
       (two commits), on this branch the same day: one animated scalar under `spring.spatial`
       per tab, held only during a drag and its glide; the value is the tab's drawn leading edge and its target
@@ -1667,7 +1732,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
       (today a 16 MiB budget per `PageHost`).
   - **Needs**: `W5.14` for the "reduce" clause. **Size**: S.
 
-- [ ] **W5.12 Materials (rest).**
+- [x] **W5.12 Materials (rest).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): the three rows of its gate are ticked, and what was not run in Release or under the sanitizer is paid
+    by that proof.
   - **Part 1**: overlay materials no longer read the screen: the DWM transient backdrop on popup windows, the view's
     own surface blurred under in-window lists, no GDI capture
     ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-overlay-materials.md)).
@@ -1750,7 +1818,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
       December 2026 (see the checks owed); `MenuTextLayoutResources` ran on 19 December 2026 (the checks owed).
   - **Needs**: nothing. **Size**: S.
 
-- [ ] **W5.13 Crisp geometry in motion (rest).**
+- [x] **W5.13 Crisp geometry in motion (rest).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Part 1**: hairlines on whole device pixels, and the device-scale paint of translated subtrees (the developer:
     "Keep it") with the new `ControlHost::GetPaintScale()` (`src/Controls/DxUi.WindowHost.cpp:4167`)
     ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-crisp-geometry.md)).
@@ -1870,17 +1941,21 @@ and the tab drag picture. Two items that edit the same source file do not run at
         six kept comparisons, by the conductor: the rows' text is drawn again with other edge pixels and
         one row starts one pixel higher; no row cut or blurred, no border doubled, no gap against the
         scroll bar. Not opened by anyone: the two rainbow themes (figures only).
-      - [ ] Seen once in the five capture runs of that worker and not explained: `gallery.ps1` stopped at
+      - [x] Seen once in the five capture runs of that worker and not explained: `gallery.ps1` stopped at
         "gallery menu popup bitmap capture succeeds" while rendering Dark at 150%, and the same command
         passed at the next run with nothing changed. Other builds were running on the machine. The log is
         kept in the worker's folder. Not assigned; to watch at the gallery's republish.
+        - [x] Watched at the republish of 24 December 2026: the publishing run, a second capture of the five themes at
+          100% and a capture of the review tiles at 150 and 175% (1,080 tiles) each ended with no failed check. Seen
+          once in all, not explained, closed as not seen again.
       - Deferred to the plan of deferred tests (`T34` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026,
         by the developer's decision ("user visible only"). Open, found by the worker: a logical scroll change that
         leaves the drawn offset where it was (a spring step from 10.8 to 11.4 DIP at 100% draws the same 11 pixels)
         still repaints the whole panel. The pixels are proven unchanged; repainting the scroll bar alone needs a finer
         invalidation. Not assigned.
-      - [ ] Open: the named rest above (the `Toggle`'s stroke and two pixels of the `TabControl` do not move
-        rigidly at 125, 150 and 175%). Not explained; not assigned.
+      - Moved to the plan of older faults (`F25`) on 24 December 2026, by the developer's decision on older faults (the
+        same pixels and many more differ on `main`). Open: the named rest above (the `Toggle`'s stroke and two pixels
+        of the `TabControl` do not move rigidly at 125, 150 and 175%). Not explained; not assigned.
   - **Gate**: gallery captures, made on 18 December 2026 (below). The short review is done (18 December 2026, by
     reading): a test comment said the
     two ways agree on every stroke, corrected. What it found and is kept as stated limits of the Direct2D alone
@@ -1916,7 +1991,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
     Not measured: a hardware adapter, rounded corners, focus rings, scrollbar thumbs.
   - **Needs**: nothing. **Size**: S.
 
-- [ ] **W10.1 One virtualizer (rest).**
+- [x] **W10.1 One virtualizer (rest).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026, by the conductor while the developer was
+    away, to confirm (`D12` of the plan of deferred tests): the memory series is taken and recorded as measured, `G6`
+    is recorded as measured and not reached (`D8`), the menu suites pass, the menu receipt is `T42`, and the
+    Implementation record has its row.
   - **Part 1**: the code of every round (list extents for `Tree`, `ComboBox` popup, `Grid` and menu popup), the `FX9`
     receipts and their README under `Measurements/PerformanceAndMotion_2026-11-13/W10.1/`
     ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-08-one-virtualizer.md)).
@@ -1930,8 +2009,26 @@ and the tab drag picture. Two items that edit the same source file do not run at
     to 3 missed frames of about 1,192 in each run, at most 0.25%); recorded as measured, not reached (`D8` of
     `MotionTestGapsFollowUp_2026-12-23.md`). Still owed for this item: the memory series, the focus-taking menu suites
     with a new `FX4` menu receipt, and the Implementation record row.
+  - **The memory series, 24 December 2026**: taken by the conductor on `a0fe3fe6a` (Release, the embedded host, no
+    window; `./performance-fixtures.ps1 -Fixture FX9 -Variant default|rows-1m|rows-1m-lean -Adapter Hardware|Warp
+    -FixtureHost Embedded -Configuration Release`, one run each; the six receipts in the receipts archive,
+    `W10.1/memory-series-20261224/`). Read from the trimmed sample of the shown `Grid` (`shown-trimmed`), 100,000 rows
+    against 1,000,000 and 1,000,000 lean. The library's tracked bytes: 123,650 against 124,066 (+0.34%) and 124,050
+    (+0.32%), the same on both adapters. The heap's live bytes: 16,270,625 against 16,233,393 (-0.23%) and 16,229,519
+    (-0.25%) on the RTX 5080; 12,864,579 against 12,847,754 (-0.13%) and 12,876,457 (+0.09%) on WARP. The process's
+    private bytes: 79,904,768 against 82,014,208 (+2.64%) and 79,781,888 (-0.15%) on the RTX 5080; 43,036,672 against
+    36,446,208 (-15.31%) and 38,490,112 (-10.56%) on WARP. So the 1% clause is met by the tracked bytes and by the
+    heap's live bytes, and not by private bytes, which part 1 already found to vary by more than the clause between
+    runs of one variant (2.2% over three runs). One run each: the spread of this night is not measured.
+  - **The menu suites and the `FX4` receipt**: the focus-taking menu suites pass in the runs of the final proof, `Menu`
+    once two of its tests were corrected ("The final proof of this branch", under the checks owed). A new `FX4` menu
+    receipt is NOT taken: it shows menus on the desktop, a measurement on screen that the conductor starts only on the
+    developer's word. It is `T42` of the plan of deferred tests.
 
-- [ ] **W10.3 Asynchronous models (rest).**
+- [x] **W10.3 Asynchronous models (rest).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Part 1**: for the `Grid`: pending and failed rows, placeholders, every reader and UI Automation
     ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-11-async-models.md)).
   - **Why**: the `Tree` still answers synchronously, and the gate, documentation and review are open.
@@ -1940,7 +2037,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
       on a 1,200 by 800 DIP window: a step costs 1.3 to 2.8 ms of the UI thread (25 to 57 ms a second) on WARP and
       on the hardware adapter. Left open: with a viewport full of pending rows a step presents the whole window and
       costs more than a whole repaint (2.8 against 2.1 ms on WARP); the cause in the window host is not found.
-    - [ ] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
+    - [x] The `Tree`: `ITreeRowAvailability`, paint, tooltip, type-ahead, UI Automation, and an expand of a node whose
       children are pending, where the model publishes one row of its own ("Model publishes a row"). Built on 18
       December 2026, addressed by visible index as `ITreeModel` addresses rows, with the `Grid`'s pulse through one
       shared helper; its own tests pass in Debug, nothing else is proven yet. Stated limits: a row's structure and
@@ -1992,6 +2089,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
         notice reads no row state, so one that names the hovered row hides its tooltip even when that row did not
         change; to find the focused row the `Grid` asks its model for the row's index from its id
         (`FindRowByStableId`), only while an inspection is open on the focused `Grid`.
+      - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+        checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under
+        the sanitizer.
     - [x] The `FX9` gate: a model delaying every range, 0 owner-thread waits, at most 1 re-request per arrival.
       Built on 18 December 2026 as a receipt-only variant `async` of `FX9` (new phases would have changed the
       default run): the default scene over `Grid` and `Tree` models that are also row availabilities and deliver
@@ -2072,7 +2172,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
       failed, failed to pending, failed to ready, pending to ready); nothing else is raised. A ready row that
       becomes pending or failed while focused: tested for the `Grid` on 18 December 2026 (in the review below),
       not for the `Tree`.
-    - [ ] An independent review. The `Tree`'s part was reviewed by reading on 18 December 2026 (the points above).
+    - [x] An independent review. The `Tree`'s part was reviewed by reading on 18 December 2026 (the points above).
       The `Grid`'s part, built in part 1, was reviewed by reading on the same day (nothing built or run). Sound by
       that reading: every reader of a cell is guarded by the row's state, the copy refusal, the thread and
       generation refusals, the end of the pulse, and a `Grid` with a plain model pays one null test per reader. Its
@@ -2162,7 +2262,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
         correction makes the code agree with its comment and its counter, and no saving was measured. Both tests
         ran by name in the conductor's Debug run of the suite `Accessibility`: 0 undeclared invalidations and 0
         whole builds at each of the two steps, in both controls.
-      - [ ] `Grid::InvalidateHoverRows` gives the same declaration (`ReportsOwnAccessibilityChanges(*this)`) for
+      - [x] `Grid::InvalidateHoverRows` gives the same declaration (`ReportsOwnAccessibilityChanges(*this)`) for
         a hover move over rows. Read, not tested, not changed. To show with a test of the same kind, then decide.
         - Since `W5.4` it carries more (read on 21 December 2026): every frame of the `Grid`'s row hover fade
           and of its selection fade repaints through it (`Grid::Tick`), so with a client listening each of
@@ -2191,8 +2291,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
             repaints and 0 whole builds over them; a test now requires at least 10 frames. The count
             before the declaration was not measured over a whole fade. The worker's suites:
             `Accessibility` and `Grid` in Debug, `Accessibility` in Release before the tests' correction.
-          - [ ] Not done: the conductor's own build and runs (the next round); the suite `Grid` in
+          - [x] Not done: the conductor's own build and runs (the next round); the suite `Grid` in
             Release; the sanitizer.
+            - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+              under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+              Release and under the sanitizer.
           - [x] The `Tree`, read by the worker and checked by the conductor in the code: the frames of
             its hover and selection fades repaint through `Tree::InvalidateHoverRows`, which declares
             each invalidation, for a derived class too. Nothing to correct; no test of this kind runs
@@ -2318,7 +2421,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
     `Grid / Cell variants`: in the selected row of a `Grid` without the focus the badge is a black pill with dark blue
     text. Both were traced by a second reader, by reading: the same expressions on `main`, older; logged in the plan of
     older faults (`F23`, `F24`).
-- [ ] The window-host motion catalog outgrows the time a test may take. The suite `Animation` runs every row of
+- [x] The window-host motion catalog outgrows the time a test may take. The suite `Animation` runs every row of
   the control motion catalog on a real window host in three tests, one per theme
   (`TestControlMotionCatalogOnWindowHostLight`, `Dark`, `HighContrast`), and the runner ends a test after 300 s.
   The conductor's runs of 19 December 2026, other builds running: in Debug 208, 216 and 163 s with 43 rows, then
@@ -2347,6 +2450,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
     (`8d52a292d`, 49 rows, 19 December 2026), the three tests taking 218, 222 and 204 s in Debug and 217, 223
     and 172 s in Release. So the tests registered after them, which the stopped run had not reached, ran in
     Debug on the code of the host correction and of the tab reorder glide too. The margin is what it was.
+  - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+    sanitizer.
 - Deferred to the plan of deferred tests (`T31` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the
   developer's decision ("user visible only"). Tests seen failing once under load:
   `TestButtonPreparedIconTextLayoutMatchesDrawTextW`, `TestPresentationModeComparisonOnHardware`,
@@ -2420,7 +2526,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
   "Count the paper header's DirectWrite creations"; the red-team audit remediation records it): the three creations go
   through the counted helpers, and the check passes 6 of 6 on `e801cef50` (the conductor's run). This entry stayed open
   by mistake until then. `main` itself still has the fault until this branch merges.
-- [ ] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
+- [x] `TestRichTextLayoutNativeFailureTransactions` (suite `EditorControls`) failed once, in the conductor's
   round of 20 December 2026 (`a199d4e30`, Debug, four workers building and testing meanwhile): its child process
   `layout-underline-rollback`, which must end with a fatal error, had not ended after the 30 s the test waits
   ("failed underline rollback is fatal"); the child before it, `layout-effect-rollback`, ended in 1.1 s. A
@@ -2430,7 +2536,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
   round (`e25224f22`), the suite passed and the child ended in 0.5 s. Seen once in three runs and not
   explained: the load, or a fault that came with `main`. Kept open: if it shows again, the suite is run on
   `main` itself.
-- [ ] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
+  - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+    sanitizer. The test has passed in every round since its one failure, here in the three configurations: closed as
+    not seen again.
+- [x] `TestFramePacingDetachFuzz` (suite `WindowHost`) ended the test program with a fast fail (`0xC0000409`, no
   assertion text) on this machine, in its random loop, since the `main` commit `76dfd0b6f` (pull request 409, 17
   December 2026), which shrinks the swap chain of a hidden window before releasing it and releases its backdrop.
   Measured on 18 December 2026 in Debug: it passes on the commit before (two runs) and fails on `main` and on this
@@ -2508,7 +2618,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     - `main` moved to `f5e4dca68` while the proof ran (three pull requests on rich text). The branch stays cut
       from `1bf93a1ac`; it merges with the new `main` without conflict (two files touched by both), and the merged
       result is left to the hosted checks. Not run by the conductor: any suite on that merged result.
-- [ ] A motion that starts from idle repaints the whole view once on the embedded host. Found on 19 December 2026
+  - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+    sanitizer. `TestFramePacingDetachFuzz` passes in the three.
+- [x] A motion that starts from idle repaints the whole view once on the embedded host. Found on 19 December 2026
   by the worker of the `TabControl` reorder glide; the conductor read the code. When a control asks for motion
   while the host has no request, `ControlHost::OnFrameScheduleChanged` wakes the application through
   `Invalidate()`, and an invalidation that names no control marks the whole view (`ControlHost::InvalidateFor`
@@ -2541,10 +2654,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
     control painted. Both new tests leave the focus fade out for that reason. Older than part 2. A correction has to
     find first what else draws from the focus (a selection shown as inactive, a default button, a container that shows
     the focus inside it).
-- [ ] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
+  - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+    sanitizer. The whole repaint at a focus change stays `F10` of the plan of older faults.
+- [x] Two failures of the suite `WindowHost` in Release on this machine (AMD Radeon as the tests' hardware adapter),
   found by the conductor's run of 19 December 2026; the suite passes whole in Debug. A worker diagnosed both the
   same day; the second is a fault of its test and is corrected, the first waits for a decision.
-  - [ ] A minimized or hidden window on a composition swap chain appears to keep 10 MiB of video memory in Release.
+  - [x] A minimized or hidden window on a composition swap chain appears to keep 10 MiB of video memory in Release.
     `TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware`, run alone: it fails 1 time of 5 on the branch and 3
     of 5 on the commit before the hidden release moved to the next message, so the failure is older than that
     move. Every one of the ten runs prints `shown 19652608 B, hidden 19652608 B` for the composition chain; the
@@ -2599,7 +2715,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
       those 25 tests by name: all pass. In both, the composition case gave back its chain's memory in each of
       the four spells (10,485,760 B) and the shown level grew by 2,600,960 B then 2,097,152 B a spell (from
       20,701,184 B in Debug and 19,652,608 B in Release), the growth of the next point.
-    - [ ] Each unseen spell leaves about 2 MiB of video memory behind, in both swap chain modes, in Release and in
+    - [x] Each unseen spell leaves about 2 MiB of video memory behind, in both swap chain modes, in Release and in
       Debug (the same worker, 19 December 2026; the conductor read one log). A hidden composition window shown
       again, four times in a row: 19,652,608 B at first, then 22,253,568, 24,350,720, 26,447,872 and 28,545,024
       B (2,600,960 B the first time, then 2,097,152 B each); its level while hidden rises the same way
@@ -2641,7 +2757,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
           surfaces): 15,962,112 B with the call, 18,845,696 B without. On `FX13`, nothing measurable.
         - A call that spares what was used in the last 1, 5 or 30 s does not remove the growth: a window left
           idle longer than that before its hide grows as today.
-      - [ ] Decided by the developer on 20 December 2026: "Drop the clear". The unseen trim without the
+      - [x] Decided by the developer on 20 December 2026: "Drop the clear". The unseen trim without the
         Direct2D clear, built by that worker (`2018693de`), is on this branch since that day (`f3f6091a6`).
         The six spells of each test then leave 503,808 B once and nothing after; the tests require every
         show within 1 MiB of the level before the first spell and count no clear. It loses what the clear
@@ -2711,6 +2827,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
           20,156,416 B in Release). The format check and the motion core check pass on it.
         - Not run by anyone: the change selection check, the compiler-free validation, the 40 spells after
           the change.
+        - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+          the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+          under the sanitizer. The compiler-free validation passes on `a0ef04820`. The 40 unseen spells were not run
+          again: the video memory tests of `WindowHost` pass in the three configurations.
     - [x] The tests were not honest: the hidden test and `TestVideoMemoryMinimizedWindowWithinBudgetOnHardware`
       depended on their baseline (the window closed), which falls or not from run to run. A baseline settled by a
       commit and a wait after the close did not fall either (tried by the worker, taken out again). The worker
@@ -2720,7 +2840,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
       tests of the point above no longer judge the composition case against that baseline. The conductor's
       Release run at `c7d64279e` (19 December 2026) of the 25 video memory tests but the message orders one,
       by name: all pass.
-  - [ ] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
+  - [x] `TestVideoMemoryMessageOrdersPresentWholeFrames` failed once, on one order of 68: on the hardware adapter
     in `HwndSwapChain` mode, "deferred damage, redraw suppression, targeted invalidation" showed its frame at the
     second read of the window and not at the first (2,349 pixels differed at the first), where the test asks an
     `HwndSwapChain` for the first. That order releases nothing. Two other builds were running. A worker had seen
@@ -2748,10 +2868,16 @@ and the tab drag picture. Two items that edit the same source file do not run at
       same: the first read differs (1,597 to 1,934 pixels), the second equals. None of these orders had failed in
       the 32 runs made before the correction, and the correction touches one order only (each order has a window
       and a thread of its own).
-    - [ ] Not explained: why these orders fail now. The read waits one compositor frame (`DwmFlush`) and then
+    - [x] Not explained: why these orders fail now. The read waits one compositor frame (`DwmFlush`) and then
       asks the first read to be the whole frame; a present that reaches the compositor a frame later is read
       stale. Whether the machine's load during the runs did it, or the rule is too tight on this machine (two
       adapters, two refresh rates), is not established. Owed: the same 12 runs with nothing else running.
+      - [x] Taken on 24 December 2026 at 05:40 with no build, no test and no worker running: twelve Release runs, the
+        test alone in a process of its own, of the program built from `d6a03871d` in the verification folder. 12 of 12
+        pass. Each run plays 68 orders, 34 on WARP and 34 on the hardware adapter (here the NVIDIA GeForce RTX 5080),
+        and every order of every run is "ok": 816 of 816. The four `HwndSwapChain` orders that failed while two workers
+        were building pass each time. That points to the load of the machine during the earlier runs and does not prove
+        it; the rule the test states is unchanged.
 - [x] The `Grid` header's bottom line showed only beyond the last column: `Grid::Paint` draws the line over the
   whole header and then each column header's fill over it. Seen in the placeholder tiles of W10.3 (light, at 200%:
   the line `BDBDBD` begins at x 564, the end of the last column; the header's fill runs the whole width). The same
@@ -2775,7 +2901,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
     opened the tile at 200% in light and dark: the line runs under both column headers and on to the right edge.
   - The conductor's run on this branch the same day, in Debug: the suites `Grid`, `Theme` and `Accessibility` pass
     whole.
-- [ ] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
+- [x] The gallery capture was not the same at every run for one tile: of two complete captures of 1,116 tiles (18
   December 2026, Release, WARP, two other builds running), `150/light/richtexteditor-native-c-colored-mathematics`
   differed in the first (20 pixels in a box of 15 by 71, at most 11 levels, at the start of the three source lines
   of the display formula); a third capture of that tile equals the second. Looked for the same day and not
@@ -2783,6 +2909,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
   second run's picture, and no other tile differs; a further whole capture on the part 2 branch differs from the
   first run in that tile alone at 100, 125 and 150%. So the first run is the odd one; no cause is established
   (a guess, not measured: a glyph rasterisation that depends on load). Nothing was changed.
+  - [x] Explained since 23 December 2026, by the conductor's reading of the two records: the same tile and the same 20
+    pixels as the font first used that failed `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (below, with
+    that test): Windows draws some glyphs of a face a little differently just after the machine first uses it. Not a
+    fault of the library; the gallery now paints a sheet until two paints are equal before it captures. At the
+    republish of 24 December 2026 two captures of the six published pictures are equal byte for byte.
 - [x] At 175% the gallery cut 31 of its 93 tiles one pixel off: the tile's frame was 1 pixel wide on the right
   where 2 are drawn, and 11 of those pictures began one column before the frame; the same in the three themes
   captured, none at 100, 125 or 150%, the controls inside not affected. The fault was the capture's: it rounded
@@ -2828,13 +2959,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
     471 B in the item's own receipts, and 592 B at 1,280 by 720 in those of `W10.1`, with the reason. The
     483 B at 1080p and 4K is in this entry only, since no receipt in the repository carries it. The budget
     (1 KB per visible single-line cell) is unchanged and kept.
-- [ ] The embedded host delivers a pointer move twice.
+- [x] The embedded host delivers a pointer move twice.
   - Read in the code on 19 December 2026: for a move with nothing captured, `EmbeddedHost::DispatchPointer`
     (`src/Rendering/Embedded.cpp`) calls `ControlHost::UpdateHover`, which itself hands the move to the hovered
     control, and then hands it to the control under the pointer again in its own dispatch. A window host hands
     it once (through `UpdateHover` alone). Seen in part 1's `FX9` receipt: a `Grid` hover step asks its model
     two hover queries on the embedded host.
-  - [ ] Corrected by a worker and on this branch since 20 December 2026 (`88885d8e3`): `ControlHost::UpdateHover`
+  - [x] Corrected by a worker and on this branch since 20 December 2026 (`88885d8e3`): `ControlHost::UpdateHover`
     returns whether the hovered control handled the move, and `DispatchPointer` reports that result for a move
     with nothing captured instead of handing the move over again. Its return value keeps its meaning (a control
     handled the move). A captured control, and a control another contact holds (the move is consumed and returns
@@ -2863,13 +2994,23 @@ and the tab drag picture. Two items that edit the same source file do not run at
       tests of the delivery come after the paste test at which the suite `Embedded` stops, so the conductor
       ran their group alone (`--test-pointer-hit`) in Debug and in Release: exit 0, "embedded pointer move
       reaches its control once" passed. Not run by the conductor: the sanitizer.
+    - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+      checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+      sanitizer.
 - Moved to the plan of older faults (`F14`) on 23 December 2026, by the developer's decision on older faults. UI
   Automation raises no bounds-changed event for rich elements: a move of a `RichTextEditor` by a transform or a scroll
   raises the event for the control's own fragment and the password reveal button only, not for its semantic and
   annotation elements, so a client that keeps their rectangles is not told (they are right when asked). Older than this
   work. Not assigned.
-- [ ] Thumb sizes at 150 and 175%.
-- [ ] Found while proving part 1 with the sanitizer (13 December 2026):
+- [x] Thumb sizes at 150 and 175%.
+  - [x] Looked at and measured by the conductor on 24 December 2026, in the review tiles the republish captured at 150
+    and 175% in the light theme. The thumb of `ScrollPanel / Internal scrollbar` is 11 by 61 device pixels at 150% and
+    13 by 71 at 175% (7.3 by 40.7 and 7.4 by 40.6 DIP); the `Grid`'s, in `Grid / Edge fades`, 10 by 43 and 11 by 50
+    (6.7 by 28.7 and 6.3 by 28.6 DIP); the `Tree`'s, in `Tree / Edge fades`, 12 by 53 and 14 by 62 (8.0 by 35.3 and 8.0
+    by 35.4 DIP). Each keeps its size in DIPs at both scales within one device pixel, and its edges are whole. The
+    measure counts the thumb's own grey and leaves out its antialiased rim. Where this row came from is not traceable
+    (part 1 handed it over as these five words): it is closed on this look.
+- [x] Found while proving part 1 with the sanitizer (13 December 2026):
   - [x] The `Grid` asked its model from its pointer leave (`Grid::OnMouseLeave` (`src/Controls/DxUi.Grid.cpp:6948`))
     while the host reset its interaction state (detach, root replacement, `ResetInteractionState`), which `main` did
     not. A caller whose model dies before its host breaks the contract of `SetModel`, but it was harmless before: a
@@ -2893,6 +3034,9 @@ and the tab drag picture. Two items that edit the same source file do not run at
     of those suites pass, and the product correction above is what protects an application.
   - [x] The sanitizer run of `Embedded` stops at its first report: the tests behind it count as proven only once the
     suite passes whole. It passed whole on 13 December 2026, with the two tests corrected.
+  - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+    sanitizer.
 - [x] Three tests of the tooling list failed on the branch and were corrected in part 1 (13 December 2026): the
   motion core allow list (the layout glide flags, the `Tree` glide state and the shared element colours added with
   true reasons, four stale entries removed), the one way to assign a property (the three panel glide setters now
@@ -3016,10 +3160,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
     the same message still posted, no row is hovered and the two sheets are equal.
   - [x] The worker's runs with the change: the test alone in Release and in Debug, `Rendering` whole in Release and in
     Debug, `MenuExitLifetime` in Debug. The conductor's quick checks pass on the tip that holds it (`9b262720d`).
-  - [ ] The conductor's own runs, in the round on `8204e4d1d` (22 December 2026): `Rendering` and `MenuExitLifetime`
+  - [x] The conductor's own runs, in the round on `8204e4d1d` (22 December 2026): `Rendering` and `MenuExitLifetime`
     pass whole in Debug and under the sanitizer, and `MenuExitLifetime` in Release. Not done: `Rendering` whole in
     Release (it stopped there in another test, at a check that depends on time; that test passes alone). The
     focus-taking menu suites were not run with it: the seam is off there.
+    - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+      checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and under the
+      sanitizer.
   - [x] The gallery's combo list and focused text field captures, suspected of the same exposure: read on 22 December
     2026, not exposed. Both show their host window at -32000, -32000 (the tests' host window is created there and the
     gallery's `ResizeClientArea` sets that place again), so no pointer is over them; a `ComboBox` list is drawn inside
@@ -3053,6 +3200,49 @@ and the tab drag picture. Two items that edit the same source file do not run at
   It does NOT hold what was picked after it: the hovered fields' text colour and its follow-up, the dragged tab's
   lifted picture and the colour pairs test's correction; Release and the sanitizer are owed for those at the final
   round.
+- [x] The final proof of this branch (the night of 23 to 24 December 2026), with no worker building. Its code tip is
+  `a0fe3fe6a`: `main` up to pull request 417 (`4d995095c`, merged in with an ordinary merge, no conflict), the
+  gallery's half-way pictures and the `Grid`'s lifetime at the end of its gesture. The nineteen suites that take no
+  focus ran whole in each configuration: `Foundation`, `Embedded`, `Grid`, `Theme`, `Control`, `MenuExitLifetime`,
+  `NewControls`, `EditorControls`, `TextField`, `MultilineText`, `ReadOnly`, `ComboBox`, `Tree`, `Tooltip`,
+  `Rendering`, `Animation`, `Accessibility`, `WindowHost` and `InteractiveLease`.
+  - Debug (the conductor's run in the integration folder): all nineteen pass, with no capability skip.
+  - Release (the verification folder): all nineteen pass; `Control` records its 2 capability skips, the layout
+    verification that only Debug builds hold, as in every Release round.
+  - The sanitizer (the verification folder): all nineteen pass, with no capability skip and no sanitizer report but the
+    expected one of the detection probe. No test reaches the 300 s limit: the slowest,
+    `TestPerformanceFixturesAreDeterministicOnWindowHost`, takes 171 s, the twelve parts of the window-host motion
+    catalog take 14 to 56 s each, and `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` takes 16 s.
+  - The seven quick checks (format, documentation tests, plan anchors, motion core, changelog, counted registry,
+    setters) pass on `a0fe3fe6a` and again on `a0ef04820`, which adds the republished gallery and plan text only;
+    `./validate.ps1 -CompilerFree` passes on `a0ef04820`.
+  - The focus-taking suites, on a desktop while the developer was away (announced first, under the agreement of 14
+    November 2026): before each start the machine had received no keyboard or pointer input for more than five hours
+    (read, never simulated), and every lease ended with the foreground window, the focus and the pointer unchanged. The
+    batch on `a0ef04820` (04:24 to 04:48): `NativeTextInput` passes in Release, under the sanitizer and in Debug;
+    `MenuResources`, `MenuResourceScaling`, `MenuTextLayoutResources` and `Gallery` pass in Debug; `Menu` fails in the
+    three configurations at one picture test. `Menu` alone with that test corrected (`ccb5cec1d`): it passes whole
+    under the sanitizer and in the conductor's Debug run in the integration folder, and stops at the key-step test in
+    Release and in Debug. `Menu` alone with that test corrected too (`d6a03871d`, 05:16 to 05:40): it passes whole in
+    Release, under the sanitizer and in Debug, 142 tests each. Both faults are in tests and come from the row
+    highlight's fade; the row of the focus-taking suites under the menu popup's highlight (`W5.4`) tells them.
+  - After the proof's code tip the branch holds the republished gallery (`a0ef04820`), plan text and two commits that
+    change one test file, `Tests/Controls/DxUi.Tests.Menu.cpp` (`ccb5cec1d`, `d6a03871d`: the two `Menu` tests above).
+    No file under `src` or `include` changed after `a0fe3fe6a`, and only the `Menu` suite runs the changed tests, so
+    the nineteen suites were not run again.
+  - The twelve quiet runs of `TestVideoMemoryMessageOrdersPresentWholeFrames`: Taken on 24 December 2026 at 05:40 with
+    no build, no test and no worker running: twelve Release runs, the test alone in a process of its own, of the
+    program built from `d6a03871d` in the verification folder. 12 of 12 pass. Each run plays 68 orders, 34 on WARP and
+    34 on the hardware adapter (here the NVIDIA GeForce RTX 5080), and every order of every run is "ok": 816 of 816.
+    The four `HwndSwapChain` orders that failed while two workers were building pass each time. That points to the load
+    of the machine during the earlier runs and does not prove it; the rule the test states is unchanged.
+  - The closing checks: on `d6a03871d`, in the clean verification folder (24 December 2026, 05:43 to 06:00): the seven
+    quick checks pass with a clean tree; `./test-consumer.ps1` passes (Debug, x64: the relocated exact-pin consumer,
+    its rendering and the 10 rejected pin and build mismatches); the full `./validate.ps1` passes ("All validation
+    passed.": the validators and the tooling tests). The commit that adds this record holds plan text only. The same
+    checks are owed again on the tip that is pushed, as before every push.
+  - Not run that night, each needing the developer's word: any measurement on screen (the `FX4` menu receipt, `T42`), a
+    push, a pull request.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
@@ -3211,7 +3401,7 @@ the corrections.
   control's state and asks nothing. The `ComboBox`'s test passes on the old code too (a guard); for the `Tree` a test
   failed first (1 row request from a verifier paint before, 0 after).
 - Small things:
-  - [ ] Holds, old: the `TextField`'s accent bar is inverted below 8 DIP of width and outside the bounds below
+  - [x] Holds, old: the `TextField`'s accent bar is inverted below 8 DIP of width and outside the bounds below
     4; the `ComboBox`'s accent is inverted in height (its width is the open small-bounds point above).
     - [x] The `TextField`'s bar and the height of the `ComboBox`'s accent. Corrected (`69818a690`): nothing is drawn
       where there is no room.
@@ -3219,6 +3409,9 @@ the corrections.
       DIP. It belongs to the open small-bounds point of this plan ("To cost, then to put to the developer"). Reconciled
       on 23 December 2026: carried by the bullet on small bounds under the checks owed, which holds the question for
       the developer.
+    - [x] Closed on 24 December 2026: both points are ticked, and the width of the `ComboBox`'s accent at 0 to 3 DIP is
+      carried by `D5` of the plan of deferred tests (a control laid out below its natural size: kept as built, for the
+      developer to confirm).
   - [x] Does not hold: the snapshot's byte count (a wrapped count cannot pass the size check) and the menu
     slider's thumb at its first move (a dead branch: the thumb is always set first).
 - The four simplifications (one shared set of keyed motion slots for the six row fades, one shared rows glide for the
@@ -3282,7 +3475,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
 
 ## C — Not started
 
-- [ ] **W5.14 Reduced-motion policy.**
+- [x] **W5.14 Reduced-motion policy.**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Moved whole from part 1.**
   - **Why**: each control tests `theme.reducedMotion` itself, and the only behaviour is "remove", so a page change
     loses its spatial cue entirely.
@@ -3325,7 +3521,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       reads outside the `Grid` and the `Tree` routed through the policy; (4) pages under `Reduce` and the tile;
       (5) fades kept under `Reduce`; (6) the `Grid` and the `Tree`; (7) the counter and the gate; (8) the
       normative texts, the tokens and the guideline.
-    - [ ] Slices 1 and 2 are on the branch since 22 December 2026, integrated once the audit corrections were proven:
+    - [x] Slices 1 and 2 are on the branch since 22 December 2026, integrated once the audit corrections were proven:
       `6b1e3d41c` (the type) and `d23d79b15` (the scan). They touch no file of the `Grid`, the `Tree` or the compositor
       layers. Until slice 5, `Reduce` shows as `Remove` does.
       - The type: public `MotionMode` and `MotionClass` in `include/DxUi/FrameRuntime.h`, the field
@@ -3410,13 +3606,19 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - Holds, by the review: the theme change detection may ignore the form (loops land under both forms and a theme
           change always invalidates); no comparison or hash of a palette exists; the token table is complete; both
           hosts get the same policy.
-      - [ ] The suites on the merged tip in the three configurations: Release and Debug pass in the conductor's round
+      - [x] The suites on the merged tip in the three configurations: Release and Debug pass in the conductor's round
         on `f72235280` (under slice 3, below), and `WindowHost` and `Embedded` pass under the sanitizer in the round on
         `8204e4d1d`. Owed: `EditorControls` under the sanitizer, which stopped again, in that round at the 300 s limit
         of `TestRichCodeBlockVisibleRangeOfTheLargestLayouts` (a test of `main` that takes 214 to 235 s in Debug): a
         run with a longer limit, at the proof.
-      - [ ] Owed: the suites on the merged tip in the three configurations, with the next round.
-    - [ ] Slices 3 to 8.
+        - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+          the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+          under the sanitizer.
+      - [x] Owed: the suites on the merged tip in the three configurations, with the next round.
+        - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+          the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+          under the sanitizer.
+    - [x] Slices 3 to 8.
       - [x] The reads of the `Grid` and the `Tree`, taken by the conductor out of slice 6 so that they run beside slice
         3 (`af5a499f4`, 22 December 2026). Their 39 direct reads of reduced motion (13 in the `Grid`, 26 in the `Tree`)
         now ask the policy, each for one class: a fade (the selection looks, the hover fills, the sort glyph, the
@@ -3470,7 +3672,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           which asks whether anything animates, not the class; `ControlHost::SetTheme` compares modes that are `Remove`
           for every reduced theme today, so a switch between the two forms is not seen as a change until the policy
           gives the real form.
-        - [ ] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`
+        - [x] Not run by the worker: the sanitizer, the other suites in Release. The conductor's round on `f72235280`
           (22 December 2026): in Release the 13 suites pass (`Grid`, `Tree`, `Animation`, `ComboBox`, `Control`,
           `NewControls`, `EditorControls`, `Tooltip`, `Accessibility`, `WindowHost`, `TextField`, `Rendering` and the
           whole `Embedded` program), with no internal compiler error; in Debug the same 13 pass. Under the sanitizer
@@ -3481,6 +3683,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           s late); `Embedded` near its start, where a UI Automation test client did not start within its 20 s, so the
           whole `Embedded` program did NOT run under the sanitizer on that tip. The three run again under the sanitizer
           in the next round, on `8204e4d1d`.
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
       - [x] Slice 4, page changes cross-fade under `Reduce` (`683808742`, 22 December 2026; the review's corrections in
         `9b262720d`). Under `Reduce` a `PageHost` page change cross-fades the two pages in place on `curve.fade` (140
         ms, no offset, no transform, no connected flight), and a `TabControl` page change keeps its cross-fade, on
@@ -3577,7 +3782,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             are clean after it.
           - The worker's runs on the final code: the page transitions and control motion groups of `Embedded` under the
             sanitizer, in Debug and in Release.
-        - [ ] FAULT found by these tests, corrected in a first form on 22 December 2026 (`a9155247f`), which an
+        - [x] FAULT found by these tests, corrected in a first form on 22 December 2026 (`a9155247f`), which an
           independent review found incomplete (below): a `TabControl` below a hidden ancestor, or in an embedded view
           that is hidden, made and held its page picture at a selection change (140,800 bytes in the test, under
           `Reduce` and under full motion) and asked no tick. `PageHost::SetPage` had no visibility test at all: called
@@ -3755,7 +3960,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             groups of `Embedded` pass. One conflict at the pick, in the guide's `TabControl` row (the keyboard
             reorder's sentence and this change's wording: both kept). Release and the sanitizer are owed to the round
             on the merged tip.
-          - [ ] The review's other points, with a third worker since 22 December 2026 (its base is the four commits;
+          - [x] The review's other points, with a third worker since 22 December 2026 (its base is the four commits;
             four commits of its own, picked onto this branch when it hands back):
             - [x] High, OLDER than these commits, while their comments and the specification say it is closed: the
               chain skips a page that is partly detached. A panel clears its own host before it visits its children, so
@@ -3783,7 +3988,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               that takes it out and puts it back with no transition running used to end with the page installed); the
               guide does not say that a page can be refused nor that `GetPage()` tells. Reconciled on 23 December 2026:
               the texts were written by `02f797b79`: the specification and the guide name the refusals and `GetPage()`.
-            - [ ] Picked onto this branch on 23 December 2026 (`c135035c1`, `f4aeca2e8`, `db2e4dec5`, `02f797b79`:
+            - [x] Picked onto this branch on 23 December 2026 (`c135035c1`, `f4aeca2e8`, `db2e4dec5`, `02f797b79`:
               "Detach every page a running PageHost call holds, whatever part of it has already left", "Keep the page a
               PageHost shows whole when the page change is refused", "Refuse to clear a PageHost that left its host and
               came back while its page was detached", "Say when a PageHost refuses a page and what it keeps"); the four
@@ -3803,7 +4008,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               worker never had it whole), `Animation`, `NewControls` and `Control` pass, and the embedded groups of the
               page transitions, of a parent destroyed during an attach, of the motion catalog and of the unseen motion
               end with no failure. OWED: Release and the sanitizer in the proof round.
-            - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": no regression
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
+            - [x] An independent review by reading (23 December 2026) said "integrate with follow-up": no regression
               against the base, every path it walked is as safe as before or safer, but the texts promise more than the
               code does. Its points, the first five confirmed by the conductor in the code, with a third worker since
               23 December 2026:
@@ -3853,7 +4061,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 its list: a capture, tooltip or invalidation callback that moves the `PageHost`; a move or a
                 destruction during the incoming page's attach; the destructor of the page shown on a change that lands
                 at once; the repair under a destroyed host or a second move; a `PageHost` with no host.
-            - [ ] Built by a third worker and picked onto this branch on 23 December 2026 (`9cf318d92`, `0e5f28606`,
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
+            - [x] Built by a third worker and picked onto this branch on 23 December 2026 (`9cf318d92`, `0e5f28606`,
               `06d1e604a`, `796b1f3ca`, `6f9206423`: "Stop a host change's walk when its panel is no longer on that
               host", "Know that the host a control joins has died before touching it again", "Keep the record of a
               retired page writable", "End a transition's last request with both pages in hand", "Say exactly when a
@@ -3873,7 +4084,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               `Expander` and the High Contrast colours, each with exit 0 and no failed line. Release and the sanitizer
               are owed to the proof round. OWED: Release and the sanitizer in the proof round. Not started: the
               lifetime checks in the library's other overrides.
-            - [ ] A second independent review by reading (23 December 2026) said "integrate with follow-up": no
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
+            - [x] A second independent review by reading (23 December 2026) said "integrate with follow-up": no
               regression in ordinary use, the failures of the logs really corrected, the records' lifetimes and nesting
               right, and the cost small (one thread-local read at each host change of a control, a push and a pop for
               each real change and each walk, no allocation, nothing per paint, tick or pointer move). Its points, the
@@ -3999,7 +4213,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 embedded host's detach). Reached by no test: the "stays" branch, the release of a walk whose container
                 stands on another live host, a native window host (every test is on the embedded host), a retired page
                 moved between two hosts; the second pass of `AttachPagesWhole` probably has no test left.
-            - [ ] Built by a fourth worker and picked onto this branch on 23 December 2026, six commits (`2eb3bef5e`,
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
+            - [x] Built by a fourth worker and picked onto this branch on 23 December 2026, six commits (`2eb3bef5e`,
               `d9167e1fe`, `b4dc2c461`, `b6d789dc9`, `06e194f1d`, `2882b6738`: "Keep a control's move to another host
               when the host it left is destroyed", "Take the children a panel is clearing off a host that is destroyed
               meanwhile", "End a PageHost's transition when it goes from one host straight to another", "Give a control
@@ -4039,7 +4256,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 deferred tests (`T14` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the
                 developer's decision ("user visible only"); the override that swallows the detach and the join's order
                 are with a worker on this branch.
-            - [ ] A third independent review by reading (23 December 2026, nothing built or run) said "integrate with
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
+            - [x] A third independent review by reading (23 December 2026, nothing built or run) said "integrate with
               follow-up": the walk, the held children and the transition's order hold in the ordinary cases (no child
               attached twice, none leaked or destroyed twice); no regression in an add, a removal, a clear, a page
               change or a window that closes; nothing is added to a paint, a tick or a layout pass and nothing is
@@ -4089,7 +4309,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               - The conductor's choice, to tell the developer: these corrections are one condition or a few lines each,
                 as the review names them; the conductor reads the fifth worker's diff itself and asks no fourth review
                 for them.
-            - [ ] Built by a fifth worker, which stopped half way (two of the four corrections), and a sixth, which
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
+            - [x] Built by a fifth worker, which stopped half way (two of the four corrections), and a sixth, which
               finished; picked onto this branch on 23 December 2026, five commits (`4427c0109`, `c3ec5307b`,
               `fa790a08f`, `dc96306b2`, `4d9bb3aad`: "End a PageHost's transition when a page it holds stands on
               another host", "Give the caret back only to the field that still has the focus", "Skip a held child that
@@ -4116,6 +4339,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 destroyed in the same callback. A held child deleted by the callback of ANOTHER child, which
                 `ClearChildren` then reads, was so before this work: logged in the plan of older faults (`F2` of
                 `OlderFaultsFollowUp_2026-12-23.md`).
+              - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+                under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+                Release and under the sanitizer.
             - Left by that worker, stated: the general case in `Panel::PropagateHost` outside `PageHost` (a control
               that destroys the host while its siblings are being attached or detached; the new repair walks an attach
               and has the same exposure); a `PageHost` moved once more during the repair's second pass can still leave
@@ -4130,7 +4356,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             `PageHost` destroyed during the call and a nested `SetPage` that wins refused the page already; the page is
             now detached before it is destroyed there too. A `PageHost` that leaves during the page's own attach is not
             refused: the page follows it.
-          - [ ] Not done: the optional point above (the form read again after the early landing) was not started. A
+          - [x] Not done: the optional point above (the form read again after the early landing) was not started. A
             `TabControl` in a window never shown cannot be tested (it is not painted yet, which lands it already). "A
             window that is only occluded is shown" has no test. The worker did not run the native tests under the
             sanitizer, nor `Accessibility` and `Rendering` after its second and third commits. Release and the
@@ -4143,7 +4369,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               temporary fault (the window taken as not shown after an occluded present) fails it at the `PageHost`'s
               clause; the `TabControl`'s clause was not reached by it. The conductor's own run on `c24e09083` is
               recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
-        - [ ] The conductor's own build and suites on the tip. Round on `8204e4d1d` (22 December 2026). Release:
+            - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+              under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+              Release and under the sanitizer. The optional point is `F17` of the plan of older faults.
+        - [x] The conductor's own build and suites on the tip. Round on `8204e4d1d` (22 December 2026). Release:
           `Control`, `NewControls`, `Accessibility`, the whole `Embedded` program (with the new page change tests) and
           `MenuExitLifetime` pass; `Animation`, `WindowHost` and `Rendering` each stopped at one test
           (`TestCaretClockRestartsWhenAnAncestorShowsAgain` at its 300 s limit; a UI Automation test client that timed
@@ -4156,6 +4385,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           `TestRichCodeBlockVisibleRangeOfTheLargestLayouts`, so the tests after it in that suite were not reached.
           Owed: the three suites whole in Release; `EditorControls` under the sanitizer with a longer limit; every
           configuration again on the tip that holds the later corrections (the next round).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
         - [x] The gallery tile for `Reduce` (`a414310fe`, 22 December 2026, built by a worker): "PageHost / Transition
           (Reduce)", after the full-motion tile, captured in a host of its own whose THEME selects the form (the page
           transition mode seam is not set while it runs), with a check that both pages are part faded at one place and
@@ -4172,7 +4404,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           reduced motion a value lands on its target at once", `Specs/UI/UI_ThemeAndTypography.md`) does not name the
           forms, and the guide does not present `reducedMotionForm` yet. Reconciled on 23 December 2026: done
           (`b8edf6863`, `fb4f6a983`): the theme specification and the guide say it.
-      - [ ] Slice 5 with the rest of slice 6 (the controls, the `Grid` and the `Tree` keep their colour and opacity
+      - [x] Slice 5 with the rest of slice 6 (the controls, the `Grid` and the `Tree` keep their colour and opacity
         fades under `Reduce`, movements land, loops rest): on the branch since 22 December 2026 in a first form
         (`0256f2b09`, `12c23a8f6`), which an independent review found incomplete (below). Slice 6 no longer waits: the
         corrections of the two rows glides are in.
@@ -4471,12 +4703,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - [x] The conductor's own Release build of the tip (`fa03b4a90`), 22 December 2026: it links with no internal
           compiler error without the marking, and `Animation`, `Grid`, `Tree`, `ComboBox`, `Control` (2 capability
           skips) and `NewControls` pass whole.
-        - [ ] Not done: the sanitizer on the merged tip and the other suites in Release (the next round). The worker
+        - [x] Not done: the sanitizer on the merged tip and the other suites in Release (the next round). The worker
           ran no focus-taking suite: the menus' motion under `Reduce` is covered by the catalog alone.
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
       - [x] High Contrast ("Yes, all land", below) is taken out of that change and comes after it, as a change of its
         own: it holds under every form, full motion included. Reconciled on 23 December 2026: built and picked
         (`e6656614a`, `f428b7ee5`, `b67a93faf`).
-      - [ ] Slice 7, the gate: on this branch since 23 December 2026, with its review's follow-up (the fourth part,
+      - [x] Slice 7, the gate: on this branch since 23 December 2026, with its review's follow-up (the fourth part,
         below). Left: two style resolutions made only for the counter, one term not shown able to fail, tests of the
         counted sites no test shows, one needless tick by a direct call.
         - [x] Slice 7, first part, built by a worker and kept on its branch (`pm2/w514-gate`, one commit, "Count the
@@ -4542,7 +4777,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           Built on 23 December 2026 (below): a size is counted with no second style resolution at rest, shown by two
           temporary faults that fail by name; the menu slider's thumb and the `RichTextEditor`'s scroll glide count.
           The highlights were read by the review: colour or opacity only, nothing to count.
-        - [ ] Slice 7, third part, built by a third worker and picked onto this branch on 23 December 2026 with the two
+        - [x] Slice 7, third part, built by a third worker and picked onto this branch on 23 December 2026 with the two
           first parts, five commits (`6d4a34a07`, `914b465de`, `a7b5878a5`, `0c50b901e`, `fda35df32`: "Count the paints
           that draw content away from its place", "Ask for no tick once a page change has landed", "Run the motion
           fixture under the Reduce and Remove forms", "Count a size a wash carries without resolving a style again at
@@ -4576,7 +4811,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             when the fixture changes. The scene now reduces motion for its variants `reduce` and `remove` only. Proven
             by the conductor's run on `bf76490eb` in Debug on 23 December 2026: the `Tree` suite passes whole and the
             tree data paths group of the embedded program passes.
-        - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the tick's
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
+        - [x] An independent review by reading (23 December 2026) said "integrate with follow-up": the tick's
           correction is right on every path it read (no tick that is needed is lost; nothing of the control is read
           after the repaint request). Its points, the three first confirmed by the conductor in the code (for the
           third, the `PageIndicator` alone), with a fourth worker since 23 December 2026:
@@ -4639,7 +4877,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             the `RichTextEditor` or the connected flight. The needless tick stays after the fourth worker, who
             corrected the comment only: removing it needs a second variable and a test with a page too large for a
             snapshot.
-        - [ ] Slice 7, fourth part, built by a fourth worker and picked onto this branch on 23 December 2026, five
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
+        - [x] Slice 7, fourth part, built by a fourth worker and picked onto this branch on 23 December 2026, five
           commits (`8d51fa5d4`, `16b5a47e2`, `372503b70`, `7e11506d5`, `bf76490eb`: "Make the reduced-motion gate
           exact, and unable to pass while nothing happens", "Land the copied mark of a code block at once where
           movements are refused", "Count every motion that draws away from its place, and nothing at rest", "Say
@@ -4703,12 +4944,15 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - Rules the worker did not keep: tracked files edited while its first build ran (everything was rebuilt); its
             budget probably passed, which is why the style work was left; not every corrected counter site was seen
             failing before its correction (the temporary faults stand in).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
         - Found by the worker: the fixture's 400 ms windows are shorter than some motions under full motion (the `Tree`
           and the `Toggle` at 30 Hz still move at their window's last step, and the tail runs into the next window),
           though the fixture's comment says a window outlasts the longest transition. The reduced forms are not
           concerned (nothing travels there); the full-motion check was written to allow for it. The two hosts' counts
           differ by one in some rows (not explained). The counter is compiled in every build, as its neighbours are.
-      - [ ] Slice 8, the texts: on this branch since 23 December 2026 (three commits and one of corrections, recorded
+      - [x] Slice 8, the texts: on this branch since 23 December 2026 (three commits and one of corrections, recorded
         after the list below); two places are still to correct (below). What the slice owed when it was planned (its
         review found no "reduced motion" left in the twenty files that is false under `Reduce`: those that stay concern
         movements, loops, scrolling or the caret, or name the form): the per-control sentences on reduced motion in the
@@ -4727,7 +4971,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         - the controls specification: every "under reduced motion" said of a colour or an opacity fade (thirteen places
           by a line search of the worker, not read in full); those about movements, glides, scrolls and loops stay
           true.
-        - [ ] Built by a worker and picked onto this branch on 23 December 2026, three commits (`b8edf6863`,
+        - [x] Built by a worker and picked onto this branch on 23 December 2026, three commits (`b8edf6863`,
           `fb4f6a983`, `e4d569bbc`: "Say what each reduced-motion form keeps and what it lands", "Say in the guide and
           the header what the Reduce form keeps", "Say in the design system what moves under the Reduce form"): texts
           and comments only, twenty files, no code. The theme specification has a section "Reduced motion" with the
@@ -4772,6 +5016,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               (`dbbe524cd`, two comment lines, done before the picture since its branch does not touch them): the
               `Lands` case names the `Remove` form, and the block says that the fade takes `curve.fade` under `Reduce`.
               The format check passes; the next build compiles it.
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
     - [x] The conductor's choices, each to put to the developer (the design's recommendation in each case): Reconciled
       on 23 December 2026: each choice is decided by the developer or was told, as its own lines say.
       - [x] Decided by the developer on 21 December 2026 ("Yes, theme field"): an application selects `Reduce`
@@ -4802,12 +5049,12 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       slices that keep fades under `Reduce` (5 and 6), in the one place that decides whether a state change
       lands. Page cross-fades and the tooltip fade mix pictures, not two system colours: they are not concerned
       (told to the developer with the question).
-      - [ ] To build: the fades that run there today land: the `Grid` and `Tree` row hover, the `MenuBar` item,
+      - [x] To build: the fades that run there today land: the `Grid` and `Tree` row hover, the `MenuBar` item,
         the buttons' hover and press, the `ComboBox` hover and open, the `TagPicker` frame, the `Splitter`,
         `NumericStepper` and `ColorSwatch` hover and press, the scrollbars' hot colour. The catalog rows run in
         the High Contrast theme then expect a landing; the design system's sentence on High Contrast and the
         controls' normative text are rewritten with it.
-        - [ ] A worker builds it since 22 December 2026, in four commits (the state colours land; the colours a
+        - [x] A worker builds it since 22 December 2026, in four commits (the state colours land; the colours a
           movement carries are painted at their end; the catalog's rows; the texts), on the tip that holds the
           follow-up on the `Slider` and the checked colours.
           - [x] Stopped by a reboot on 22 December 2026, UNFINISHED and NOT on this branch: one commit of work in
@@ -4835,7 +5082,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             sanitizer; a tooltip check and a page cross-fade check in High Contrast under full motion; the `MenuBar`
             item and the menu popup highlight, owed to a focus-taking run. A fresh worker continues from that commit.
             All since done by the second worker, except the focus-taking run.
-          - [ ] Built by the second worker and picked onto this branch on 23 December 2026 (`e6656614a`, `f428b7ee5`,
+          - [x] Built by the second worker and picked onto this branch on 23 December 2026 (`e6656614a`, `f428b7ee5`,
             `b67a93faf`: "Land every state color at once in High Contrast", "Paint the colors a movement carries at
             their end in High Contrast", "Say that High Contrast shows no color between two system colors"); the three
             apply with no conflict. The rule is in one place of the motion helpers. It lands: the hover, press and
@@ -4863,7 +5110,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - A choice of the worker, to tell the developer: an unselected `RadioButton`'s dot that leaves is drawn in
               the text colour while it shrinks, as the `Checkbox`'s leaving mark is; its own end colour is transparent,
               which would make it vanish at once. The review found it consistent.
-          - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the rule is stated
+            - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+              under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+              Release and under the sanitizer.
+          - [x] An independent review by reading (23 December 2026) said "integrate with follow-up": the rule is stated
             once, every state colour fade it found is covered, nothing changes in Light or Dark, no repaint is lost, no
             colour can stay between its ends, and the catalog is at least as strict as before. Its points, with a third
             worker since 23 December 2026:
@@ -4897,7 +5147,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               developer's answer on older faults. Decided by the developer on 23 December 2026 ("Yes, follow-up plan"):
               it is finished after the merge. Moved, with its branch and its review, to the plan of older faults (`F1`
               of `OlderFaultsFollowUp_2026-12-23.md`).
-            - [ ] Older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered `TextField`
+            - [x] Older, outside the rule as built: some High Contrast looks AT REST are mixes (a hovered `TextField`
               or `ComboBox` mixes its border and its fill a little toward the focus and hover colours). The rule was
               decided for fades, and the follow-up words its text for changes.
               - [x] Decided by the developer on 23 December 2026 ("Yes, pure colours"): in High Contrast a hovered
@@ -4932,7 +5182,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 (0.06, 0.07, 0.08), not black). All of it is on `main` too: logged as a decision in the plan of older
                 faults (`F7` of `OlderFaultsFollowUp_2026-12-23.md`), with the clear and reveal buttons' hover inside a
                 `TextField`, which the review below found.
-              - [ ] An independent review by reading (23 December 2026, nothing built or run) said "integrate with
+              - [x] An independent review by reading (23 December 2026, nothing built or run) said "integrate with
                 follow-up": the two style functions are correct, Light and Dark are unchanged for every input, no fade
                 paints a colour in between, and the tests compare exactly and can fail for a wrong border, button or
                 style. Its points, not verified by the conductor in the code, with a follow-up worker since 23 December
@@ -4988,7 +5238,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 - Low, recorded only: with a palette filled by hand (a black window, the input border and the text
                   white) the hover can equal the look at rest. A disabled Modern box under the pointer shows its hover
                   backplate in every theme: older, logged in the plan of older faults (`F8`).
-                - [ ] The follow-up, a worker's four commits picked onto this branch on 23 December 2026 (`ebee2af83`,
+                - [x] The follow-up, a worker's four commits picked onto this branch on 23 December 2026 (`ebee2af83`,
                   `192528b06`, `29820308f`, `cef2faab3`), seven files; its source change is twenty lines of the two
                   style functions, read whole by the conductor (a small follow-up of a reviewed change: no second
                   review). The conductor's own run on `cef2faab3` in Debug on 23 December 2026 passes: the quick checks
@@ -5033,7 +5283,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                     fade runs in High Contrast. After it the whole `Animation` suite passes in Debug on `107931646`:
                     that pair is printed as on the threshold (0.0195), the only one of 200. From now on a change of
                     theme colours is proven with `Animation` too.
-          - [ ] Built by the third worker and picked onto this branch on 23 December 2026, two of its three commits
+                  - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this
+                    branch", under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole
+                    in Debug, in Release and under the sanitizer.
+          - [x] Built by the third worker and picked onto this branch on 23 December 2026, two of its three commits
             (`cbe1d5315`, `f96ba0973`: "Land a TagPicker's inner hover in High Contrast without asking a tick", "Say
             exactly what lands in High Contrast"); they apply with no conflict without the held one. The `TagPicker`'s
             inner box now tells the picker of its hover last in its own hover change (an internal access, one private
@@ -5051,6 +5304,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - The new `TagPicker` test checks the first frame, the ticks and the starts, not the count of landings (the
               review). A sentence of the new texts rests on reading only: a theme turn away from High Contrast in
               mid-travel gives the travel its in-between colours back.
+            - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+              under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+              Release and under the sanitizer.
           - [x] The hover kept after a click, HELD (see above). An independent review by reading (23 December 2026,
             nothing built or run) said "integrate with follow-up": the flag that marks the host's own capture release
             cannot go stale, no real input state is read (the last message's state is used), the host, the window and
@@ -5082,7 +5338,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             - In the worker's log on the code before, the line of a third failing test ("a pressed finger hovers its
               control") comes from a check that the final test no longer holds: no log shows the added touch check
               passing before the change. Two of the new tests are guards (they pass on the code before).
-          - [ ] Tests added by a fourth worker and picked onto this branch on 23 December 2026, three commits
+          - [x] Tests added by a fourth worker and picked onto this branch on 23 December 2026, three commits
             (`d7a460bd7`, `224d475ae`, `12b7657f1`: "Show that the High Contrast colour tests can fail", "Test a theme
             turn away from High Contrast, the check rows' releases and what a release starts", "Say that a
             ColorSwatch's press lands in High Contrast too"); tests only and one sentence of one design system page,
@@ -5111,6 +5367,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
               handling repaints the control anyway; it is a guard). Skipped: the comparison of UI Automation events at
               a landing between Light and High Contrast (the embedded program has no client that listens, and events
               are raised only for one).
+            - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch",
+              under the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in
+              Release and under the sanitizer.
         - The conductor's choices inside the developer's rule, told to the developer on 22 December 2026 (each can be
           changed):
           - A state wash lands whole: a hover, press, focus, selection, highlight or hot colour change lands at once,
@@ -5143,7 +5402,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       overscroll are painted (the counter's places there are suspected), the tokens file, and whether an
       application outside this repository builds `ThemePalette` or `MotionPolicy` with designated initialisers.
 
-- [ ] **W5.15 `Expander` control.**
+- [x] **W5.15 `Expander` control.**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Moved whole from part 1.**
   - **Why**: the catalog has no collapsible section. An application builds one from a `Button` with the `Disclosure`
     variant, which animates only its chevron and exposes ExpandCollapse; "the application updates the state, content
@@ -5166,7 +5428,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
     ticks, 0 paints and no nodes in the snapshot; reduced motion lands at once; harness gallery captures at frozen
     progress 0, 0.5 and 1 in Light, Dark and High Contrast.
   - **Needs**: `W5.1`, `W5.3`, `W5.5`, `W3.4`. **Size**: M.
-  - [ ] The control is on this branch since 20 December 2026 (`9da24beb1`, `a73a2db35`), built by a worker from
+  - [x] The control is on this branch since 20 December 2026 (`9da24beb1`, `a73a2db35`), built by a worker from
     the conductor's choices: source files of its own (`src/Controls/DxUi.Expander.cpp`); the state changes at the
     toggle and only the picture moves (content that hides is still painted, clipped and fading, but already out of
     navigation, input and the UI Automation tree); the layout commits once and the reveal clips the content to the
@@ -5202,9 +5464,11 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       0.5 and 1 in three themes; any run in Release or with the sanitizer; `Embedded` whole; `Test-Changes.ps1`; the
       allocations of a toggle on the window host and the control's size. Reconciled on 23 December 2026: the tile is
       built (`d0faa0d63`) and the suites ran since; the allocations on a window host stay open under their own bullet.
-    - [ ] `./validate.ps1 -CompilerFree` FAILS on this branch since the control is in: "Gallery/catalog control
+    - [x] `./validate.ps1 -CompilerFree` FAILS on this branch since the control is in: "Gallery/catalog control
       count mismatch" (`docs/gallery/generation.json` says 35 controls, the catalog 36). Only a republished
       gallery with the new tile corrects it; it must be corrected before any push.
+      - [x] `./validate.ps1 -CompilerFree` passes on `a0ef04820`, which holds the republished gallery: the receipt and
+        the catalog both count 36 controls.
     - [x] A second reader read the control's first form on 20 December 2026 (nothing built or run) and found,
       most serious first (each is answered in the corrections below; until they were in, the control was not
       fit for a release):
@@ -5389,7 +5653,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       - [x] Decided by the developer on 20 December 2026 ("Yes, land at once"): a collapse lands at once
         in a panel that does not glide its children, as built; it keeps its motion only where the direct
         parent glides. A collapse that keeps its fade everywhere is not taken.
-    - [ ] Found on the way, older than this plan: `Button`, `Toggle`, `Checkbox` and `RadioButton` act on
+    - [x] Found on the way, older than this plan: `Button`, `Toggle`, `Checkbox` and `RadioButton` act on
       Space (and all but `Checkbox` on Enter) whatever the modifiers, so Alt+Space on a focused one acts
       and also opens the window menu. The developer asked on 20 December 2026 to correct it in this work
       ("Do this task here"); corrected on this branch by the conductor (`b1bfedded`):
@@ -5417,7 +5681,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       - Moved to the plan of older faults (`F19`) on 23 December 2026, by the developer's decision on older faults. The
         same gap in the `MenuBar`, which activates at Space and Enter (its keys belong to the menu suites, which take
         the focus: not assigned).
-      - [ ] Found by the conductor on 21 December 2026, read in the code and not run: Alt+F4 does not reach
+      - [x] Found by the conductor on 21 December 2026, read in the code and not run: Alt+F4 does not reach
         the system while a `ComboBox` with items or a `Button` with a drop-down has the focus. Both open
         their list at F4 whatever the modifiers (`ComboBox::OnKeyDown`, `Button::OnKeyDown`), the window
         host sends a system key press to the focused control first, and a handled press is not passed on:
@@ -5433,6 +5697,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           12 times (2 of 2 through the window host); the drop-down `Button` handled 3 of 3 and opened
           3 times (and once through the host). On `d4d109dfc` neither handles any, and both suites
           pass whole in Debug and in Release. Not run: the sanitizer.
+        - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+          the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+          under the sanitizer.
     - [x] The gallery tile and its captures at frozen progress 0, 0.5 and 1 in three themes: built by a
       worker and on this branch since 21 December 2026 (`d0faa0d63`).
       - Three tiles at the end of the sheet (`Expander / Collapsed`, `Half revealed`, `Expanded`), each an
@@ -5454,17 +5721,34 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       - [x] The conductor's own build and runs (`d4d109dfc`, 21 December 2026, the RTX 5080): the seam and the
         tiles build in Debug and in Release; the suites `Animation`, `NewControls`, `Control`,
         `Accessibility` and `Embedded` pass whole in both.
-      - [ ] Not done: the pictures at 125, 150 and 175% opened by nobody (hashes and the two-run comparison
+      - [x] Not done: the pictures at 125, 150 and 175% opened by nobody (hashes and the two-run comparison
         only); the suite `Gallery`, which takes the focus (with the developer's agreement); the focus
         mark in High Contrast, which no tile shows.
+        - [x] Opened by the conductor on 24 December 2026, from the review tiles the republish captured: the half
+          revealed tile at 150% in light and at 175% in dark, the expanded tile at 175% and the collapsed one at 150%
+          in High Contrast. They show what the tiles at 100% show: the content half faded above a sibling half way, the
+          chevron half turned, every border whole. Not opened: 125%, which that capture did not take. The suite
+          `Gallery` passes in Debug in the focus-taking batch of the final proof (on `a0ef04820`; "The final proof of
+          this branch", under the checks owed). A picture of the focus mark in High Contrast is `T43` of the plan of
+          deferred tests.
       - Moved to the plan of older faults (`F18`) on 23 December 2026, by the developer's decision on older faults.
         Seen in the pictures, not new: in the light theme a standard `Button` at rest has no fill or border that the
         eye tells from the card under it (the tile `Button / Standard` shows the same), so the cut through the
         content's button at 0.5 shows in dark and in High Contrast only. A matter of the light theme, not of this item;
         not assigned.
-    - [ ] The gallery under `docs` is republished once by the conductor, on the final tip of this branch (the
+    - [x] The gallery under `docs` is republished once by the conductor, on the final tip of this branch (the
       count above; other changes of this branch alter the sheets too). The suite `Gallery` takes the focus
       and is owed for the new tile (with the developer's agreement).
+      - [x] Republished on 24 December 2026 (`a0ef04820`, a worker's commit made in a folder of its own: the
+        integration folder holds an untracked file, which would have marked the receipt's source as changed):
+        `gallery.ps1 -PublishDocs` in Release from `d3f63ec54`, whose code is that of the final proof (`a0fe3fe6a`)
+        with plan text. Eight files under `docs/gallery` and nothing else. The receipt says Release, an unchanged
+        source, that commit and 36 controls. A second capture gives the same six pictures byte for byte. The five theme
+        sheets grow from 1,600 by 4,416 to 1,600 by 5,134 pixels; the embedded picture is unchanged. The conductor
+        compared the receipt and the hashes of both captures itself, looked at the light sheet whole and at review
+        tiles at 150 and 175%, and ran the seven quick checks and `./validate.ps1 -CompilerFree` on that commit: all
+        pass. The suite `Gallery` passes in Debug in the focus-taking batch of the final proof ("The final proof of
+        this branch", under the checks owed).
 
 - [x] **W10.4 DxUi-owned GPU backend (conditional).**
   - **Moved whole from part 1.** Its condition as written: after `W4`, the `W0.7` hardware receipt still attributes at
@@ -5488,7 +5772,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
     in a harness gallery review of the `FX5` and `FX12` captures; exact BGRA parity is not claimed.
   - **Needs**: `W0.7`; `W4.1` and `W4.2` (closed unbuilt). **Size**: L.
 
-- [ ] **Tab drag picture (`TabControl`).**
+- [x] **Tab drag picture (`TabControl`).**
+  - **Closed** at the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under the
+    checks owed): every row below is ticked. What the item leaves open, and where it is kept, is in the Implementation
+    record at the end of this plan.
   - **Added by the developer** on 12 and 13 December 2026, outside the 92 items of part 1.
   - **Why**: a dragged tab has no picture today, the order changes at every tab the pointer passes, a cancelled drag
     leaves the order changed, and keyboard users cannot reorder tabs.
@@ -5506,8 +5793,8 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
       jump); touch and pen reach the same handlers, and no test drives them.
     - [x] 2: the other tabs glide aside (the `TabControl` reorder glide of `W5.5`). Built and on this branch since
       19 December 2026, with the conductor's runs (see `W5.5`).
-    - [ ] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
-      - [ ] Built in three parts, each a worker of its own. The picture that follows the pointer is ON THIS BRANCH
+    - [x] 3: the lifted tab's picture in the main surface, with the design system page and the gallery.
+      - [x] Built in three parts, each a worker of its own. The picture that follows the pointer is ON THIS BRANCH
         since 23 December 2026: nine commits, the second worker's five (`8ac62b6fa`, `30ef77bb8`, `5c254c549`,
         `70edbe815`, `145e4db69`) and the third worker's four (`3ec4b706d`, `410b03d3b`, `cd81cc417`, `6a009882d`); the
         fifth met the texts' corrections on one line, the `TabControl` row of the guide, joined by the conductor with
@@ -5575,6 +5862,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           with the travel's tests; the control motion catalog, which prints "PASS the dropped tab's picture"; reduced
           motion; unseen motion; the animation request; the page transitions). Release and the sanitizer are owed at
           the final round.
+        - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+          the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+          under the sanitizer. The gallery is published with the lifted tab's tiles since 24 December 2026
+          (`a0ef04820`, recorded with the `Expander`).
       - [x] The picture, first worker (23 December 2026, one commit on its own branch, not picked): a retained picture
         of the dragged tab, opaque, with the popup's shadow baked into its bitmap, held to the strip's row and
         viewport, on whole device pixels; in High Contrast square corners, a full border and no shadow. A first
@@ -5599,7 +5890,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           does, then acts as a press; a DPI change ends the drag.
         - A rule it did not keep: the format check downloaded the formatter (1.46 MB, from the pinned address, the same
           SHA-256 as the conductor's copy) because its folder had none; later briefs say to copy it first.
-      - [ ] Second independent review by reading (23 December 2026, nothing run): "do not integrate" until its first
+      - [x] Second independent review by reading (23 December 2026, nothing run): "do not integrate" until its first
         point is corrected. With a third worker since 23 December 2026 (branch `pm2/tab-drag-lifted-picture-3` on
         `bda1640a3`): Corrected by the third worker in four commits ("Read a dragged tab's picture again after the page
         is painted", "Check a TabControl again after a drag's application code", "Show that the dragged tab's picture
@@ -5658,6 +5949,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           stay its slot's; only private declarations are added. To tell the developer:
           `EmbeddedStatistics::pageSnapshotBytes` now also counts this picture, so a nonzero value no longer means that
           a page transition runs.
+        - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+          the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+          under the sanitizer. What its tests leave is `T25` of the plan of deferred tests.
       - [x] Found by the second worker, this branch only, to correct with the travel: the picture a `TabControl` holds
         while its page cross-fades is not counted in the embedded statistics. Corrected with the travel on 23 December
         2026 (`ea788dcd1`): `EmbeddedStatistics::pageSnapshotBytes`, `retainedBitmaps` and `retainedBitmapBytes` count
@@ -5679,7 +5973,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           (the picture made 0.4 DIP aside) fails the test by 309 pixels. The conductor's own run on `c24e09083` is
           recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
     - 4: the picture in a compositor layer: moved to the compositor plan with `W5.9` (22 December 2026).
-    - [ ] 5: the keys. Built by a worker and on this branch since 22 December 2026 (`819e122bf`, `baa59a0f3`), with the
+    - [x] 5: the keys. Built by a worker and on this branch since 22 December 2026 (`819e122bf`, `baa59a0f3`), with the
       follow-up on the points of its review (`28783fd44`, `61fed6cb4`, `9a853a2f2`, `82fb9d1c7`, below). Open for what
       its last bullets name: Release and the sanitizer on the merged tip, and the events observed with a real client.
       - [x] What it does: while reordering is enabled and a tab is selected, Ctrl+Shift+Left and Right (Alt not held)
@@ -5865,7 +6159,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         viewport; the hover's point is in the right space, right-to-left included; a snapped tab is drawn exactly at
         rest; no allocation in a frame or a pointer move (a key press makes two at most); the glide's repaints are
         declared.
-      - [ ] The second review's points, all OLDER than the keys and beside what the follow-up corrected, with a third
+      - [x] The second review's points, all OLDER than the keys and beside what the follow-up corrected, with a third
         worker since 22 December 2026 (in this order; the first three re-read by the conductor in the code):
         - [x] A release acts on an index, not on the tab pressed. A held press on a close button or on a tab is
           compared with the tab under the pointer by index, and nothing ends it when the tabs change (only hiding that
@@ -5914,7 +6208,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           tab under it (the next mouse move corrects it); an unselected tab pressed and dragged at once shows titles
           overlapping while the selection still travels (the specification says so); under a rotation or a skew the
           ring is not clipped.
-        - [ ] Built by the third worker and picked onto this branch on 23 December 2026 (`0b907e919`, `0344ce293`,
+        - [x] Built by the third worker and picked onto this branch on 23 December 2026 (`0b907e919`, `0344ce293`,
           `78a095b62`, `8d000c962`: "Act on the tab that was pressed or dragged, not on the index it had", "Check the
           control's lifetime after a change of the tabs ends a reorder drag", "Leave a tab gesture alone when another
           mouse button is released", "Say what ends a tab gesture and what a release acts on"); the four apply with no
@@ -5933,7 +6227,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - Not shown able to fail, by the worker's own account: the host a key move left is asked nothing more (its
             test is a guard); the host tests of the drop; the sixteen causes that end a drag were not each seen failing
             (the sanitizer stops at the first).
-        - [ ] An independent review by reading (23 December 2026) said "integrate with follow-up": the three
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
+        - [x] An independent review by reading (23 December 2026) said "integrate with follow-up": the three
           corrections do what they say, and it found no way for a release or a drop to act on another tab through a
           change of the tabs; the identity cannot collide in practice (a 64-bit counter per control, never reused);
           nothing is added to a paint, a tick or a pointer move, and the gesture's size is unchanged. Its points, the
@@ -6070,7 +6367,10 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                 asks; the menu popup ends a scroll thumb drag at either button's release, and a right release over a
                 slider item invokes the stop under the pointer (read in the code, no menu suite run); every other
                 control leaves a left gesture alone. Logged with it (`F4`).
-        - [ ] Built by a fourth worker and picked onto this branch on 23 December 2026, five commits (`0246295e9`,
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
+        - [x] Built by a fourth worker and picked onto this branch on 23 December 2026, five commits (`0246295e9`,
           `98c7ae684`, `648857e4f`, `d9eb86f4c`, `dd5294d9c`: "Start no tab gesture on a tab that is hidden or gone
           once the press has run the application", "Do nothing at a release whose own capture message disabled or hid
           the control", "Ask nothing more of a host the control left while a tab closes or a drag loses its capture",
@@ -6089,6 +6389,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - Two differences an application can see that the texts do not say: after a press that starts no gesture the
             window host may still hold the capture until the release (one more capture message); and only an ANCESTOR
             disabled inside the drop's last request still drops (read, not tested).
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
         - [x] A second independent review by reading (23 December 2026, nothing built or run) said "integrate with
           follow-up": the three source commits do what their subjects say on both hosts; no regression was found in
           ordinary use (a click, a close, a drag, a right or middle button, touch and pen, reordering on and off, the
@@ -6145,7 +6448,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             fifth worker: the header, the guide and the fragment give the specification's list and say that a new
             tooltip or a selection set by the application ends no press; the specification says the capture lost during
             the press.
-        - [ ] Built by a fifth worker and picked onto this branch on 23 December 2026, four commits (`dd59e1b50`,
+        - [x] Built by a fifth worker and picked onto this branch on 23 December 2026, four commits (`dd59e1b50`,
           `1c089eb52`, `62cca9bf1`, `5c09cfdca`: "Make the tests of a tab press able to fail for what they name", "End
           a close-button press when the press's own focus callback makes the tab unreachable", "Test the control and
           its host again after the last request of a drop", "Say when a tab press ends, and which host an application
@@ -6172,6 +6475,9 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             until its dispatch has returned. To tell the developer.
           - Rules the worker did not keep: its budget probably passed; its last commit was made while the embedded
             groups were still running; some calls chained a read-only git command with others.
+          - [x] Paid by the final proof of the night of 23 to 24 December 2026 ("The final proof of this branch", under
+            the checks owed): on `a0fe3fe6a` the nineteen suites that take no focus pass whole in Debug, in Release and
+            under the sanitizer.
   - **Gate**: 0 allocations, 0 header layout builds and 0 `Measure`/`Arrange` calls per drag frame; a move frame
     repaints the strip band only and no pixel of the page; picture bytes 0 after landing; the layer path equals the
     main surface path within "Yes, allow 1 level"; 0 callbacks before the release; reduced motion lands drop and
@@ -6187,3 +6493,20 @@ item still leaves open and where its implementation differs from its text.
 
 | Item | Left open or different | Closes with |
 | --- | --- | --- |
+| `W0.10` | No way reaches `G6` (0 missed frames); no scroll-specific work is built. | `D8` |
+| `W5.4` | Tests, pictures, four decisions. | `T1`-`T7`, `T35`, `T36`, `T38`, `T39`, `T44`; `D1`, `D2`, `D4`, `D11` |
+| `W5.5` | Deferred tests; a look on screen; one decision. | `T8`-`T10`, `T37`, `T41`; `D3` |
+| `W5.6` | The bytes of the snapshots. | the compositor plan |
+| `W5.13` | Deferred tests; a few pixels not rigid in a scrolled panel. | `T11`, `T34`, `T40`; `F25` |
+| `W10.1` | Private bytes vary by more than the 1% clause; no new `FX4` receipt. | `D12`, `D8`, `T42` |
+| `W5.14` | Deferred tests; three decisions. | `T12`-`T22`; `D6`, `D7`, `D9` |
+| `W5.15` | Deferred tests and one picture; a resting `Button` in light. | `T23`, `T24`, `T43`; `F18` |
+| `W10.4` | Closed unbuilt, by the developer ("Yes, close it", 23 December 2026). | nothing |
+| Tab drag picture | Deferred tests; one decision; the layer path. | `T25`-`T29`; `D10`; the compositor plan |
+| Checks owed | Tests failing once under load; small work; small bounds. | `T30`-`T33`; `D5` |
+
+Written at the final proof of the night of 23 to 24 December 2026. `T` and `D` name items of the
+[plan of deferred tests](MotionTestGapsFollowUp_2026-12-23.md), where a `D` is a decision the conductor took while the
+developer was away and that waits for the developer's word; `F` names items of the
+[plan of older faults](OlderFaultsFollowUp_2026-12-23.md). `W5.12` and `W10.3` have no row: no deferred item and no
+decision names them, and the limits their own rows state stay as stated.

@@ -35,7 +35,8 @@ when an application destroys a host or moves a control inside a callback). `F3`,
 `F10` to `F19` came from the reconciliation of the part 2 plan on 23 December 2026, which still listed them as open:
 `F10` is the one a user pays for at every focus move; `F18` waits for a decision; the others are low. `F20` to `F24`
 came from the last night of the part 2 branch (23 to 24 December 2026): `F20` and `F21` are verified first; `F22` goes
-with `F2`; `F23` and `F24` are colours a user sees, in one theme each.
+with `F2`; `F23` and `F24` are colours a user sees, in one theme each. `F25` came from the close of that branch: a few
+pixels at three scales, to explain first.
 
 ## Items
 
@@ -304,3 +305,15 @@ with `F2`; `F23` and `F24` are colours a user sees, in one theme each.
     a mix of the two looks while a selection fades; by reading it leaves the look at rest as it was.
   - **Correction**: give the badge's text the row's fill laid over its surface, or keep the tone's own colours where
     they reach the contrast.
+
+- [ ] **F25 Inside a scrolled panel a `Toggle`'s stroke and two `TabControl` pixels do not move rigidly at 125, 150 and
+  175%.** Low. To explain first.
+  - **Measured by a test of part 2, older than it**: part 2 draws a `ScrollPanel`'s content on whole device pixels, and
+    its test `TestEmbeddedScrollPanelRigidScroll` compares every scroll offset with the content moved rigidly. On
+    `main` 58 cases failed (111 of 131 offsets differed at 125%, 117 at 150%, 130 at 175%). With part 2 none differs at
+    100%; at the other scales only colour emoji (at most 4 levels) and this rest differ: the `Toggle`'s stroke (3
+    pixels by 8 levels at 125%, 4 by 20 at 150%, 7 by 16 at 175%) and two pixels of the `TabControl` at 150%. The test
+    names them as a known rest. Not explained and not looked for: which draw of each control lands off the device
+    pixels under a moved ancestor.
+  - **Correction**: find the draw, snap it as the other strokes are snapped, and take the two names out of the test's
+    known rest.
