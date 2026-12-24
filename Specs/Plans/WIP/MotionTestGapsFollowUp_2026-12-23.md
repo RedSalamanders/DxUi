@@ -396,6 +396,12 @@ then records and which becomes work of this plan or of its own.
     the captured, the hovered and the focused control. Both tests were seen failing on the unchanged library first (14
     ticks after the reset; the box and the picker each starting a fade). This item is ticked as answered, not as
     confirmed.
+  - **Reviewed independently on 24 December 2026, by reading**: no memory fault; one case left, corrected in
+    `31f90ccd3`: a reset that takes the box's focus alone, just after the pointer left the picker, left the picker's
+    frame fading (11 more ticks) or starting a fade after the reset. Two cases of the `Embedded` suite show it, each
+    seen failing first. The fragment no longer claims a fade for a replaced root or a detach, where the box never faded
+    on. Not examined: whether a popup can be open on a box that is not focused when a reset comes; its row highlight
+    would then finish its fade.
 - [ ] **D2 A selection change reads the rows around the view from the model once more.** Kept as built. From `W5.4`,
   the `Tree`'s selection highlight. As recorded: With a multiple selection, a change whose ids are not already
   collected (a plain click, the setter of one item, a removal through UI Automation) reads the rows around the view
