@@ -1125,6 +1125,15 @@ and the tab drag picture. Two items that edit the same source file do not run at
         - [ ] Not done: the conductor's own build and runs (the next round); the glide in High Contrast
           (it is not excluded, and no test runs it there); the chevron turn and the spinner under a
           glide (not tested); a look on screen at rows that cross.
+          - [x] The glide in High Contrast, with a chevron turning and with a row that loads, is tested since the night
+            of 23 to 24 December 2026 (`aee5d5b3f`, a worker's): `TestTreeReorderGlideInHighContrast` (100 and 150%: no
+            row off the device pixels, the end equal to a `Tree` given the order at once),
+            `TestTreeReorderGlideWhileAChevronTurns` and `TestTreeReorderGlideWhileARowLoads` (every region frame
+            equals a whole paint, and the end is equal). The `Tree` has no spinner: a row that is not there yet shows
+            its pulsing placeholder bars, and that is what is tested. Three temporary faults fail them by name. Not
+            tested: a drop during the rows' own expansion slide (by reading, it is drawn at once). The look on screen
+            at rows that cross is `T37` of the plan of deferred tests. The conductor's own run on `c24e09083` is
+            recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
         - Moved to the audit simplifications plan (`SIM2`) on 23 December 2026: the one rows glide settles both points.
           Open: with several rows selected and dragged, only the dragged row and its children are drawn above; the
           other selected rows glide in their order. The record, the key and the landing are written twice (the `Grid`'s
@@ -2887,7 +2896,12 @@ and the tab drag picture. Two items that edit the same source file do not run at
     a swatch draws 0 pixels beyond its bounds and the reach at each of the nine sizes tried (0, 2, 7, 8 and 40
     DIP high or wide); the removal scene runs 31 frames with 0 reports and the view equals a whole repaint.
     `NewControls` and `Embedded` pass whole in both.
-  - [ ] Not done: a focused swatch at small bounds.
+  - [x] Not done: a focused swatch at small bounds.
+    - [x] Added by a worker and picked in the night of 23 to 24 December 2026 (`27f4ce784`): the walk of
+      `TestSwatchStaysInsideItsReach` also draws each of the nine sizes focused (a swatch takes no focus by default:
+      the test makes it focusable). No pixel lies beyond the bounds grown by the paint reach, and the focus mark is
+      drawn at each size. A temporary fault (the ring 2 DIP further out) fails it by name. The conductor's own run on
+      `c24e09083` is recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
   - Seen once by the worker under load, not looked into: the embedded program's frame attribution self-test
     ("the sampler takes samples inside preparation and composition") failed, then passed alone.
 - Decided by the conductor on the night of 23 December 2026, while the developer was away, to confirm: kept as built
@@ -3445,11 +3459,18 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           does between the turn and the tick; the ink form of the advance, which read the host's policy at every tick
           of a control that holds a motion block (now only when a field moves); the changelog fragment, which claimed
           more than the window host tests check.
-        - [ ] Found by the review, not corrected: with full motion, a slide from A to B is painted, then `SetPage(C)`
+        - [x] Found by the review, not corrected: with full motion, a slide from A to B is painted, then `SetPage(C)`
           (C not painted yet), then the theme turns to `Reduce`, then `SetPage(D)` before any paint or tick. The
           landing makes C the page at rest and the cross-fade goes from C, never shown, to D: the user sees the frame
           of A and B jump to C. No choice avoids every jump there (the frame is at an offset); the specification now
           says it. Not tested.
+          - [x] "Not tested" was wrong, as a worker found in the night of 23 to 24 December 2026: the third case of
+            `TestPageChangeAfterATurnToReduce` already ran this sequence (C at rest after the landing, then a
+            cross-fade from C to D of 140 ms). Added (`4d4e8fd8d`): A and B are destroyed at the landing, D is painted
+            in place in every frame, and the final frame equals a `PageHost` set straight to D. The added clauses were
+            not seen failing by themselves (the temporary fault stops at the older clause): they are guards. The
+            conductor's own run on `c24e09083` is recorded with the drag after a lost left release (the tab drag
+            picture, the gesture follow-ups).
         - Moved to the plan of older faults (`F17`) on 23 December 2026, by the developer's decision on older faults.
           Found by the review, older than this change and one callback wider with it: `PageHost::SetPage` decides once
           whether it animates, and the application code it runs afterwards (a detach, a focus callback, now the early
@@ -3855,7 +3876,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   groups of the host changes, of the page transitions, of reduced motion, of the control motion
                   catalog, of unseen motion, of the animation request and of the tab reorder glide end with no failed
                   line. Release and the sanitizer: at the final round.
-              - [ ] Low, NEW: the branch "it stays on the host it was leaving" gives back the visual preparation and
+              - [x] Low, NEW: the branch "it stays on the host it was leaving" gives back the visual preparation and
                 one tick, not the caret clock nor a rich title tooltip, and no test reaches it. An override that
                 swallows the re-entrant "no host" call keeps a pointer to the destroyed host, which that branch then
                 reads. The caret is given back by the fourth worker and a test reaches the branch; the rich title
@@ -3878,7 +3899,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   back before its child's own leaving has begun closes nothing.
                   `TestRichTitlePutBackAsItLeavesIsClosed` holds it; it passes on the code before (a record of the
                   behaviour, not a correction).
-                - [ ] An independent review by reading (23 December 2026, nothing built or run) said "integrate after
+                - [x] An independent review by reading (23 December 2026, nothing built or run) said "integrate after
                   corrections"; it found no fault of the first rank and no change of any drawing. Its two cases where a
                   kept detach still leaves a control naming the destroyed host: a walking container that keeps the call
                   and is reached by no logical child walk (the content of a collapsed `Expander`, which reports no
@@ -3887,10 +3908,29 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   narrowed by the conductor the same night (`06ac93e8e`), with the limit of the rich title's sentence.
                   The two cases are with a worker since that night. The review's other point (library overrides that
                   read the control after their base call) is `F2` of the plan of older faults already.
+                  - [x] Both cases produced under the sanitizer and corrected by a worker, with a third it found, and
+                    picked in the night of 23 to 24 December 2026 (`df7304555`, "Take a kept detach off a destroyed
+                    host for a walking container and below a passing one"): a walking container is itself taken past
+                    its override; the release walks a panel's OWN children, not its logical ones (a collapsed
+                    `Expander`'s content is no logical child), and goes on below a child that is already on no host; a
+                    child that `ClearChildren` still holds and that has left is looked below. Five tests
+                    (`TestHostGoesWithACollapsedContentsKeptDetach`, `TestHostGoesWithADetachKeptBelowAPassingPanel`,
+                    `TestHostGoesWithADetachKeptBelowAPassingExpander`, `TestHostGoesWithAWalkingPanelTakenOut`,
+                    `TestHostGoesWithADetachKeptBelowAClearedChild`): read by the conductor in the worker's logs, the
+                    code before ends each on a read of freed memory in `Control::~Control`, and three temporary faults
+                    each fail a named test. The specification and the fragment are widened again to what the code does.
+                    The source change (38 lines) and the tests were read whole by the conductor; no second independent
+                    review (a small follow-up of a reviewed change). Limits the worker states:
+                    `TestHostGoesWithAWalkingPanelTakenOut` was written after the correction and was seen failing only
+                    with the old line put back; a panel type that reports a logical child it does not own through
+                    `Panel` is no longer reached (none in the library); the walk runs once for each running record, so
+                    nested records walk the lower tree again (only while a host is destroyed with a change running).
+                    The conductor's own run on `c24e09083` is recorded with the drag after a lost left release (the tab
+                    drag picture, the gesture follow-ups).
                 - Found by the worker, by reading, older: a control in the tree whose override keeps an ORDINARY detach
                   still names its host after that host's own end (`ControlHost::Detach` goes through the same virtual
-                  call). It breaks the upgrade guide's "Pass the call to the base each time"; to log in the plan of
-                  older faults with what the worker on the two cases leaves.
+                  call). It breaks the upgrade guide's "Pass the call to the base each time"; logged in the plan of
+                  older faults (`F20` of `OlderFaultsFollowUp_2026-12-23.md`).
               - [x] Low, OLDER: `ControlHost::SetRoot` is not protected when the host is destroyed while the new root
                 joins; the library overrides that read the control after their base call (the earlier review's point,
                 now verified by reading: `ColorPicker`, `ProgressBar`, and the sites of `TagPicker`, `MenuBar`,
@@ -4038,6 +4078,14 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             window that is only occluded is shown" has no test. The worker did not run the native tests under the
             sanitizer, nor `Accessibility` and `Rendering` after its second and third commits. Release and the
             sanitizer on the merged tip: with the next round.
+            - [x] "A window that is only occluded is shown" has a test since the night of 23 to 24 December 2026
+              (`bcf82fc62`): `TestWindowHostPageChangesAnimateWhileOccluded`, in `WindowHost`, gives the host
+              `DXGI_STATUS_OCCLUDED` at every present through the present's test seam, on a window off screen that is
+              not activated; a `PageHost`'s and a `TabControl`'s page changes both animate over several frames and
+              land. It proves the host's answer to an occluded present, not a window really covered on a desktop. A
+              temporary fault (the window taken as not shown after an occluded present) fails it at the `PageHost`'s
+              clause; the `TabControl`'s clause was not reached by it. The conductor's own run on `c24e09083` is
+              recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
         - [ ] The conductor's own build and suites on the tip. Round on `8204e4d1d` (22 December 2026). Release:
           `Control`, `NewControls`, `Accessibility`, the whole `Embedded` program (with the new page change tests) and
           `MenuExitLifetime` pass; `Animation`, `WindowHost` and `Rendering` each stopped at one test
@@ -4865,7 +4913,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   derived). Each verified by the worker in the code and corrected (`cef2faab3`, "Say exactly which
                   colours a hovered field takes in High Contrast": the two specifications, the `TextField` and the
                   `ComboBox` pages, the fragment).
-                - [ ] Tests: every case passes the same value for the focus and for the keyboard focus; no case
+                - [x] Tests: every case passes the same value for the focus and for the keyboard focus; no case
                   compares a hovered field with a focused one; not covered: disabled and hovered, the list open and not
                   hovered, the resting colours, any painted pixel. Added (`29820308f`, the test
                   `TestHighContrastHoveredFieldAgainstFocusedOne`): a hovered field against a focused one for the
@@ -4873,6 +4921,13 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
                   list open with the pointer away. Only the hovered-against-focused clause stopped the run on the code
                   before; the three others record what the code does. STILL OPEN: no painted pixel is checked (a
                   hovered `TextField` and a hovered Window box on the embedded host at 100 and 150%).
+                  - [x] The painted pixel, added by a worker and picked in the night of 23 to 24 December 2026
+                    (`3c301fc61`): `TestFieldBordersArePainted`, in the High Contrast colours group, reads one pixel of
+                    the top edge and one of the left edge of a `TextField` and of a Window `ComboBox`, at rest, hovered
+                    and focused, at 100 and 150%, against the theme's colour. Under a temporary fault (a hovered
+                    `TextField` painted with its resting border) it fails by name; the `ComboBox` half was given no
+                    fault of its own. The conductor's own run on `c24e09083` is recorded with the drag after a lost
+                    left release (the tab drag picture, the gesture follow-ups).
                 - Low, recorded only: with a palette filled by hand (a black window, the input border and the text
                   white) the hover can equal the look at rest. A disabled Modern box under the pointer shows its hover
                   backplate in every theme: older, logged in the plan of older faults (`F8`).
@@ -5554,8 +5609,18 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
         is painted after the page and before the lifetime test, so a page control whose paint destroys the whole
         `TabControl` is not survived, drag or not (a read of freed memory in its log). Not corrected here, by the
         developer's decision on older faults: `F9` of the plan of older faults. One line would correct it.
-      - [ ] Seen by the third worker, cause not sought: a picture made again in another slot differs from the first one
+      - [x] Seen by the third worker, cause not sought: a picture made again in another slot differs from the first one
         by 49 pixels (its guess: a tab place that is not on a whole pixel).
+        - [x] Explained by a worker in the night of 23 to 24 December 2026, with a test (`4aed41be4`,
+          `TestTabLiftedPictureEqualsTheTabInItsSlot`): not a fault. The picture's card is on whole device pixels,
+          while a slot starts where the widths of the titles before it put it, and the title is drawn at that
+          fractional place: at 100% the second slot starts at 168.595 pixels and its picture differs from the first
+          slot's by 174 pixels in the worker's scene (the figure of 49 was not reproduced); at 150% it starts at
+          252.893 and the two are equal. Against the tab at rest in its own slot the picture is equal in every pixel
+          but the rounded top corners over the shadow and the side lines in the strip's last row (1 pixel a side at
+          100%, 2 at 150%), which the test leaves out: those last-row pixels do change at the lift. A temporary fault
+          (the picture made 0.4 DIP aside) fails the test by 309 pixels. The conductor's own run on `c24e09083` is
+          recorded with the drag after a lost left release (the tab drag picture, the gesture follow-ups).
     - 4: the picture in a compositor layer: moved to the compositor plan with `W5.9` (22 December 2026).
     - [ ] 5: the keys. Built by a worker and on this branch since 22 December 2026 (`819e122bf`, `baa59a0f3`), with the
       follow-up on the points of its review (`28783fd44`, `61fed6cb4`, `9a853a2f2`, `82fb9d1c7`, below). Open for what
@@ -5773,7 +5838,7 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           button 1"), is added to the tab reorder glide group; the specification's sentence and a fragment say it. NOT
           compared: the gallery's pictures (a tile changes only if it shows a selected tab that a scrolled strip cuts
           while the keyboard cue shows; the gallery is republished at the close).
-        - [ ] Low, tests: the plain-arrow scene of the region-frames test samples no frame for the card's place; a
+        - [x] Low, tests: the plain-arrow scene of the region-frames test samples no frame for the card's place; a
           comment of the ring test does not match its code; no test reaches the fallback where the prediction says "no
           scroll" and the layout scrolls (the move lands); no test reads the pixels of a pointer drag's chrome over the
           tabs gliding past. `TestTabControlReorderEndsLetTheApplicationRetireTheTabs` fails on the code before only
@@ -5781,6 +5846,13 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
           - Of these, the frame for the card's place and the "no scroll" fallback are deferred to the plan of deferred
             tests (`T29` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December 2026, by the developer's decision
             ("user visible only"); the chrome's pixels and the ring test's comment are with a worker on this branch.
+          - [x] The chrome's pixels and the ring test's comment, done by a worker and picked in the night of 23 to 24
+            December 2026 (`0d21fad23`): `TestTabLiftedPictureCoversTheTabsGlidingPast` (both directions, 100 and 150%)
+            reads every pixel where the lifted picture lies over a tab gliding under it: 7,361 to 16,591 pixels tell
+            the two apart, and none is not the picture's. A temporary fault (the picture at half opacity) fails it by
+            name; the draw order itself was not swapped. The comment of `TestTabReorderGlideKeyMoveRingStaysInTheStrip`
+            now says what the code compares. The conductor's own run on `c24e09083` is recorded with the drag after a
+            lost left release (the tab drag picture, the gesture follow-ups).
         - Left as they are, stated: a mouse resting in a gap or past the last tab is not hovered when a key move puts a
           tab under it (the next mouse move corrects it); an unselected tab pressed and dragged at once shows titles
           overlapping while the selection still travels (the specification says so); under a rotation or a skew the
@@ -5837,6 +5909,42 @@ in Debug, in Release and under the sanitizer in the proof round of 22 December 2
             release now leaves the gesture, and the window host releases the capture without telling the control; a
             pointer move could then go on with a drag. No ordinary route to that state was found. Asked of the fourth
             worker only if a test can produce it. Not made by the fourth worker.
+            - [ ] The state IS reachable, as a worker showed in the night of 23 to 24 December 2026, and it is
+              corrected for the `TabControl` and the `Grid` (`7991176ad`, "End a tab or Grid drag when its capture is
+              gone and no button is down"; its fragment made exact by the conductor, `c24e09083`). The window host
+              releases the capture after a button's release when the other button is not in the message's keys, and
+              clears its captured control first, so the control is told nothing; the same holds after the application's
+              own `ControlHost::ReleaseMouseCapture`. Neither control's `OnMouseMove` looked at the capture or at the
+              buttons. Now the gesture ends through the control's own `OnCaptureLost`: at a right release when
+              `MK_LBUTTON` is not in the keys, and at a move without `MK_LBUTTON` when no capture carries the gesture
+              (`ControlCaptureAccess::CaptureCarriesGestureOf`, which counts a `ScrollPanel`'s forwarded capture and a
+              contact's slot). A right press and release with the left button held changes nothing, as built. Tests:
+              `TestTabControlDragEndsWhenItsLeftReleaseIsLost`, `TestGridDragEndsWhenItsLeftReleaseIsLost` (a column
+              resize, a header reorder and both thumbs, by both routes) and two more causes in the embedded tab tests;
+              read by the conductor in the worker's logs, each fails by name on the code before. Nine moves of existing
+              tests, which continued a drag by a direct `OnMouseMove` with no key, now pass `MK_LBUTTON`; no check
+              changed. What an application sees: code that drives a `Grid` or a `TabControl` itself passes `MK_LBUTTON`
+              while the left button is held (the fragment says so). The conductor's own run on `c24e09083` in Debug in
+              the night of 23 to 24 December 2026 passes: the seven quick checks; the suites `Control`, `Grid`,
+              `NewControls`, `WindowHost`, `Animation` and `Accessibility`; the embedded groups of the host that goes
+              with a running host change, the page changes, the High Contrast colours, the `Tree`'s reorder glide, the
+              tab reorder glide, the small bounds and the control motions. Release and the sanitizer: with the final
+              round.
+            - An independent review by reading (the same night, nothing built or run) said "integrate after
+              corrections". It found no route that ends a drag the user is still making in ordinary use: touch and pen
+              moves carry the button, and their slot counts as a capture. To correct: `Grid::OnCaptureLost` goes on
+              using the `Grid` after `SyncScrollbarAnimation` and `FinishScrollPan`, which can reach an embedded
+              application's request (an older gap, to which the correction adds two routes, by direct calls on an idle
+              embedded host): with a worker since that night, and this row stays open for it. The fragment said too
+              much (a drag "no longer goes on", although it does while the host holds the capture; "nothing moved",
+              although a column's width or a scroll position stays where the last move put it): corrected by the
+              conductor. Stated: once the APPLICATION has released the capture, a drag ends at the next move without
+              the button even if the user still holds it (a stale tooltip's wake with the stored keys, an embedded
+              application's move without `MK_LBUTTON`, a hovering pen); inside a `ScrollPanel` any move ends the
+              gesture once the capture is gone, as before.
+            - Older, logged in the plan of older faults (`F21` of `OlderFaultsFollowUp_2026-12-23.md`): with the
+              capture gone and no button held, the drag goes on in the `Slider`, the `Splitter`, the `ColorPicker`, a
+              `TextField`'s selection, the `Tree`'s row drag and thumb, and a `RichTextEditor`'s selection.
           - Deferred to the plan of deferred tests (`T28` of `MotionTestGapsFollowUp_2026-12-23.md`) on 23 December
             2026, by the developer's decision ("user visible only"). Low, tests and texts: the test of the host a key
             move left proves nothing; one glide test accepts zero callbacks; no test changes the tabs (rather than

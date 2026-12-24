@@ -252,3 +252,22 @@ when an application destroys a host or moves a control inside a callback). `F3`,
     `Button`, the `Toggle` and the `Expander` (the system keeps Alt+Space and Alt+F4).
   - **Proof**: its keys belong to the menu suites, which take the keyboard focus: the developer's agreement is needed
     to run them.
+
+- [ ] **F20 A control whose override keeps an ordinary detach names its host after the host's end.** Low. To verify
+  first.
+  - **By reading, on `main` too**: `ControlHost::Detach` and a host's end reach a control through the virtual
+    `PropagateHost`; an override that does not pass a "no host" on leaves the control naming the freed host, and its
+    destructor reads it. Part 2 takes such a control off only where a host is destroyed while a host change of that
+    subtree is running (`Detail::ReleaseHostChanges`). The upgrade guide asks to pass the call on each time.
+  - **Correction**: the host's own detach takes the tree off past overrides, as the release of a running change does;
+    or a diagnostics check that names the override.
+
+- [ ] **F21 A drag goes on with no button held once its capture is gone, in six controls.** Low. To verify first.
+  - **By reading, unchanged by part 2**: after `ControlHost::ReleaseMouseCapture`, or after a lost left release
+    followed by another button's release where the control ignores the other buttons (the `Slider` does), pointer moves
+    with no button held continue the drag of the `Slider`, the `Splitter`, the `ColorPicker`, a `TextField`'s
+    selection, the `Tree`'s row drag and thumb, and a `RichTextEditor`'s selection (its scrollbar stops but keeps its
+    gesture). Part 2 corrected the `TabControl` and the `Grid`, where a gesture now ends as a lost capture ends it; a
+    `ScrollPanel`'s thumb already ended at the next move.
+  - **Correction**: the same rule in each, or the host telling the captured control when the application releases the
+    capture.
