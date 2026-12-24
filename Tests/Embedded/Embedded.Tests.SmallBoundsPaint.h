@@ -3,8 +3,8 @@
 // (Detail::kLibraryPaintReachDip, the margin every region frame grants a control around its bounds): a pixel drawn beyond it is
 // repainted by no region frame and stays on screen when the control moves or goes. Included once from Embedded.Tests.Embedded.cpp
 // after the reset model call tests; uses Check, Hr and StoppedTestClock from there. The Embedded suite runs RunAll, and alone
-// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|mark|others]` (WARP,
-// no window, 96 DPI so a DIP is a pixel).
+// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|mark|
+// reporttext|others]` (WARP, no window, 96 DPI so a DIP is a pixel).
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
 //   width 200, and of width 0, 2, 7 and 8 with height 40: every pixel outside the bounds grown by the reach equals the same
@@ -23,6 +23,8 @@
 // - mark: a Debug build draws an outline and one line of text over each control reported (Diagnostics::paintBoundsMark, which
 //   this program turns off for every other test); it goes with its cause, follows a move or a scroll, costs no whole frame while
 //   it does not change, and there are 16 at most. A Release build draws none.
+// - reporttext: the message says that the part outside is not repainted for shapes alone, and that every change repaints the whole
+//   view for text outside too or below a panel that declares no extent; the frames after it agree.
 // - others (a measure, not part of RunAll): each control of the motion catalog at bounds of 0 x 0, 3 x 3 and 7 x 7 DIP in the
 //   middle of the view: one line for each that draws outside its bounds grown by the reach.
 #include "Controls/DxUi.Internal.h"
@@ -663,6 +665,18 @@ private:
     return IsMarkPixel(pixels, inside.left - 1, labelBelow ? inside.bottom + 5 : inside.top - 6);
 }
 
+// An application's own panel, which declares no extent.
+class PlainApplicationPanel final : public DxUi::Panel
+{
+public:
+    PlainApplicationPanel()                                        = default;
+    PlainApplicationPanel(const PlainApplicationPanel&)            = delete;
+    PlainApplicationPanel& operator=(const PlainApplicationPanel&) = delete;
+    PlainApplicationPanel(PlainApplicationPanel&&)                 = delete;
+    PlainApplicationPanel& operator=(PlainApplicationPanel&&)      = delete;
+    ~PlainApplicationPanel() override                              = default;
+};
+
 inline void TestMarkIsDrawnWhileOutside(GraphicsFixture& gpu)
 {
     constexpr bool kMarks = kReportsPaintOutsideBounds;
@@ -799,16 +813,6 @@ inline void TestMarkIsDrawnWhileOutside(GraphicsFixture& gpu)
     }
     // Below a panel that declares no extent (an application's own class).
     {
-        class PlainApplicationPanel final : public DxUi::Panel
-        {
-        public:
-            PlainApplicationPanel()                                        = default;
-            PlainApplicationPanel(const PlainApplicationPanel&)            = delete;
-            PlainApplicationPanel& operator=(const PlainApplicationPanel&) = delete;
-            PlainApplicationPanel(PlainApplicationPanel&&)                 = delete;
-            PlainApplicationPanel& operator=(PlainApplicationPanel&&)      = delete;
-            ~PlainApplicationPanel() override                              = default;
-        };
         SmallView scene(gpu);
         auto root = std::make_unique<PlainApplicationPanel>();
         root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
@@ -838,6 +842,48 @@ inline void TestMarkIsDrawnWhileOutside(GraphicsFixture& gpu)
 #endif
     }
     std::cout << "PASS a control that paints outside its bounds is marked in its view while it does\n";
+}
+
+// What the message says of the part outside: true of shapes alone, and of a control whose every change repaints the whole view.
+inline void TestReportSaysHowTheOutsideIsRepainted(GraphicsFixture& gpu)
+{
+    const PaintReports reports;
+    const auto messageOf = [&](std::unique_ptr<DxUi::Panel> root, Maker make)
+    {
+        SmallView scene(gpu);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        DxUi::Control* const shown = make(*root);
+        shown->SetBounds(D2D1::RectF(240.0f, 100.0f, 240.0f, 100.0f));
+        scene.View().Controls().SetRoot(std::move(root));
+        for (int frame = 0; frame < 3; ++frame)
+            scene.Frame();
+        const std::vector<std::wstring> taken = PaintReports::Take();
+        Check(taken.size() == (kReportsPaintOutsideBounds ? 1u : 0u), "one message for a control outside its bounds in a Debug build");
+        // What the sentence speaks of: whether a change of the control alone repaints the whole view.
+        const DxUi::Detail::WorkCounterScope work;
+        const FrameVerifier::Collecting collecting; // the part left behind is what the sentence says
+        shown->SetBounds(D2D1::RectF(250.0f, 100.0f, 250.0f, 100.0f));
+        scene.Frame();
+        return std::pair(taken.empty() ? std::wstring() : taken.front(), work.Delta().frame.paintRegionFull != 0u);
+    };
+    constexpr std::wstring_view kStays = L"the part outside is not repainted when it changes, moves or goes";
+    constexpr std::wstring_view kWhole = L"every change of it repaints the whole view, which is slow";
+    const auto says                    = [&](const std::pair<std::wstring, bool>& got, bool whole, const char* what)
+    {
+        if constexpr (kReportsPaintOutsideBounds)
+        {
+            std::cout << "  [paint report] " << what << ":\n" << Narrow(got.first) << '\n';
+            Check((got.first.find(kStays) != std::wstring::npos) == ! whole && (got.first.find(kWhole) != std::wstring::npos) == whole, what);
+            Check(got.first.find(L"it paints over its neighbours") != std::wstring::npos, "the message says that it paints over its neighbours");
+        }
+        Check(got.second == whole, what);
+    };
+    const Maker checkbox = [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Checkbox>(L""); };
+    const Maker toggle   = [](DxUi::Panel& parent) -> DxUi::Control* { return parent.AddChild<DxUi::Toggle>(L"Motion"); };
+    says(messageOf(std::make_unique<DxUi::Panel>(), checkbox), false, "shapes alone outside: the part outside is not repainted");
+    says(messageOf(std::make_unique<DxUi::Panel>(), toggle), true, "text outside too: every change repaints the whole view");
+    says(messageOf(std::make_unique<PlainApplicationPanel>(), checkbox), true, "below a panel that declares no extent: every change repaints the whole view");
+    std::cout << "PASS the message says how the part outside is repainted\n";
 }
 
 // Each control of the motion catalog, once, with the name of the first row that makes it.
@@ -974,6 +1020,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestCatalogAtUsualBoundsIsNotReported(gpu);
     TestReportsAgreeWithPixels(gpu);
     TestMarkIsDrawnWhileOutside(gpu);
+    TestReportSaysHowTheOutsideIsRepainted(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -997,6 +1044,8 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestReportsAgreeWithPixels(gpu);
     else if (name == L"mark")
         TestMarkIsDrawnWhileOutside(gpu);
+    else if (name == L"reporttext")
+        TestReportSaysHowTheOutsideIsRepainted(gpu);
     else if (name == L"others")
         MeasureOtherControls(gpu);
     else

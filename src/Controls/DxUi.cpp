@@ -3954,8 +3954,8 @@ void DeliverPaintOutsideReport(
     return text;
 }
 
-// `limit`: the bounds plus the reach the library allows the control.
-[[nodiscard]] std::wstring PaintOutsideText(const Control& control, const D2D1_RECT_F& limit, const D2D1_RECT_F& drawn, bool textOutside)
+// `limit`: the bounds plus the reach the library allows the control; `repaintsView`: a change of the control repaints the whole view.
+[[nodiscard]] std::wstring PaintOutsideText(const Control& control, const D2D1_RECT_F& limit, const D2D1_RECT_F& drawn, bool textOutside, bool repaintsView)
 {
     const D2D1_RECT_F bounds = control.GetBounds();
     const auto dip           = [](float value) { return std::format(L"{}", std::round(value * 10.0f) / 10.0f + 0.0f); };
@@ -3980,7 +3980,7 @@ void DeliverPaintOutsideReport(
                        L"Control: {}.\n"
                        L"Its bounds: left {}, top {}, {} x {} DIP. The library allows it {}.\n"
                        L"It drew: left {}, top {}, {} x {} DIP, which goes past its bounds by {}.{}\n"
-                       L"Why it matters: it paints over its neighbours, and the part outside is not repainted when it changes, moves or goes.\n"
+                       L"Why it matters: it paints over its neighbours, and {}.\n"
                        L"To fix it: give it at least {} x {} DIP, or let its panel measure it, or hide it with SetVisible(false) where the layout "
                        L"leaves it no room.\n"
                        L"Debug builds only. This is said once, until the control paints inside its bounds again.",
@@ -3996,6 +3996,8 @@ void DeliverPaintOutsideReport(
                        dip(drawn.bottom - drawn.top),
                        past,
                        textOutside ? L" Its text goes outside too." : L"",
+                       repaintsView ? L"every change of it repaints the whole view, which is slow"
+                                    : L"the part outside is not repainted when it changes, moves or goes",
                        width,
                        height);
 }
@@ -4397,7 +4399,10 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
     {
         // As Debug::Write: an unexpected formatting exception keeps the original throw for the fatal report.
         const Failure::Scope failureScope;
-        DeliverPaintOutsideReport(host, *control, shapes.drawn, shapes.world, PaintOutsideText(*control, allowed, shapes.drawn, textOutside));
+        // As Invalidate asks: no extent (its text escaped, or a panel above it declares none) repaints the whole view.
+        D2D1_RECT_F extent{};
+        const bool repaintsView = ! ViewExtent(host, *control, true, extent);
+        DeliverPaintOutsideReport(host, *control, shapes.drawn, shapes.world, PaintOutsideText(*control, allowed, shapes.drawn, textOutside, repaintsView));
     }
     else if (shapesNoted && host._paintMarks)
         NotePaintMark(host, *control, shapesOutside ? &shapes.drawn : nullptr, shapes.world);
