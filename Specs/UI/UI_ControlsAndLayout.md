@@ -574,8 +574,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     text's inset and the popup do not move. In High Contrast focus, hover and open land at once. Under `Remove`,
     before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
     hidden or leaving its host in flight lands. While the host resets its interaction state (it detaches, replaces its
-    root, or `ResetInteractionState` runs) the hover, focus or open look the reset takes from a box lands at once, with
-    every other look of that box still in flight; a box the reset takes nothing from finishes a fade it had started.
+    root, or `ResetInteractionState` runs) a hover, focus or open look of a box that changes lands at once (the look the
+    reset takes from the box, or one a handler gives a box from inside the reset), with every other look of that box
+    still in flight; a box of which nothing changes there finishes a fade it had started.
   - `TagPicker` frame: `spring.micro` ("TagPicker frame hover in", "TagPicker frame hover out", "TagPicker frame focus in",
     "TagPicker frame focus out"). The frame's fill and border move between the Edit field's resting looks; at rest they are
     the Edit style of the hover and focus as before. Its hover is one progress of the picker's own for the pointer over a tag,

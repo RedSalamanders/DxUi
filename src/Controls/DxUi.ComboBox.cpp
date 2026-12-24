@@ -755,8 +755,9 @@ void ComboBox::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
-    // While the host resets its interaction state (it detaches, replaces its root, or ResetInteractionState runs) the look the
-    // reset takes from the box lands, and with it every other look of the box still in flight: such a box is at rest at once.
+    // While the host resets its interaction state (it detaches, replaces its root, or ResetInteractionState runs) a look of the
+    // box that changes lands (the one the reset takes from it, or one a handler gives a box from inside the reset), and with it
+    // every other look of that box still in flight: such a box is at rest at once.
     const bool resetting = host && ControlModelQueryAccess::IsResettingInteractionState(*host);
     // The Edit variant draws no open look.
     const bool land = resetting || Detail::ColorChangeLandsAtOnce(host, *this) || (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
@@ -3045,7 +3046,12 @@ void ComboBox::OnFocusChanged(ControlHost& host, bool focused)
     }
     // The field's border and focus accent move toward the new focus look (W5.4), after the caret and popup work above, in their
     // order. It moves toward the focus the box has now: a handler that focused it again already moved it there.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     MoveMotion(MotionField::Focus, HasFocus());
+    // While the host resets its interaction state the box's looks land, and a TagPicker's frame lands with them: also when the
+    // reset takes the focus alone and the frame's own hover still moves, or waits for its tick, from a pointer just gone.
+    if (! lifetime.expired() && ControlModelQueryAccess::IsResettingInteractionState(host))
+        TagPickerHoverAccess::InnerHoverChanged(GetParent(), *this, host);
 }
 
 void ComboBox::OnBoundsChanged() noexcept

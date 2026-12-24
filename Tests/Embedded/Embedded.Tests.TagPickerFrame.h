@@ -598,8 +598,10 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
         scene.picker = nullptr;
         scene.box    = nullptr;
     }
-    // A reset of the host's interaction state: the picker hovered, its box hovered, its box focused.
-    for (const int hovered : {0, 1, 2})
+    // A reset of the host's interaction state: the picker hovered, its box hovered, its box focused; then its box focused
+    // and the pointer just gone from it, so that the reset takes the focus alone while the frame's own hover is in flight (3)
+    // or still waits for the tick that takes it up (4).
+    for (const int hovered : {0, 1, 2, 3, 4})
     {
         PickerView scene(gpu, CatalogTheme::Light, true);
         if (hovered == 0)
@@ -608,16 +610,31 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
             scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect()));
         else
             scene.FocusBox(true);
+        if (hovered >= 3)
+            scene.PointAt(scene.Centre(scene.picker->DebugGetInputRect()));
         scene.Settle();
+        if (hovered >= 3)
+        {
+            scene.PointAt(kOutside);
+            if (hovered == 3)
+            {
+                scene.Frame(); // its paint asks the tick
+                scene.Frame(); // its tick starts the frame's hover
+                Check(scene.Holds(scene.picker) && scene.Holds(scene.box), "W5.4: the frame's and the box's hover are in flight before the reset");
+            }
+        }
         ProbeScope probe;
         const size_t callbacks = scene.callbacks;
         scene.view.Controls().ResetInteractionState();
         const size_t atReset = probe.probe.CountFor(*scene.picker);
         for (int frame = 0; frame < 3; ++frame)
             scene.Frame();
-        const char* const name = hovered == 0 ? "the picker hovered: its frame's hover lands"
-                                              : (hovered == 1 ? "its box hovered: the box's own hover lands and the frame with it"
-                                                              : "its box focused: the box's own focus lands and the frame with it");
+        static constexpr const char* kNames[]{"the picker hovered: its frame's hover lands",
+                                              "its box hovered: the box's own hover lands and the frame with it",
+                                              "its box focused: the box's own focus lands and the frame with it",
+                                              "its box focused, the pointer just gone, the frame's hover in flight: all land",
+                                              "its box focused, the pointer just gone, the frame's hover not taken up: all land"};
+        const char* const name = kNames[hovered];
         std::cout << "  [W5.4 reset] " << name << ": picker starts at the reset " << atReset << ", after three frames " << probe.probe.CountFor(*scene.picker)
                   << " (landings " << probe.probe.CountFor(*scene.picker, true) << "); box starts " << probe.probe.CountFor(*scene.box) << "; callbacks "
                   << scene.callbacks - callbacks << '\n';
