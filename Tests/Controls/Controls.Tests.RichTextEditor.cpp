@@ -3330,6 +3330,162 @@ void TestRichTextEditorNullBrushesSurvivePartialAndCompletePaint()
                 "recreated resources produce pixel-identical output to baseline");
     }
 }
+
+void TestRichTextEditorViewportStabilityOnBoundsAndTallClick()
+{
+    std::wstring doc = L"# Top Heading\n\n";
+    for (int i = 0; i < 40; ++i)
+        doc += L"Leading context paragraph number " + std::to_wstring(i) + L" with enough prose to wrap cleanly.\n\n";
+    doc += L"## Tall Diagram Section\n\n"
+           L"```mermaid\nflowchart TD\n"
+           L"A[Step 1] --> B[Step 2]\nB --> C[Step 3]\nC --> D[Step 4]\n"
+           L"D --> E[Step 5]\nE --> F[Step 6]\nF --> G[Step 7]\nG --> H[Step 8]\n"
+           L"```\n\n";
+    for (int i = 0; i < 20; ++i)
+        doc += L"Trailing context paragraph number " + std::to_wstring(i) + L" after the diagram.\n\n";
+
+    // 1. Height-only resize preserves scrollDip with off-screen caret in both Rich and Source views.
+    for (const auto mode : {ViewMode::Source, ViewMode::Rich})
+    {
+        AttachedHostWindow window;
+        auto owned   = std::make_unique<RichTextEditor>(doc);
+        auto* editor = owned.get();
+        editor->SetViewMode(mode);
+        if (mode == ViewMode::Rich)
+        {
+            editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+            editor->SetMarkdownRenderingEnabled(true);
+            auto appearance                 = editor->GetAppearance();
+            appearance.markdownPresentation = RichText::MarkdownPresentationStyle::Subtle;
+            editor->SetAppearance(appearance);
+        }
+        window.Host().SetRoot(std::move(owned));
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 720, 420, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "set initial host size");
+        window.PumpMessages();
+        RenderEditor(window);
+        editor->SetSelection({0u, 0u});
+        RenderEditor(window);
+        Require(editor->SetScrollOffsetDip(420.0f), "scroll past caret");
+        RenderEditor(window);
+        const float scrollBefore = editor->DebugGetState().scrollOffsetDip;
+        Require(scrollBefore > 200.0f, "editor scrolled far below caret");
+
+        // Height-only change (same width) must not jump back to caret 0.
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 720, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "shrink host height only");
+        window.PumpMessages();
+        RenderEditor(window);
+        const float scrollAfterShrink = editor->DebugGetState().scrollOffsetDip;
+        Require(std::abs(scrollAfterShrink - scrollBefore) < 2.0f, "height-only bounds change preserves scroll offset instead of jumping to caret");
+        Require(editor->GetSelection().caret == 0u, "caret remains at offset 0");
+    }
+
+    // 2. Width-changing resize in Rich/Compose mode preserves the visible reading anchor.
+    {
+        AttachedHostWindow window;
+        auto owned   = std::make_unique<RichTextEditor>(doc);
+        auto* editor = owned.get();
+        editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+        editor->SetMarkdownRenderingEnabled(true);
+        auto appearance                 = editor->GetAppearance();
+        appearance.markdownPresentation = RichText::MarkdownPresentationStyle::Subtle;
+        editor->SetAppearance(appearance);
+        window.Host().SetRoot(std::move(owned));
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 820, 420, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "set initial wide host size");
+        window.PumpMessages();
+        RenderEditor(window);
+        editor->SetSelection({0u, 0u});
+        const auto target = doc.find(L"## Tall Diagram Section");
+        Require(target != std::wstring::npos, "find section anchor");
+        Require(editor->ScrollSourceRangeIntoView(window.Host(), target, target + 8u, true), "scroll to section with caret at 0");
+        RenderEditor(window);
+        const auto beforeVisible = editor->GetVisibleSourceRange(window.Host());
+        Require(beforeVisible && beforeVisible->first > 200u, "visible range is well below caret 0 before reflow");
+
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 620, 420, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "narrow host width");
+        window.PumpMessages();
+        RenderEditor(window);
+        const auto afterVisible = editor->GetVisibleSourceRange(window.Host());
+        Require(afterVisible && afterVisible->first > 200u && editor->DebugGetState().scrollOffsetDip > 200.0f,
+                "width-changing reflow in Rich mode preserves visible reading anchor instead of jumping to caret 0");
+    }
+
+    // 3. Clicking a tall Mermaid diagram already partially visible in viewport does not yank scroll.
+    {
+        AttachedHostWindow window;
+        auto owned   = std::make_unique<RichTextEditor>(doc);
+        auto* editor = owned.get();
+        editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+        editor->SetMarkdownRenderingEnabled(true);
+        auto appearance                 = editor->GetAppearance();
+        appearance.markdownPresentation = RichText::MarkdownPresentationStyle::Subtle;
+        editor->SetAppearance(appearance);
+        window.Host().SetRoot(std::move(owned));
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 720, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "set short host for tall diagram");
+        window.PumpMessages();
+        RenderEditor(window);
+        editor->SetSelection({0u, 0u});
+        RenderEditor(window);
+        const auto semantic = editor->GetAcknowledgedSemanticDocument(window.Host());
+        Require(semantic != nullptr, "semantic document acknowledged");
+        const auto diagramIt = std::ranges::find(semantic->Elements(), SemanticRole::Diagram, &SemanticElement::role);
+        Require(diagramIt != semantic->Elements().end(), "diagram element present");
+        const auto diagramIdx = static_cast<size_t>(diagramIt - semantic->Elements().begin());
+        Require(editor->ScrollSourceRangeIntoView(window.Host(), diagramIt->source.first, diagramIt->source.first, true), "scroll diagram to viewport");
+        RenderEditor(window);
+        const float scrollAtDiagram = editor->DebugGetState().scrollOffsetDip;
+        // Nudge slightly down so the diagram top is above viewport top while still partially visible.
+        Require(editor->SetScrollOffsetDip(scrollAtDiagram + 36.0f), "offset slightly into tall diagram");
+        RenderEditor(window);
+        const float clickScrollBefore = editor->DebugGetState().scrollOffsetDip;
+        const auto bounds             = editor->GetSemanticElementBounds(window.Host(), diagramIdx, true);
+        Require(bounds.has_value(), "partially visible diagram has bounds");
+        const D2D1_POINT_2F clickPt{(bounds->left + bounds->right) * 0.5f, (bounds->top + bounds->bottom) * 0.5f};
+        Require(editor->OnMouseDown(window.Host(), clickPt, false, 0u), "click tall diagram");
+        editor->OnMouseUp(window.Host(), clickPt, false, 0u);
+        RenderEditor(window);
+        const float clickScrollAfter = editor->DebugGetState().scrollOffsetDip;
+        Require(std::abs(clickScrollAfter - clickScrollBefore) < 2.0f, "clicking a visible tall diagram does not jump the viewport");
+    }
+
+    // 4. Toggling a read-only AlwaysInteractive task checkbox does not jump to an off-screen caret.
+    {
+        std::wstring taskDoc = L"# Tasks\n\n";
+        for (int i = 0; i < 40; ++i)
+            taskDoc += L"Filler paragraph " + std::to_wstring(i) + L" above the checklist.\n\n";
+        const auto taskOffset = taskDoc.size();
+        taskDoc += L"- [ ] Toggle me without jumping\n\n";
+        for (int i = 0; i < 20; ++i)
+            taskDoc += L"Filler paragraph " + std::to_wstring(i) + L" below the checklist.\n\n";
+
+        AttachedHostWindow window;
+        auto owned   = std::make_unique<RichTextEditor>(taskDoc);
+        auto* editor = owned.get();
+        editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+        editor->SetMarkdownRenderingEnabled(true);
+        editor->SetReadOnly(true);
+        editor->SetTaskTogglePolicy(RichTextTaskTogglePolicy::AlwaysInteractive);
+        window.Host().SetRoot(std::move(owned));
+        Require(SetWindowPos(window.Hwnd(), nullptr, 0, 0, 720, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) != FALSE, "set task host size");
+        window.PumpMessages();
+        RenderEditor(window);
+        editor->SetSelection({0u, 0u});
+        Require(editor->ScrollSourceRangeIntoView(window.Host(), taskOffset, taskOffset + 10u, true), "scroll to task item");
+        RenderEditor(window);
+        const float scrollBefore = editor->DebugGetState().scrollOffsetDip;
+        const auto semantic      = editor->GetAcknowledgedSemanticDocument(window.Host());
+        Require(semantic != nullptr, "task semantic document acknowledged");
+        const auto taskIt = std::ranges::find(semantic->Elements(), SemanticRole::Task, &SemanticElement::role);
+        Require(taskIt != semantic->Elements().end(), "task element present");
+        const auto taskBounds = editor->GetSemanticElementBounds(window.Host(), static_cast<size_t>(taskIt - semantic->Elements().begin()), true);
+        Require(taskBounds.has_value(), "task checkbox visible");
+        const D2D1_POINT_2F taskPt{(taskBounds->left + taskBounds->right) * 0.5f, (taskBounds->top + taskBounds->bottom) * 0.5f};
+        Require(editor->OnMouseDown(window.Host(), taskPt, false, 0u), "press task checkbox");
+        editor->OnMouseUp(window.Host(), taskPt, false, 0u);
+        RenderEditor(window);
+        Require(editor->GetText().find(L"- [x] Toggle me") != std::wstring::npos, "read-only AlwaysInteractive task toggled");
+        Require(std::abs(editor->DebugGetState().scrollOffsetDip - scrollBefore) < 2.0f, "task toggle preserves scroll with off-screen caret");
+    }
+}
 } // namespace
 
 void RunRichTextEditorTests()
@@ -3399,4 +3555,5 @@ void RunRichTextEditorTests()
     DXUI_RUN_TEST(TestRichTextEditorRemoteImagePolicy);
     DXUI_RUN_TEST(TestRichTextEditorNetworkFileImagePolicy);
     DXUI_RUN_TEST(TestRichTextEditorNativeImagePixels);
+    DXUI_RUN_TEST(TestRichTextEditorViewportStabilityOnBoundsAndTallClick);
 }

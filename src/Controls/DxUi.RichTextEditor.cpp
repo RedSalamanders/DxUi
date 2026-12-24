@@ -873,9 +873,9 @@ struct RichTextEditor::State
         uint64_t binding{};
     };
     std::optional<ViewportAnchor> viewportAnchor;
-    void CaptureV0ViewportAnchor(uint64_t revision)
+    void CaptureViewportAnchor(uint64_t revision)
     {
-        if (layout.Semantic() || ! layout.Ready() || layout.Revision() != revision || revealCaret || viewportAnchor || scrollDip <= 0.0f)
+        if (! layout.Ready() || layout.Revision() != revision || revealCaret || viewportAnchor || scrollDip <= 0.0f)
             return;
         RichText::Detail::SourceCaretHit hit{};
         RichText::CaretGeometry caret{};
@@ -5288,9 +5288,9 @@ HRESULT RichTextEditor::PrepareContent(ControlHost& host) noexcept
         {
             if (state.layout.HasPendingPreparation())
                 ++state.cancelledPreparations;
-            // A v0 reflow of the same source (width, typography): keep the first visible source line where it is, in the
-            // partial publication and at completion (W7.3).
-            state.CaptureV0ViewportAnchor(revision);
+            // Keep the first visible source line where it is across a reflow of the
+            // same source (width, typography), in both Compose and Source views.
+            state.CaptureViewportAnchor(revision);
             state.partialView.reset();
             state.layout.Invalidate();
             state.requestActive = false;
@@ -5544,10 +5544,18 @@ HRESULT RichTextEditor::UpdateCaretScroll() const
         const auto caretSource = state.document.GetSelection().caret;
         RETURN_IF_FAILED(
             state.layout.TrySourceCaret(caretSource, state.sourceCaretSite, state.CaretAffinityAt(caretSource, state.document._selectionEpoch), caret));
-        if (caret.y < state.scrollDip)
-            state.scrollDip = caret.y;
-        if (caret.y + caret.height > state.scrollDip + height)
-            state.scrollDip = caret.y + caret.height - height;
+        if (caret.height >= height)
+        {
+            if (caret.y >= state.scrollDip + height || caret.y + caret.height <= state.scrollDip)
+                state.scrollDip = caret.y;
+        }
+        else
+        {
+            if (caret.y < state.scrollDip)
+                state.scrollDip = caret.y;
+            if (caret.y + caret.height > state.scrollDip + height)
+                state.scrollDip = caret.y + caret.height - height;
+        }
         const float width    = std::max(0.0f, viewport.right - viewport.left);
         const bool reverse   = state.mode == RichText::ViewMode::Source && IsRightToLeft();
         const float visibleX = caret.x + (reverse ? state.horizontalScrollDip : -state.horizontalScrollDip);
@@ -8774,10 +8782,40 @@ bool RichTextEditor::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool ri
                 return true;
         }
         ClearTableCellRange();
+        bool revealCaret = true;
+        if (! ModifiersContainShift(modifiers))
+        {
+            const auto viewport  = TextViewport();
+            const float vpHeight = std::max(0.0f, viewport.bottom - viewport.top);
+            RichText::CaretGeometry caret{};
+            if (vpHeight > 0.0f &&
+                SUCCEEDED(
+                    _state->layout.TrySourceCaret(source, _state->sourceCaretSite, _state->CaretAffinityAt(source, _state->document._selectionEpoch), caret)) &&
+                caret.height > vpHeight * 0.45f && caret.y < _state->scrollDip + vpHeight && caret.y + caret.height > _state->scrollDip)
+                revealCaret = false;
+            else if (const auto document = GetAcknowledgedSemanticDocument(host))
+            {
+                // Native diagrams, images, and display equations report line-height
+                // carets anchored at their top/bottom edge. Clicking inside a visible
+                // object must not yank the viewport to an off-screen edge.
+                for (std::size_t i = 0u; i < document->Elements().size(); ++i)
+                {
+                    const auto role = document->Elements()[i].role;
+                    if (role != RichText::SemanticRole::Diagram && role != RichText::SemanticRole::Image && role != RichText::SemanticRole::Math)
+                        continue;
+                    if (const auto bounds = GetSemanticElementBounds(host, i);
+                        bounds && point.x >= bounds->left && point.x < bounds->right && point.y >= bounds->top && point.y < bounds->bottom)
+                    {
+                        revealCaret = false;
+                        break;
+                    }
+                }
+            }
+        }
         _state->document.SetSelection({ModifiersContainShift(modifiers) ? GetSelection().anchor : source, source});
         host.CaptureMouse(this);
         if (! lifetime.expired() && GetHost() == &host)
-            SelectionChanged();
+            SelectionChanged(true, false, true, revealCaret);
         return true;
     }
     catch (const std::bad_alloc&)
@@ -9421,6 +9459,8 @@ bool RichTextEditor::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool righ
                 {
                     _state->sourceCaretSite = RichText::MarkdownNoNode;
                     Changed(changed);
+                    if (! lifetime.expired() && GetHost() == &host)
+                        _state->revealCaret = false;
                 }
             }
             else
@@ -9510,12 +9550,11 @@ void RichTextEditor::OnBoundsChanged() noexcept
     const auto viewport           = TextViewport();
     if (_state->layoutWidth != std::max(1.0f, viewport.right - viewport.left))
     {
-        _state->CaptureV0ViewportAnchor(Revision());
+        _state->CaptureViewportAnchor(Revision());
         RetireLayout(true);
     }
     else
     {
-        _state->revealCaret = true;
         RequestContentPreparation(false);
     }
 }
