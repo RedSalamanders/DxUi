@@ -8,3 +8,5 @@
     with no capture held, and any call of `OnMouseUp` for the right button during one, now pass `MK_LBUTTON` in the
     modifiers while the left button is held, as the window host does. Without it the call ends the gesture, a header
     press included.
+  - A `Grid` that an embedded application destroys inside the request made as its gesture ends this way (the end of a
+    scroll thumb drag, or of a pan past the end) is no longer read afterwards.
