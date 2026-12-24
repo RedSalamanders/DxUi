@@ -616,8 +616,8 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
         for (int frame = 0; frame < 3; ++frame)
             scene.Frame();
         const char* const name = hovered == 0 ? "the picker hovered: its frame's hover lands"
-                                              : (hovered == 1 ? "its box hovered: the box's own hover moves and the frame follows it"
-                                                              : "its box focused: the box's own focus moves and the frame follows it");
+                                              : (hovered == 1 ? "its box hovered: the box's own hover lands and the frame with it"
+                                                              : "its box focused: the box's own focus lands and the frame with it");
         std::cout << "  [W5.4 reset] " << name << ": picker starts at the reset " << atReset << ", after three frames " << probe.probe.CountFor(*scene.picker)
                   << " (landings " << probe.probe.CountFor(*scene.picker, true) << "); box starts " << probe.probe.CountFor(*scene.box) << "; callbacks "
                   << scene.callbacks - callbacks << '\n';
@@ -629,20 +629,11 @@ inline void TestFrameLandings(GraphicsFixture& gpu)
             RequireQuietAfter(scene, 2u, name);
             continue;
         }
-        // The ComboBox moves its own field at a reset (not the picker's to land); the frame follows it and stops with it.
-        const DxUi::Detail::WorkCounterScope counted;
-        int pickerLast = -1, boxLast = -1;
-        for (int frame = 0; frame < 120; ++frame)
-        {
-            scene.Frame();
-            pickerLast = scene.Holds(scene.picker) ? frame : pickerLast;
-            boxLast    = scene.Holds(scene.box) ? frame : boxLast;
-        }
-        std::cout << "  [W5.4 landing] " << name << ": " << counted.Delta().frame.tickCalls << " tick(s); picker held to frame " << pickerLast
-                  << ", box held to frame " << boxLast << ", continuous " << scene.Continuous() << '\n';
-        Check(probe.probe.CountFor(*scene.box) >= 1u && pickerLast <= boxLast + 1 && ! scene.Continuous() && ! scene.Holds(scene.picker) &&
-                  ! scene.Holds(scene.box),
-              name);
+        // The ComboBox lands its own field at a reset (the look the reset takes away starts nothing); the frame lands with it.
+        Check(probe.probe.CountFor(*scene.box) == 0u && probe.probe.CountFor(*scene.box, true) >= 1u && probe.probe.CountFor(*scene.picker) == 0u,
+              "W5.4: the box hovered or focused at a reset: its look lands and nothing of the box or the picker starts");
+        RequireQuietAfter(scene, 2u, name);
+        Check(! scene.Holds(scene.box), "W5.4: the box is not scheduled after a reset");
     }
     {
         // Removed from a StackPanel whose layout transition is on: the panel paints the removed child's picture outside the

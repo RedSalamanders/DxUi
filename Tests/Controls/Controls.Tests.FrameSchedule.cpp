@@ -1039,10 +1039,11 @@ void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide()
 }
 
 // W5.4: a ComboBox whose field looks move (hover, focus, then the popup's open look; spring.micro, the default theme) and that
-// is then destroyed, taken out of its tree, hidden or disabled: its looks land, the host keeps nothing for it and ticks nothing
-// after (AddressSanitizer catches a box touched after its destruction). A later frame of the hover, focus and open motion repaints
-// the box alone, never the whole view, also while the popup is open (which makes the box's painted reach unbounded, W4.10) and for
-// a hover change made then: with the popup open, the box and the popup whose blurred pane reads the box's edge.
+// is then destroyed, taken out of its tree, hidden or disabled, or whose host resets its interaction state: its looks land, the
+// host keeps nothing for it and ticks nothing after (AddressSanitizer catches a box touched after its destruction). A later frame
+// of the hover, focus and open motion repaints the box alone, never the whole view, also while the popup is open (which makes the
+// box's painted reach unbounded, W4.10) and for a hover change made then: with the popup open, the box and the popup whose blurred
+// pane reads the box's edge.
 void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable()
 {
     enum class Action : uint8_t
@@ -1051,11 +1052,12 @@ void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable
         Detach,
         Hide,
         Disable,
+        Reset,
     };
     constexpr D2D1_RECT_F kBoxBounds{8.0f, 8.0f, 208.0f, 40.0f};
     // How far around the popup its shadow and its blurred pane's read extent reach, at most (W5.12).
     constexpr float kPopupReadReachDip = 24.0f;
-    for (const Action action : {Action::Destroy, Action::Detach, Action::Hide, Action::Disable})
+    for (const Action action : {Action::Destroy, Action::Detach, Action::Hide, Action::Disable, Action::Reset})
     {
         GraphicsFixture gpu;
         const auto pool = MakeSchedulePool(gpu);
@@ -1135,6 +1137,12 @@ void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable
                 break;
             case Action::Hide: combo->SetVisible(false); break;
             case Action::Disable: combo->SetEnabled(false); break;
+            case Action::Reset:
+                // The reset takes the box's focus, which closes its popup: the focus and open looks land with the hover look still
+                // fading from the pointer's leave above, and the box stays in its tree, shown and enabled.
+                view.Controls().ResetInteractionState();
+                Require(! combo->HasFocus() && ! combo->IsPopupOpen(), "the reset takes the box's focus and closes its popup");
+                break;
         }
         for (int frame = 0; frame < 32; ++frame)
         {
@@ -1142,10 +1150,12 @@ void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable
             RequireSucceeded(view.Prepare(320u, 240u), "a frame after the action");
         }
         Require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
-                "a box destroyed, taken out, hidden or disabled in flight asks for no frame");
+                "a box destroyed, taken out, hidden, disabled or reset in flight asks for no frame");
         // A new root's discovery tick, or the one tick that releases a landed block, aside.
+        std::cout << "    [W5.4] ComboBox looks in flight, action " << static_cast<int>(action) << ": " << after.Delta().frame.tickCalls
+                  << " tick(s) in the 32 frames after it\n";
         Require(after.Delta().frame.tickCalls <= (action == Action::Detach || action == Action::Hide ? 0u : 1u),
-                "a box destroyed, taken out, hidden or disabled in flight is not ticked");
+                "a box destroyed, taken out, hidden, disabled or reset in flight is not ticked");
         if (action == Action::Hide)
         {
             // Shown again: its looks have landed; the held request for its block's release is served once, then nothing.

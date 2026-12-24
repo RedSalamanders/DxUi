@@ -755,8 +755,11 @@ void ComboBox::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
+    // While the host resets its interaction state (it detaches, replaces its root, or ResetInteractionState runs) the look the
+    // reset takes from the box lands, and with it every other look of the box still in flight: such a box is at rest at once.
+    const bool resetting = host && ControlModelQueryAccess::IsResettingInteractionState(*host);
     // The Edit variant draws no open look.
-    const bool land = Detail::ColorChangeLandsAtOnce(host, *this) || (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
+    const bool land = resetting || Detail::ColorChangeLandsAtOnce(host, *this) || (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
     _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
@@ -775,7 +778,13 @@ void ComboBox::MoveMotion(MotionField field, bool on) noexcept
             _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint));
+    // At a reset the other looks land first. The paint that the changed look routes shows them at rest; one whose own look was
+    // already there routes it for them.
+    const bool othersLanded = resetting && _motion->ApplyFields([](const auto&... fields) noexcept { return (! fields.IsAtRest() || ...); });
+    if (resetting)
+        _motion->ApplyFields([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    if (! Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint) && othersLanded)
+        RouteAffects(Affects::Paint);
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 

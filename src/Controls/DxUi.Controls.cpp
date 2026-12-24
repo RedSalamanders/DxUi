@@ -9718,7 +9718,10 @@ void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
 void TagPickerHoverAccess::InnerHoverChanged(Control* parent, const ComboBox& box, ControlHost& host) noexcept
 {
     auto* const picker = dynamic_cast<TagPicker*>(parent);
-    if (picker && picker->_combo == &box && picker->GetHost() == &host && Detail::ColorChangeLandsAtOnce(&host, *picker))
+    // A change that lands is taken at once, as the picker's own (OnHoverChanged): while the host resets its interaction state the
+    // box's hover lands, and the frame lands with it, where a tick after the reset would start a fade.
+    if (picker && picker->_combo == &box && picker->GetHost() == &host &&
+        (ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::ColorChangeLandsAtOnce(&host, *picker)))
         picker->MoveFrameHover(picker->FrameHoverWanted());
 }
 

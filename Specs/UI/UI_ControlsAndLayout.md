@@ -573,7 +573,9 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     repaint as any repaint of the box. The text, caret, selection, placeholder, chevron, the
     text's inset and the popup do not move. In High Contrast focus, hover and open land at once. Under `Remove`,
     before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
-    hidden or leaving its host in flight lands.
+    hidden or leaving its host in flight lands. While the host resets its interaction state (it detaches, replaces its
+    root, or `ResetInteractionState` runs) the hover, focus or open look the reset takes from a box lands at once, with
+    every other look of that box still in flight; a box the reset takes nothing from finishes a fade it had started.
   - `TagPicker` frame: `spring.micro` ("TagPicker frame hover in", "TagPicker frame hover out", "TagPicker frame focus in",
     "TagPicker frame focus out"). The frame's fill and border move between the Edit field's resting looks; at rest they are
     the Edit style of the hover and focus as before. Its hover is one progress of the picker's own for the pointer over a tag,
@@ -597,8 +599,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
     hidden (itself or its `TabControl` page) it lands not hovered, since the host takes the hidden picker's and box's hover,
     so shown again its first frame shows the rest look and no stale hover moves away; in
     High Contrast focus (the box's) and hover land at once. While the host resets its interaction state the picker's
-    own hover lands; the inner box's hover and focus are the box's, which move at a reset as the `ComboBox` field's do, and the
-    frame follows them; a reset calls no callback. The hover's block is held only while it moves. The tags have no hover,
+    own hover lands; the inner box's hover and focus are the box's, which land at a reset as the `ComboBox` field's do, and the
+    frame lands with them; a reset calls no callback. The hover's block is held only while it moves. The tags have no hover,
     press or selection look: nothing of them moves.
   - `ComboBox` popup item highlight: `spring.micro` ("ComboBox popup item highlight in", "ComboBox popup item highlight
     out"). The row that gains the highlight (pointer or keys) fades its fill and text in and the row that loses it fades
