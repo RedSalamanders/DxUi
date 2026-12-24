@@ -467,7 +467,7 @@ then records and which becomes work of this plan or of its own.
   grey on a mid blue. It lasts for the time of the motion under `spring.micro`. Kept. To decide otherwise: change the
   text colour in one step at the middle of the motion, or fade the fill first and the text after it.
 
-- [ ] **D12 The one-virtualizer item (`W10.1`) closes on its memory series as measured, with no new `FX4` menu
+- [x] **D12 The one-virtualizer item (`W10.1`) closes on its memory series as measured, with no new `FX4` menu
   receipt.** From `W10.1`. Decided on 24 December 2026. Its gate asked for the memory series at the proof round: taken
   on `a0fe3fe6a` (Release, the embedded host, the trimmed sample of a shown `Grid`, one run on each adapter), 100,000
   rows against 1,000,000 and 1,000,000 lean. The library's tracked bytes are 123,650 against 124,066 (+0.34%) and
@@ -476,6 +476,8 @@ then records and which becomes work of this plan or of its own.
   -10.56% on WARP; in part 1 three runs of one variant already spread over 2.2%. Decided: the clause is read on the
   tracked bytes and on the heap's live bytes, private bytes are recorded and not judged, and the menu receipt is `T42`.
   To decide otherwise: several runs of each variant, or another clause.
+  - **Confirmed by the developer on 24 December 2026** ("Yes, close it", to "Close the row memory item W10.1 on its
+    figures as measured?"). The menu receipt stays `T42`.
 
 - [ ] **D13 What earlier work of part 2 kept as it is and never put to the developer.** Kept as built. Not decided on
   the night of 23 to 24 December 2026: gathered here on 24 December 2026 from the audit remediation record and from the
