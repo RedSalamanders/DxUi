@@ -7,7 +7,8 @@
 // rest asks the tick that frees the motion block: on an idle view (what fades is scrolled out of view, so the application sleeps
 // until its settle) that request is the first one the application hears of, and it may destroy the control there. The library
 // reads nothing of the control after it, which the sanitizer build proves. Each case runs in the Embedded suite, and alone with
-// --test-landing-drops <case|all|grid|combo> (a sanitizer report ends the process, so a case is read alone).
+// --test-landing-drops <case|all|grid|gesture|combo> (a sanitizer report ends the process, so a case is read alone).
+// The "gesture" cases are the same for the request made when a Grid's pointer gesture ends without its left release (W5.9).
 #include <functional>
 #include <iostream>
 #include <string>
@@ -255,7 +256,151 @@ inline void RunComboCase(GraphicsFixture& gpu, const ComboCase& test, ComboScene
           "an application that destroys the ComboBox in the request of a landing leaves nothing read of it");
 }
 
-// `name`: a case ("grid/hover-out/data-change"), "grid", "combo", "all", or "list" (the names alone). Returns 1 for none.
+// ---- The end of a Grid's pointer gesture (W5.9) ------------------------------------------------------------------------------
+// A gesture of an idle view ends without its left release, and the application destroys the Grid in the request that makes.
+struct GestureEnd
+{
+    GridRowGlideTests::GridDropper dropper;
+    size_t requests = 0u; // while the dropper is armed, or after it dropped the Grid
+    bool counting   = false;
+    static void Request(void* context) noexcept
+    {
+        auto& self = *static_cast<GestureEnd*>(context);
+        if (self.counting)
+            ++self.requests;
+        GridRowGlideTests::GridDropper::Request(&self.dropper);
+    }
+};
+
+struct GestureCase
+{
+    std::string name;
+    std::function<bool(GridRowGlideTests::GridView&)> begin; // whether the gesture is active
+    bool pan      = false;                                   // a touch contact: only the lost capture ends it
+    bool reduced  = false;                                   // reduced motion turned on before the end
+    bool requests = true;                                    // its end asks the application for something
+};
+
+struct GestureRoute
+{
+    std::string_view name;
+    void (*prepare)(GridRowGlideTests::GridView&); // before the watched call
+    void (*end)(GridRowGlideTests::GridView&);
+};
+inline constexpr D2D1_POINT_2F kGestureEndPoint{200.0f, 200.0f};
+inline constexpr GestureRoute kGestureRoutes[]{
+    {"capture-lost", [](GridRowGlideTests::GridView&) {}, [](GridRowGlideTests::GridView& view) { view.grid->OnCaptureLost(view.view.Controls()); }},
+    {"right-release",
+     [](GridRowGlideTests::GridView&) {},
+     [](GridRowGlideTests::GridView& view) { static_cast<void>(view.grid->OnMouseUp(view.view.Controls(), kGestureEndPoint, true, 0u)); }},
+    {"move-without-capture",
+     [](GridRowGlideTests::GridView& view) { view.view.Controls().ReleaseMouseCapture(); },
+     [](GridRowGlideTests::GridView& view) { static_cast<void>(view.grid->OnMouseMove(view.view.Controls(), kGestureEndPoint, 0u)); }},
+};
+
+inline void GesturePointer(GridRowGlideTests::GridView& view, DxUi::PointerAction action, D2D1_POINT_2F at, bool touch = false)
+{
+    DxUi::PointerEvent event{};
+    event.xPixels   = at.x;
+    event.yPixels   = at.y;
+    event.action    = action;
+    event.modifiers = MK_LBUTTON;
+    if (touch)
+        event.pointer = DxUi::PointerDetails{.device = DxUi::PointerDevice::Touch, .id = 1u};
+    static_cast<void>(view.view.DispatchPointer(event));
+}
+
+// A point in the thumb at the right (`vertical`) or bottom edge of the 640 x 480 Grid, found by its own hit test.
+[[nodiscard]] inline D2D1_POINT_2F FindGridThumb(const DxUi::Grid& grid, bool vertical)
+{
+    for (float along = 40.0f; along < 460.0f; along += 2.0f)
+    {
+        const D2D1_POINT_2F point = vertical ? D2D1::Point2F(634.0f, along) : D2D1::Point2F(along, 474.0f);
+        DxUi::Grid::GridDebugHitInfo hit{};
+        if (grid.DebugHitTestPoint(DxUi::PointDip{point.x, point.y}, hit) && hit.onScrollbarThumb)
+            return vertical ? D2D1::Point2F(point.x, along + 4.0f) : D2D1::Point2F(along + 4.0f, point.y);
+    }
+    Check(false, "gesture end: the Grid shows no scroll thumb");
+    return {};
+}
+
+inline const std::vector<GestureCase>& GestureCases()
+{
+    using View               = GridRowGlideTests::GridView;
+    using Action             = DxUi::PointerAction;
+    static const auto header = [](View& view, float from, float to)
+    {
+        GesturePointer(view, Action::Down, D2D1::Point2F(from, 14.0f));
+        if (to != from)
+            GesturePointer(view, Action::Move, D2D1::Point2F(to, 14.0f));
+        return view.grid->DebugGetPointerState();
+    };
+    static const auto thumb = [](View& view, bool vertical)
+    {
+        const D2D1_POINT_2F at = FindGridThumb(*view.grid, vertical);
+        GesturePointer(view, Action::Down, at);
+        GesturePointer(view, Action::Move, vertical ? D2D1::Point2F(at.x, at.y + 80.0f) : D2D1::Point2F(at.x + 80.0f, at.y));
+        const D2D1_POINT_2F after = FindGridThumb(*view.grid, vertical); // the thumb followed the pointer: the drag is active
+        return vertical ? after.y > at.y : after.x > at.x;
+    };
+    static const auto pan = [](View& view, float from, float to)
+    {
+        GesturePointer(view, Action::Down, D2D1::Point2F(200.0f, from), true);
+        GesturePointer(view, Action::Move, D2D1::Point2F(200.0f, (from + to) * 0.5f), true);
+        GesturePointer(view, Action::Move, D2D1::Point2F(200.0f, to), true);
+        const double offset = view.grid->DebugGetVerticalScrollOffsetDip();
+        return to > from ? offset < 0.0 : offset > 0.0;
+    };
+    static const std::vector<GestureCase> cases{
+        {.name = "column-resize", .begin = [](View& view) { return header(view, 298.0f, 338.0f).resizeActive; }},
+        {.name = "header-press", .begin = [](View& view) { return header(view, 150.0f, 150.0f).pressedHeaderActive; }},
+        {.name = "header-reorder", .begin = [](View& view) { return header(view, 150.0f, 500.0f).reorderActive; }},
+        {.name = "vertical-thumb", .begin = [](View& view) { return thumb(view, true); }},
+        {.name = "horizontal-thumb", .begin = [](View& view) { return thumb(view, false); }},
+        {.name = "vertical-thumb-reduced", .begin = [](View& view) { return thumb(view, true); }, .reduced = true},
+        {.name = "pan-in-range", .begin = [](View& view) { return pan(view, 300.0f, 200.0f); }, .pan = true, .requests = false},
+        {.name = "pan-past-the-end", .begin = [](View& view) { return pan(view, 200.0f, 320.0f); }, .pan = true},
+        {.name = "pan-past-the-end-reduced", .begin = [](View& view) { return pan(view, 200.0f, 320.0f); }, .pan = true, .reduced = true},
+    };
+    return cases;
+}
+
+inline void RunGestureCase(GraphicsFixture& gpu, const GestureCase& test, const GestureRoute& route, const std::string& name)
+{
+    using namespace GridRowGlideTests;
+    std::cout << name << ": " << std::flush;
+    Model model(40u);
+    model.columnWidth = 300.0f; // wider than the view: both scroll bars
+    GestureEnd watch;
+    DxUi::EmbeddedCallbacks callbacks{};
+    callbacks.requestPreparation = &GestureEnd::Request;
+    callbacks.context            = &watch;
+    GridView view(gpu, model, false, 640u, 480u, true, callbacks);
+    watch.dropper.root = view.root;
+    watch.dropper.grid = &view.grid;
+    const bool active  = test.begin(view);
+    if (test.reduced)
+        view.SetReducedMotion(true);
+    route.prepare(view);
+    view.Frame();
+    view.Settle();
+    const bool idle     = ! view.TickRequested(); // the application sleeps: the next request calls it at once
+    watch.counting      = true;
+    watch.dropper.armed = true;
+    route.end(view);
+    const bool inCall     = watch.dropper.dropped;
+    const size_t requests = watch.requests;
+    watch.counting        = false;
+    watch.dropper.armed   = false;
+    static_cast<void>(view.root->CompactChildren());
+    view.Frame();
+    std::cout << "active " << active << ", idle " << idle << ", requests " << requests << ", destroyed in the call " << inCall << std::endl;
+    Check(active && idle, "gesture end: the gesture is active on an idle view");
+    Check(inCall == test.requests && (requests != 0u) == test.requests,
+          "an application that destroys the Grid in the request of a gesture's end leaves nothing read of it");
+}
+
+// `name`: a case ("grid/hover-out/data-change"), "grid", "gesture", "combo", "all", or "list" (the names alone). Returns 1 for none.
 inline int Run(GraphicsFixture& gpu, std::string_view name)
 {
     constexpr std::string_view kGridScenes[]{"hover-in", "hover-out", "selection-in", "selection-out"};
@@ -280,6 +425,10 @@ inline int Run(GraphicsFixture& gpu, std::string_view name)
                 RunGridCase(gpu, test, static_cast<GridScene>(scene), id);
             });
         }
+    for (const GestureCase& test : GestureCases())
+        for (const GestureRoute& route : kGestureRoutes)
+            if (! test.pan || route.name == "capture-lost")
+                each("gesture/" + test.name + "/" + std::string(route.name), "gesture", [&](const std::string& id) { RunGestureCase(gpu, test, route, id); });
     for (const ComboCase& test : ComboCases())
         for (size_t scene = 0u; scene < std::size(kComboScenes); ++scene)
             if (! test.hovered || static_cast<ComboScene>(scene) >= ComboScene::FadeInView)

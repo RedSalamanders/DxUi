@@ -2812,7 +2812,8 @@ __declspec(noinline) static int RunFunctionalTests()
         Hr(gpu.Create(true), "Grid rows glide WARP device");
         return GridRowGlideTests::Run(gpu, __wargv[2]);
     }
-    // The application destroys a Grid or a ComboBox inside a landing, one case by name, "grid", "combo", "all" or "list" (WARP).
+    // The application destroys a Grid or a ComboBox inside a landing, or a Grid as its pointer gesture ends: one case by name,
+    // "grid", "gesture", "combo", "all" or "list" (WARP).
     if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-landing-drops")
     {
         GraphicsFixture gpu;
@@ -3421,6 +3422,7 @@ __declspec(noinline) static int RunFunctionalTests()
     GridRowGlideTests::RunAll(gpu);
     TreeReorderGlideTests::RunAll(gpu);
     static_cast<void>(LandingDropTests::Run(gpu, "grid"));
+    static_cast<void>(LandingDropTests::Run(gpu, "gesture"));
     static_cast<void>(LandingDropTests::Run(gpu, "combo"));
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();

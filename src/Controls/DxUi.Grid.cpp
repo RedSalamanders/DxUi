@@ -8740,12 +8740,18 @@ void Grid::OnCaptureLost(ControlHost& host)
 {
     if (ControlModelQueryAccess::IsResettingInteractionState(host))
         LandRowGlide(false); // W5.5, as OnMouseLeave
+    // The end of a pan and the thumb's fade ask for frames, where an embedded host's application may destroy the Grid.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     // A cancelled contact: no tap, and a pan springs back from any overscroll without a fling.
     static_cast<void>(FinishScrollPan(host, false));
+    if (lifetime.expired())
+        return;
     const bool hadDrag = _pointerGesture.IsActive();
     CancelPointerGesture();
     UpdateScrollbarHotState(HitInfo{});
     SyncScrollbarAnimation(host);
+    if (lifetime.expired())
+        return;
     if (hadDrag)
     {
         Invalidate(host);
@@ -9192,7 +9198,10 @@ void Grid::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
         // record and rebuilds the rectangles instead of building the whole window.
         NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
         const AttestedInvalidation declared(&host);
+        const std::weak_ptr<int> lifetime = GetLifetimeToken(); // an embedded host's application may destroy the Grid there
         Invalidate(host);
+        if (lifetime.expired())
+            return;
     }
     if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
     {
