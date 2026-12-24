@@ -1348,6 +1348,24 @@ struct PaintExtentAccess final
         return control._parent;
     }
     struct PaintingScope;
+    // Where a mark goes, in DIPs of the view: `rect` (the control's coordinates) under its effects and its ancestors', cut to
+    // their viewports and the view; through `world` where an ancestor declared no extent. False when the control is not shown.
+    [[nodiscard]] static bool PaintMarkPlace(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F& world, D2D1_RECT_F& rect) noexcept;
+    // The marks over the controls reported (ControlHost::_paintMarks). At a frame's start, after layout and before it takes its
+    // region: drops the marks whose control is gone, places the others again and marks the region full when one changed.
+    static void RefreshPaintMarks(ControlHost& host) noexcept;
+    // Draws them, last in the frame, from what the host keeps: it reads no control. The frame verifier's reference paint draws
+    // them too, unchanged, as the frame it is compared with did.
+    static void DrawPaintMarks(ControlHost& host) noexcept;
+    // Whether the paint under way changed what the marks show: a region frame then repaints the view whole.
+    [[nodiscard]] static bool PaintMarksChanged(const ControlHost& host) noexcept;
+    // A frame that is shown was painted whole: its marks are the ones on screen.
+    static void PaintMarksShown(ControlHost& host) noexcept;
+    // Tests: how many marks the last frame drew.
+    [[nodiscard]] static size_t PaintMarkCount(const ControlHost& host) noexcept;
+    // A paint of `control` ended: it is outside its bounds (`drawn`: the box of its shapes; `world`: the transform it painted
+    // under) or inside them (null).
+    static void NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world) noexcept;
     // For its lifetime the shapes noted are cut to `rectDip`: a control draws them under a clip of its own.
     class ShapeClipScope final
     {

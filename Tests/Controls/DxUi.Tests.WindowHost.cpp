@@ -8353,6 +8353,7 @@ void RunWindowHostTests()
     DXUI_RUN_TEST(TestPartialPresentWholeFrameAfterAnUnseenRelease);
     DXUI_RUN_TEST(TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect);
     DXUI_RUN_TEST(TestPartialPresentDeferredDamagePreservedAcrossRedrawSuppression);
+    DXUI_RUN_TEST(TestPartialPresentMarkOfAControlOutsideItsBounds);
     DXUI_RUN_TEST(TestPartialPresentVerifierReportsAVisibleChangeWithoutAnInvalidation);
     DXUI_RUN_TEST(TestPartialPresentRandomCellSequencesMatchAModel);
     DXUI_RUN_TEST(TestPartialPresentTwoHostsOnOneThreadKeepTheirOwnImages);

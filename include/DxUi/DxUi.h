@@ -9460,6 +9460,16 @@ private:
     bool _paintingLimitBounded      = false;
     const Control* _paintingControl = nullptr;
     D2D1_RECT_F _paintingLimitDip   = D2D1::RectF();
+#if defined(_DEBUG)
+    // Debug builds only: the controls that paint outside their bounds and the marks drawn over them (Diagnostics::paintBoundsMark;
+    // PaintExtentAccess, DxUi.cpp). Null until the first one.
+    struct PaintMarks;
+    struct PaintMarksDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(PaintMarks* marks) const noexcept;
+    };
+    std::unique_ptr<PaintMarks, PaintMarksDeleter> _paintMarks;
+#endif
     // Where a region paint that meets text drawn now makes the control drawing it paint again (W9.5), in device pixels of the
     // view: the ScrollPanel viewports and the clipping controls (kClipsText) the paint is inside, unbounded outside them. A
     // retained text layout's place on screen never reaches beyond it (TextLayoutCacheAccess).

@@ -1783,6 +1783,67 @@ void TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect()
     verifyMatchesCleanWhole("native disjoint clip-dependent cut fallback matches clean whole frame");
 }
 
+void TestPartialPresentMarkOfAControlOutsideItsBounds()
+{
+    using namespace DxUi;
+#if defined(_DEBUG)
+    constexpr bool kMarks = true;
+#else
+    constexpr bool kMarks = false;
+#endif
+    const bool previous    = Diagnostics::paintBoundsMark.exchange(true);
+    const auto restoreMark = wil::scope_exit([previous]() noexcept { Diagnostics::paintBoundsMark.store(previous); });
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    auto root         = std::make_unique<Panel>();
+    auto* const box   = root->AddChild<Checkbox>(L""); // no text: text outside its bounds would make the frames whole by itself
+    auto* const patch = root->AddChild<NativeCountedColorPatch>(D2D1::ColorF(0xD04020u), D2D1::ColorF(0x30A040u));
+    box->SetBounds(D2D1::RectF(100.0f, 60.0f, 100.0f, 60.0f));
+    patch->SetBounds(D2D1::RectF(200.0f, 120.0f, 300.0f, 170.0f));
+    window.Host().SetRoot(std::move(root));
+    const auto presentNow = [&]
+    {
+        const Detail::WorkCounterScope scope;
+        Require(AwaitFrameCreditForTest(window.Host()), "a frame credit");
+        Require(UpdateWindow(window.Hwnd()) != FALSE, "UpdateWindow presents");
+        window.PumpMessages();
+        return scope.Delta().frame;
+    };
+    const auto markPixels = [&]
+    {
+        WindowHostBitmapCapture actual{};
+        Require(window.Host().DebugCaptureBitmap(actual), "capture the window's picture");
+        size_t count = 0u;
+        for (size_t at = 0u; at + 4u <= actual.bgraPixels.size(); at += 4u)
+            count += actual.bgraPixels[at] == 0xFFu && actual.bgraPixels[at + 1u] == 0x00u && actual.bgraPixels[at + 2u] == 0xFFu ? 1u : 0u;
+        return count;
+    };
+    static_cast<void>(presentNow());
+    const size_t marked = markPixels();
+    Require((marked != 0u) == kMarks, "a Checkbox at 0 x 0 is marked in a Debug build's window only");
+
+    patch->Toggle(window.Host());
+    const auto still = presentNow();
+    Require(still.presentsPartial == 1u && still.presents == 1u, "a mark that does not change costs no whole frame");
+    Require(markPixels() == marked, "and its pixels stay");
+
+    box->SetBounds(D2D1::RectF(140.0f, 90.0f, 140.0f, 90.0f));
+    const auto moved = presentNow();
+    Require(moved.presents == 1u && (moved.presentsPartial == 0u) == kMarks, "a mark that moves presents a whole frame");
+    Require((markPixels() != 0u) == kMarks, "the mark follows");
+
+    box->SetBounds(D2D1::RectF(100.0f, 60.0f, 180.0f, 92.0f));
+    const auto gone = presentNow();
+    Require(gone.presents == 1u && (gone.presentsPartial == 0u) == kMarks, "a mark that goes presents a whole frame");
+    Require(markPixels() == 0u, "no pixel of it is left");
+
+    // A capture paints the change first and shows nothing: the window still gets its whole frame.
+    box->SetBounds(D2D1::RectF(100.0f, 60.0f, 100.0f, 60.0f));
+    Require((markPixels() != 0u) == kMarks, "a capture shows the new mark");
+    const auto shown = presentNow();
+    Require(shown.presents == 1u && (shown.presentsPartial == 0u) == kMarks, "the frame after the capture presents the new mark whole");
+}
+
 void TestPartialPresentDeferredDamagePreservedAcrossRedrawSuppression()
 {
     using namespace DxUi;

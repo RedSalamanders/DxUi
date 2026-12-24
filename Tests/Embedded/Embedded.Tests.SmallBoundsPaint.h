@@ -3,7 +3,7 @@
 // (Detail::kLibraryPaintReachDip, the margin every region frame grants a control around its bounds): a pixel drawn beyond it is
 // repainted by no region frame and stays on screen when the control moves or goes. Included once from Embedded.Tests.Embedded.cpp
 // after the reset model call tests; uses Check, Hr and StoppedTestClock from there. The Embedded suite runs RunAll, and alone
-// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|others]` (WARP,
+// `DxUi.EmbeddedTests.exe --test-small-bounds-paint [swatch|scene|textfield|combobox|report|reportcatalog|reportoracle|mark|others]` (WARP,
 // no window, 96 DPI so a DIP is a pixel).
 //
 // - swatch: a ColorSwatch alone in a 480 x 240 view, at bounds in the middle of the view of height 0, 2, 7, 8 and 40 DIP with
@@ -20,11 +20,15 @@
 //   outside its bounds; a Release build says nothing. report: one message at the paint where a Toggle starts to be outside, none
 //   until it was inside again. reportcatalog: no message from any row of the motion catalog at its usual bounds. reportoracle:
 //   at 0 x 0, 3 x 3 and 7 x 7 DIP every control reported draws pixels outside, and the controls the message misses are a fixed list.
+// - mark: a Debug build draws an outline and one line of text over each control reported (Diagnostics::paintBoundsMark, which
+//   this program turns off for every other test); it goes with its cause, follows a move or a scroll, costs no whole frame while
+//   it does not change, and there are 16 at most. A Release build draws none.
 // - others (a measure, not part of RunAll): each control of the motion catalog at bounds of 0 x 0, 3 x 3 and 7 x 7 DIP in the
 //   middle of the view: one line for each that draws outside its bounds grown by the reach.
 #include "Controls/DxUi.Internal.h"
 #include "Support.Tests.ControlMotionRows.h"
 #include "Support.Tests.FrameVerifier.h"
+#include "Support/WorkCounters.h"
 
 #include <algorithm>
 #include <cmath>
@@ -608,6 +612,234 @@ inline void TestCatalogAtUsualBoundsIsNotReported(GraphicsFixture& gpu)
     std::cout << "PASS no control at its usual bounds is reported\n";
 }
 
+// The marks drawn while one lives.
+class PaintMarksOn
+{
+public:
+    PaintMarksOn() noexcept : _previous(DxUi::Diagnostics::paintBoundsMark.exchange(true))
+    {
+    }
+    PaintMarksOn(const PaintMarksOn&)            = delete;
+    PaintMarksOn& operator=(const PaintMarksOn&) = delete;
+    PaintMarksOn(PaintMarksOn&&)                 = delete;
+    PaintMarksOn& operator=(PaintMarksOn&&)      = delete;
+    ~PaintMarksOn()
+    {
+        DxUi::Diagnostics::paintBoundsMark.store(_previous);
+    }
+
+private:
+    bool _previous;
+};
+
+[[nodiscard]] inline bool IsMarkPixel(const std::vector<uint8_t>& pixels, LONG x, LONG y) noexcept
+{
+    constexpr uint8_t kMagenta[4]{0xFFu, 0x00u, 0xFFu, 0xFFu}; // BGRA
+    return std::memcmp(&pixels[(static_cast<size_t>(y) * kViewWidth + static_cast<size_t>(x)) * 4u], kMagenta, 4u) == 0;
+}
+
+[[nodiscard]] inline size_t CountMarkPixels(const std::vector<uint8_t>& pixels) noexcept
+{
+    size_t count = 0u;
+    for (LONG y = 0; y < static_cast<LONG>(kViewHeight); ++y)
+        for (LONG x = 0; x < static_cast<LONG>(kViewWidth); ++x)
+            count += IsMarkPixel(pixels, x, y) ? 1u : 0u;
+    return count;
+}
+
+// Whether the 2 pixel outline around `inside` (whole DIPs) is all there, and the label's box under or above it.
+[[nodiscard]] inline bool HasMark(const std::vector<uint8_t>& pixels, RECT inside, bool labelBelow = true) noexcept
+{
+    for (LONG ring = 1; ring <= 2; ++ring)
+    {
+        for (LONG x = inside.left - ring; x < inside.right + ring; ++x)
+            if (! IsMarkPixel(pixels, x, inside.top - ring) || ! IsMarkPixel(pixels, x, inside.bottom + ring - 1))
+                return false;
+        for (LONG y = inside.top - ring; y < inside.bottom + ring; ++y)
+            if (! IsMarkPixel(pixels, inside.left - ring, y) || ! IsMarkPixel(pixels, inside.right + ring - 1, y))
+                return false;
+    }
+    // The label's own box, a pixel in from its corner, before its text starts.
+    return IsMarkPixel(pixels, inside.left - 1, labelBelow ? inside.bottom + 5 : inside.top - 6);
+}
+
+inline void TestMarkIsDrawnWhileOutside(GraphicsFixture& gpu)
+{
+    constexpr bool kMarks = kReportsPaintOutsideBounds;
+    const PaintReports reports;
+    const PaintMarksOn on;
+    const D2D1_RECT_F tiny  = D2D1::RectF(240.0f, 100.0f, 240.0f, 100.0f);
+    const D2D1_RECT_F usual = D2D1::RectF(240.0f, 100.0f, 400.0f, 136.0f);
+    // A Toggle at 0 x 0 draws (201,90)-(235,110), so its mark goes around (201,90)-(240,110).
+    constexpr RECT kMarked{201, 90, 240, 110};
+
+    struct Marked
+    {
+        explicit Marked(GraphicsFixture& fixture) : scene(fixture)
+        {
+            auto held = std::make_unique<DxUi::Panel>();
+            held->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+            root   = held.get();
+            other  = root->AddChild<DxUi::Button>(L"Other");
+            toggle = root->AddChild<DxUi::Toggle>(L"Motion");
+            other->SetBounds(D2D1::RectF(10.0f, 10.0f, 90.0f, 40.0f));
+            scene.View().Controls().SetRoot(std::move(held));
+        }
+        Marked(const Marked&)            = delete;
+        Marked& operator=(const Marked&) = delete;
+        Marked(Marked&&)                 = delete;
+        Marked& operator=(Marked&&)      = delete;
+        ~Marked()                        = default;
+        std::vector<uint8_t> Frames()
+        {
+            for (int frame = 0; frame < 3; ++frame)
+                scene.Frame();
+            return scene.Pixels();
+        }
+        SmallView scene;
+        DxUi::Panel* root    = nullptr;
+        DxUi::Button* other  = nullptr;
+        DxUi::Toggle* toggle = nullptr;
+    };
+
+    std::vector<uint8_t> plain;
+    {
+        DxUi::Diagnostics::paintBoundsMark.store(false);
+        Marked marked(gpu);
+        marked.toggle->SetBounds(tiny);
+        plain = marked.Frames();
+        DxUi::Diagnostics::paintBoundsMark.store(true);
+        Check(CountMarkPixels(plain) == 0u, "with the switch off no pixel of a mark is drawn");
+    }
+    {
+        Marked marked(gpu);
+        marked.toggle->SetBounds(tiny);
+        const std::vector<uint8_t> shown = marked.Frames();
+        std::cout << std::format("  [paint mark] a Toggle at 0 x 0 DIP: {} pixel(s) of the mark's colour\n", CountMarkPixels(shown));
+        Check((CountMarkPixels(shown) != 0u) == kMarks, "a Toggle at 0 x 0 is marked in a Debug build only");
+        Check(HasMark(shown, kMarked) == kMarks, "the mark's outline is around what the control drew and its bounds, its label under it");
+        Check(kMarks || shown == plain, "a Release build's picture is the one without the mark");
+        Check(shown == marked.scene.WholePixels(), "the marked picture equals a whole repaint of it");
+
+        // Another control changes: a region frame, the mark untouched.
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            marked.other->SetText(L"Changed");
+            const std::vector<uint8_t> after = marked.Frames();
+            const auto frame                 = work.Delta().frame;
+            Check(frame.paintRegionFull == 0u && frame.paintRegionRects != 0u, "with a mark in place a change of another control paints a region frame");
+            Check(CountMarkPixels(after) == CountMarkPixels(shown) && HasMark(after, kMarked) == kMarks, "the mark's pixels stay");
+            Check(after == marked.scene.WholePixels(), "the region frame equals a whole repaint");
+        }
+        // A region frame that crosses the label.
+        {
+            marked.other->SetBounds(D2D1::RectF(190.0f, 105.0f, 270.0f, 135.0f));
+            static_cast<void>(marked.Frames());
+            const DxUi::Detail::WorkCounterScope work;
+            marked.other->SetText(L"Again");
+            const std::vector<uint8_t> after = marked.Frames();
+            Check(work.Delta().frame.paintRegionFull == 0u, "a change of a control under the mark paints a region frame");
+            Check(HasMark(after, kMarked) == kMarks && after == marked.scene.WholePixels(), "the part of the mark inside the region is drawn again");
+        }
+        // Moved, still too small.
+        marked.toggle->SetBounds(D2D1::RectF(140.0f, 160.0f, 140.0f, 160.0f));
+        const std::vector<uint8_t> moved = marked.Frames();
+        Check(HasMark(moved, {101, 150, 140, 170}) == kMarks && ! HasMark(moved, kMarked), "the mark follows a control that moved");
+        Check(moved == marked.scene.WholePixels(), "after the move the view equals a whole repaint of it");
+        // No room below: the label goes above.
+        marked.toggle->SetBounds(D2D1::RectF(140.0f, 225.0f, 140.0f, 225.0f));
+        Check(HasMark(marked.Frames(), {101, 215, 140, 235}, false) == kMarks, "a mark at the view's bottom has its label above");
+    }
+    // Whatever takes the cause away takes the mark away, everywhere in the view.
+    const auto goes = [&](const char* what, auto&& change)
+    {
+        Marked marked(gpu);
+        marked.toggle->SetBounds(tiny);
+        Check((CountMarkPixels(marked.Frames()) != 0u) == kMarks, "the control is marked before its cause goes");
+        change(marked);
+        const std::vector<uint8_t> after = marked.Frames();
+        Check(CountMarkPixels(after) == 0u, what);
+        Check(after == marked.scene.WholePixels(), what);
+    };
+    goes("no pixel of the mark is left once the control has its usual size", [&](Marked& marked) { marked.toggle->SetBounds(usual); });
+    goes("no pixel of the mark is left once the control is hidden", [](Marked& marked) { marked.toggle->SetVisible(false); });
+    goes("no pixel of the mark is left once the control's parent is hidden", [](Marked& marked) { marked.root->SetVisible(false); });
+    goes("no pixel of the mark is left once the control is destroyed", [](Marked& marked) { marked.root->TakeChild(1u).reset(); });
+    goes("no pixel of the mark is left at the next frame after the switch is turned off",
+         [](Marked& marked)
+    {
+        DxUi::Diagnostics::paintBoundsMark.store(false);
+        marked.other->SetText(L"Changed");
+    });
+    DxUi::Diagnostics::paintBoundsMark.store(true);
+
+    // Under a viewport that scrolls: the mark follows, and goes when the control is scrolled out.
+    {
+        SmallView scene(gpu);
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        auto* const scroll = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 200.0f));
+        scroll->SetContentHeight(1000.0f);
+        scroll->AddChild<DxUi::Toggle>(L"Motion")->SetBounds(tiny);
+        scene.View().Controls().SetRoot(std::move(root));
+        const auto frames = [&](float offset)
+        {
+            scroll->SetScrollOffset(offset);
+            for (int frame = 0; frame < 60; ++frame)
+                scene.Frame();
+            return scene.Pixels();
+        };
+        Check(HasMark(frames(0.0f), kMarked) == kMarks, "a control inside a ScrollPanel is marked");
+        const std::vector<uint8_t> scrolled = frames(40.0f);
+        Check(HasMark(scrolled, {201, 50, 240, 70}) == kMarks && ! HasMark(scrolled, kMarked), "the mark scrolls with its control");
+        Check(scrolled == scene.WholePixels(), "after the scroll the view equals a whole repaint of it");
+        Check(CountMarkPixels(frames(400.0f)) == 0u, "no pixel of the mark is left once its control is scrolled out");
+        Check(HasMark(frames(0.0f), kMarked) == kMarks, "the mark is back once its control is scrolled in");
+    }
+    // Below a panel that declares no extent (an application's own class).
+    {
+        class PlainApplicationPanel final : public DxUi::Panel
+        {
+        public:
+            PlainApplicationPanel()                                        = default;
+            PlainApplicationPanel(const PlainApplicationPanel&)            = delete;
+            PlainApplicationPanel& operator=(const PlainApplicationPanel&) = delete;
+            PlainApplicationPanel(PlainApplicationPanel&&)                 = delete;
+            PlainApplicationPanel& operator=(PlainApplicationPanel&&)      = delete;
+            ~PlainApplicationPanel() override                              = default;
+        };
+        SmallView scene(gpu);
+        auto root = std::make_unique<PlainApplicationPanel>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        root->AddChild<DxUi::Toggle>(L"Motion")->SetBounds(tiny);
+        scene.View().Controls().SetRoot(std::move(root));
+        scene.Frame();
+        Check(HasMark(scene.Pixels(), kMarked) == kMarks, "a control below an undeclared panel is marked");
+    }
+    static_cast<void>(PaintReports::Take());
+    {
+        SmallView scene(gpu);
+        auto root = std::make_unique<DxUi::Panel>();
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kViewWidth), static_cast<float>(kViewHeight)));
+        for (int index = 0; index < 17; ++index)
+        {
+            const float x = 60.0f + 50.0f * static_cast<float>(index % 6);
+            const float y = 30.0f + 60.0f * static_cast<float>(index / 6);
+            root->AddChild<DxUi::Toggle>(L"Motion")->SetBounds(D2D1::RectF(x, y, x, y));
+        }
+        scene.View().Controls().SetRoot(std::move(root));
+        for (int frame = 0; frame < 3; ++frame)
+            scene.Frame();
+        const size_t told = PaintReports::Take().size();
+        Check(told == (kMarks ? 17u : 0u), "seventeen controls outside their bounds are seventeen reports");
+#if defined(_DEBUG)
+        Check(DxUi::PaintExtentAccess::PaintMarkCount(scene.View().Controls()) == 16u, "and sixteen marks");
+#endif
+    }
+    std::cout << "PASS a control that paints outside its bounds is marked in its view while it does\n";
+}
+
 // Each control of the motion catalog, once, with the name of the first row that makes it.
 [[nodiscard]] inline std::vector<std::pair<Maker, const char*>> CatalogMakers()
 {
@@ -741,6 +973,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestReportComesOnceUntilInside(gpu);
     TestCatalogAtUsualBoundsIsNotReported(gpu);
     TestReportsAgreeWithPixels(gpu);
+    TestMarkIsDrawnWhileOutside(gpu);
 }
 
 // One test by name, or "all"; 0 when it ran.
@@ -762,6 +995,8 @@ inline int Run(GraphicsFixture& gpu, std::wstring_view name)
         TestCatalogAtUsualBoundsIsNotReported(gpu);
     else if (name == L"reportoracle")
         TestReportsAgreeWithPixels(gpu);
+    else if (name == L"mark")
+        TestMarkIsDrawnWhileOutside(gpu);
     else if (name == L"others")
         MeasureOtherControls(gpu);
     else

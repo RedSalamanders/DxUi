@@ -3894,18 +3894,16 @@ namespace
 {
 thread_local const PaintExtentAccess::PaintingScope* t_paintingScope = nullptr; // the innermost one on this thread
 
-// What a control drew outside its bounds. `text` is the whole message.
-struct PaintOutsideReport final
-{
-    std::wstring text;
-};
-
 // The only place that knows where a report goes. It runs on the UI thread, inside the frame's paint, once the control's own
-// painting scope has put the host's state back: a sink finds the host as it is between two controls.
-void DeliverPaintOutsideReport(const PaintOutsideReport& report) noexcept
+// painting scope has put the host's state back: a sink finds the host as it is between two controls, and nothing is read
+// after it. `drawn`: what the control drew, in its parent's coordinates as its bounds are; `world`: the transform it painted
+// under, to the view's DIPs; `text`: the whole message.
+void DeliverPaintOutsideReport(
+    ControlHost& host, const Control& control, const D2D1_RECT_F& drawn, const D2D1_MATRIX_3X2_F& world, const std::wstring& text) noexcept
 {
-    Debug::Warning(L"{}", report.text);
-    OutputDebugStringW(report.text.c_str());
+    PaintExtentAccess::NotePaintMark(host, control, &drawn, world);
+    Debug::Warning(L"{}", text);
+    OutputDebugStringW(text.c_str());
     OutputDebugStringW(L"\n");
 }
 
@@ -4053,6 +4051,208 @@ PaintExtentAccess::ShapeClipScope::~ShapeClipScope()
     if (_painting)
         _painting->shapes.clip = _outer;
 }
+
+// The marks of one host. A place is what the last frame drew, or draws now: a change of one makes the frame whole.
+struct ControlHost::PaintMarks final
+{
+    static constexpr size_t kMost = 16u;
+    struct Mark final
+    {
+        const Control* control = nullptr;
+        std::weak_ptr<int> lifetime;
+        D2D1_RECT_F drawn{};
+        D2D1_MATRIX_3X2_F world{};
+        std::wstring label;
+        wil::com_ptr_nothrow<IDWriteTextLayout> layout; // of the label, made when it is first drawn
+        bool shown = false;
+        D2D1_RECT_F place{};
+    };
+    std::vector<Mark> marks;
+    bool on      = false; // the switch, as this frame's start read it
+    bool changed = false;
+};
+
+void ControlHost::PaintMarksDeleter::operator()(PaintMarks* marks) const noexcept
+{
+    delete marks;
+}
+
+bool PaintExtentAccess::PaintMarkPlace(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F& world, D2D1_RECT_F& rect) noexcept
+{
+    if (control._host != &host)
+        return false;
+    for (const Control* at = &control; at; at = at->_parent)
+        if (! at->_visible || (RenderEffectsAccess::Has(*at) && RenderEffectsAccess::Current(*at).opacity <= 0.0f))
+            return false;
+    D2D1_RECT_F mapped = rect;
+    RenderEffectsAccess::ApplyGeometry(control, false, mapped);
+    if (! MapToView(host, control._parent, false, mapped, true))
+        mapped = CutTo(TransformBox(world, rect), host.GetClientBoundsDip());
+    rect = mapped;
+    return ! IsEmptyExtent(rect);
+}
+
+namespace
+{
+// Places `mark` where its control is now; true when what is shown changed.
+template <typename Mark> bool PlaceMark(const ControlHost& host, Mark& mark, bool on) noexcept
+{
+    D2D1_RECT_F place = UnionRect(mark.control->GetBounds(), mark.drawn);
+    const bool shown  = on && PaintExtentAccess::PaintMarkPlace(host, *mark.control, mark.world, place);
+    const bool moved  = shown && std::memcmp(&place, &mark.place, sizeof(place)) != 0;
+    if (moved)
+        mark.place = place;
+    return std::exchange(mark.shown, shown) != shown || moved;
+}
+} // namespace
+
+void PaintExtentAccess::NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F& world) noexcept
+{
+    if (! host._paintMarks)
+    {
+        if (! drawn)
+            return;
+        host._paintMarks.reset(new ControlHost::PaintMarks());
+        host._paintMarks->on = Diagnostics::paintBoundsMark.load(std::memory_order_relaxed);
+    }
+    ControlHost::PaintMarks& held = *host._paintMarks;
+    auto mark                     = std::ranges::find(held.marks, &control, &ControlHost::PaintMarks::Mark::control);
+    if (! drawn)
+    {
+        if (mark == held.marks.end())
+            return;
+        held.changed = held.changed || mark->shown;
+        held.marks.erase(mark);
+        return;
+    }
+    if (mark == held.marks.end() || mark->lifetime.expired())
+    {
+        // Beyond the bound a control is reported as text only.
+        if (mark == held.marks.end() && held.marks.size() >= ControlHost::PaintMarks::kMost)
+            return;
+        const D2D1_RECT_F bounds = control._bounds;
+        const auto dip           = [](float value) { return std::format(L"{}", std::round(value * 10.0f) / 10.0f + 0.0f); };
+        ControlHost::PaintMarks::Mark made;
+        made.control  = &control;
+        made.lifetime = control._lifetimeToken;
+        made.label    = std::format(L"{} paints outside its bounds (bounds {} x {}, draws {} x {}). See the debugger output.",
+                                    ClassName(control),
+                                    dip(bounds.right - bounds.left),
+                                    dip(bounds.bottom - bounds.top),
+                                    dip(drawn->right - drawn->left),
+                                    dip(drawn->bottom - drawn->top));
+        if (mark == held.marks.end())
+            mark = held.marks.insert(mark, std::move(made));
+        else
+            *mark = std::move(made);
+    }
+    mark->drawn = *drawn;
+    mark->world = world;
+    if (PlaceMark(host, *mark, held.on))
+        held.changed = true;
+}
+
+void PaintExtentAccess::RefreshPaintMarks(ControlHost& host) noexcept
+{
+    if (! host._paintMarks)
+        return;
+    ControlHost::PaintMarks& held = *host._paintMarks;
+    held.on                       = Diagnostics::paintBoundsMark.load(std::memory_order_relaxed);
+    for (auto mark = held.marks.begin(); mark != held.marks.end();)
+    {
+        if (mark->lifetime.expired() || mark->control->_host != &host)
+        {
+            held.changed = held.changed || mark->shown;
+            mark         = held.marks.erase(mark);
+            continue;
+        }
+        if (PlaceMark(host, *mark, held.on))
+            held.changed = true;
+        ++mark;
+    }
+    if (held.changed)
+        MarkFull(host);
+}
+
+bool PaintExtentAccess::PaintMarksChanged(const ControlHost& host) noexcept
+{
+    return host._paintMarks && host._paintMarks->changed;
+}
+
+void PaintExtentAccess::PaintMarksShown(ControlHost& host) noexcept
+{
+    if (host._paintMarks)
+        host._paintMarks->changed = false;
+}
+
+size_t PaintExtentAccess::PaintMarkCount(const ControlHost& host) noexcept
+{
+    return host._paintMarks ? static_cast<size_t>(std::ranges::count(host._paintMarks->marks, true, &ControlHost::PaintMarks::Mark::shown)) : 0u;
+}
+
+void PaintExtentAccess::DrawPaintMarks(ControlHost& host) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! host._paintMarks || ! dc || ! host.GetWriteFactory())
+        return;
+    // One pair of colours in every theme, 6.7 to 1 between them, and at least 3 to 1 between the outline and a light or a dark page.
+    const D2D1_COLOR_F markColor = D2D1::ColorF(1.0f, 0.0f, 1.0f);
+    const D2D1_COLOR_F textColor = D2D1::ColorF(0.0f, 0.0f, 0.0f);
+    constexpr float kLeastDip    = 12.0f;
+    constexpr float kStrokeDip   = 2.0f;
+    constexpr float kPaddingDip  = 4.0f;
+    const D2D1_RECT_F view       = host.GetClientBoundsDip();
+    for (ControlHost::PaintMarks::Mark& mark : host._paintMarks->marks)
+    {
+        if (! mark.shown)
+            continue;
+        ID2D1SolidColorBrush* const brush = host.GetSolidBrush(markColor);
+        if (! brush)
+            return;
+        const float growX         = (std::max)(0.0f, kLeastDip - (mark.place.right - mark.place.left)) * 0.5f;
+        const float growY         = (std::max)(0.0f, kLeastDip - (mark.place.bottom - mark.place.top)) * 0.5f;
+        const D2D1_RECT_F outline = InflateRect(mark.place, growX + kStrokeDip * 0.5f, growY + kStrokeDip * 0.5f);
+        dc->DrawRectangle(outline, brush, kStrokeDip);
+        if (! mark.layout)
+        {
+            wil::com_ptr_nothrow<IDWriteTextFormat> format;
+            if (FAILED(CountedCreateTextFormat(host.GetWriteFactory(),
+                                               L"Segoe UI",
+                                               nullptr,
+                                               DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL,
+                                               DWRITE_FONT_STRETCH_NORMAL,
+                                               12.0f,
+                                               L"en-us",
+                                               format.put())) ||
+                FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
+                FAILED(CountedCreateTextLayout(
+                    host.GetWriteFactory(), mark.label.data(), static_cast<UINT32>(mark.label.size()), format.get(), 0.0f, 0.0f, mark.layout.put())))
+            {
+                mark.layout.reset();
+                continue;
+            }
+        }
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(mark.layout->GetMetrics(&metrics)))
+            continue;
+        // One line under the outline, above it where there is no room below, and inside the view.
+        const float width     = (std::min)(std::ceil(metrics.width) + 2.0f * kPaddingDip, view.right);
+        const float height    = std::ceil(metrics.height) + 2.0f;
+        const float below     = outline.bottom + kStrokeDip * 0.5f;
+        const float above     = outline.top - kStrokeDip * 0.5f - height;
+        const float left      = (std::max)(0.0f, (std::min)(outline.left - kStrokeDip * 0.5f, view.right - width));
+        const float top       = below + height <= view.bottom ? below : above >= 0.0f ? above : (std::max)(0.0f, view.bottom - height);
+        const D2D1_RECT_F box = D2D1::RectF(left, top, left + width, top + height);
+        dc->FillRectangle(box, brush);
+        if (ID2D1SolidColorBrush* const ink = host.GetSolidBrush(textColor))
+        {
+            dc->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->DrawTextLayout(D2D1::Point2F(left + kPaddingDip, top + 1.0f), mark.layout.get(), ink);
+            dc->PopAxisAlignedClip();
+        }
+    }
+}
 #endif
 
 PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept : PaintingScope(paintingHost, control, nullptr)
@@ -4159,6 +4359,8 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
 #if defined(_DEBUG)
     t_paintingScope           = shapes.outer;
     bool tellShapesOutside    = false;
+    bool shapesNoted          = false;
+    bool shapesOutside        = false;
     const bool textOutside    = host._paintingInkEscaped;
     const D2D1_RECT_F allowed = host._paintingLimitDip;
     // The frame verifier's reference paint reports nothing and clears nothing: it is no paint of the application.
@@ -4176,6 +4378,8 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
             outside = drawn.left * scale < std::floor(held.left * scale) - kRounding || drawn.top * scale < std::floor(held.top * scale) - kRounding ||
                       drawn.right * scale > std::ceil(held.right * scale) + kRounding || drawn.bottom * scale > std::ceil(held.bottom * scale) + kRounding;
         }
+        shapesNoted          = true;
+        shapesOutside        = outside;
         tellShapesOutside    = outside && (control->_paintFlags & kShapesOutside) == 0u;
         control->_paintFlags = static_cast<uint8_t>(outside ? (control->_paintFlags | kShapesOutside) : (control->_paintFlags & ~kShapesOutside));
     }
@@ -4193,8 +4397,10 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
     {
         // As Debug::Write: an unexpected formatting exception keeps the original throw for the fatal report.
         const Failure::Scope failureScope;
-        DeliverPaintOutsideReport({PaintOutsideText(*control, allowed, shapes.drawn, textOutside)});
+        DeliverPaintOutsideReport(host, *control, shapes.drawn, shapes.world, PaintOutsideText(*control, allowed, shapes.drawn, textOutside));
     }
+    else if (shapesNoted && host._paintMarks)
+        NotePaintMark(host, *control, shapesOutside ? &shapes.drawn : nullptr, shapes.world);
 #endif
 }
 
@@ -5389,7 +5595,11 @@ void Control::PropagateHost(ControlHost* host) noexcept
     else
         _paintKind = static_cast<uint8_t>(PaintKind::Unresolved);
     // W5.4: not yet painted on the host it joins, so a state set before its first paint there lands at once.
-    _paintFlags  = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kPainted);
+    _paintFlags = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kPainted);
+#if defined(_DEBUG)
+    // Outside its bounds on the host it joins too, it is reported and marked there.
+    _paintFlags = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kShapesOutside);
+#endif
     _host        = host;
     move.arrived = true;
     // W6.3: a queued invalidation belonged to the previous host (the eager InvalidateMeasure below replaces it), and work

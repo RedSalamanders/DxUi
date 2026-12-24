@@ -4819,5 +4819,7 @@ static bool RegisterEmbeddedFatalCases() noexcept
 }
 // Routed before main runs, so that Embedded.Tests.BenchmarkMain.h, a fingerprinted benchmark input, stays as it is.
 const bool g_failureReportsRouted = (DxUiTestFailureReports::RouteAwayFromDialogs(), RegisterEmbeddedFatalCases());
+// The tests lay controls out tiny on purpose and compare pictures: a Debug build marks none of them but where a test asks for it.
+const bool g_paintBoundsMarkOff = (DxUi::Diagnostics::paintBoundsMark.store(false), true);
 
 #include "Embedded.Tests.BenchmarkMain.h"

@@ -1,3 +1,4 @@
+#include <DxUi/Diagnostics.h>
 #include <DxUi/FrameRuntime.h>
 #include <cstdio>
 #include <limits>
@@ -57,6 +58,7 @@ __declspec(noinline) int ProbeAddressSanitizer()
 } // namespace
 int main(int argc, char** argv)
 {
+    DxUi::Diagnostics::paintBoundsMark.store(false); // controls laid out tiny on purpose, and pictures compared
     DxUiTestFailureReports::RouteAwayFromDialogs();
     if (const auto child = DxUiFailureTests::RunFailureChild(argc, argv); child >= 0)
         return child;

@@ -10289,6 +10289,9 @@ try
     });
     // The region this frame repaints, taken now (after layout, whose moves joined it); invalidations from here on belong to the
     // next frame. A frame that presents nothing leaves the next one whole.
+#if defined(_DEBUG)
+    PaintExtentAccess::RefreshPaintMarks(*this); // a mark that moved or went makes the region the whole view
+#endif
     // A rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
     PaintExtentAccess::GrowRegionForClipDependentDraws(*this);
     const PaintRegion region = _paintRegion;
@@ -10477,6 +10480,9 @@ try
             {
                 _tooltipLayer.Paint(*this);
             }
+#if defined(_DEBUG)
+            PaintExtentAccess::DrawPaintMarks(*this);
+#endif
             return treeStillCurrent();
         };
         const auto abortFrame = [&]() noexcept
@@ -10512,6 +10518,10 @@ try
                 pixelsPainted += static_cast<uint64_t>(rect.right - rect.left) * static_cast<uint64_t>(rect.bottom - rect.top);
                 if (_paintInkEscapedNew || _paintClipDependentCut)
                     break;
+#if defined(_DEBUG)
+                if (PaintExtentAccess::PaintMarksChanged(*this))
+                    break;
+#endif
             }
             // Text that newly escaped its control's extent may reach outside the region: the frame repaints and presents whole.
             if (_paintInkEscapedNew)
@@ -10525,6 +10535,11 @@ try
                 paintedWhole = true;
                 ++Detail::Work().frame.wholeFramesClipDependent;
             }
+#if defined(_DEBUG)
+            // The paint added, removed or moved a mark, which lies anywhere: whole, counted under no reason of a Release build.
+            else if (PaintExtentAccess::PaintMarksChanged(*this))
+                paintedWhole = true;
+#endif
         }
         if (paintedWhole)
         {
@@ -10536,6 +10551,11 @@ try
                 return;
             }
             pixelsPainted += static_cast<uint64_t>(_widthPx) * _heightPx;
+#if defined(_DEBUG)
+            // A capture shows nothing: the window still owes the change a whole frame.
+            if (! captureOnly)
+                PaintExtentAccess::PaintMarksShown(*this);
+#endif
         }
         Detail::Work().frame.pixelsPainted += pixelsPainted;
         SurfaceBackdropAccess::EndFrame(*this); // W5.12: released once no blurred pane is left on the surface

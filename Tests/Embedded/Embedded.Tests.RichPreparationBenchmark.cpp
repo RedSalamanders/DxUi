@@ -2,6 +2,7 @@
 #include "FailureHost.h"
 int main()
 {
+    DxUi::Diagnostics::paintBoundsMark.store(false); // controls laid out tiny on purpose, and pictures compared
     DxUiSample::FailureHost::Host host;
     if (FAILED(host.StartBesideExecutable()))
         return 1;

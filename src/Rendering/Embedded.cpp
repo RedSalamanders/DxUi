@@ -1256,6 +1256,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         // W4.10: the paint region this preparation repaints, taken now (after layout, whose moves joined it); invalidations from
         // here on belong to the next preparation. One that does not complete leaves the next one a whole repaint.
         // W4.9: a rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
+#if defined(_DEBUG)
+        PaintExtentAccess::RefreshPaintMarks(_host); // a mark that moved or went makes the region the whole view
+#endif
         PaintExtentAccess::GrowRegionForClipDependentDraws(_host);
         ControlHost::PaintRegion region = _host._paintRegion;
         _host._paintRegion              = ControlHost::PaintRegion{.rects = {}, .count = 0u, .full = false};
@@ -1330,6 +1333,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 if (! treeStillCurrent())
                     return false;
             }
+#if defined(_DEBUG)
+            PaintExtentAccess::DrawPaintMarks(_host);
+#endif
             return true;
         };
         const D2D1_RECT_F surfaceDip = D2D1::RectF(0.0f, 0.0f, float(width) * 96.0f / dpi, float(height) * 96.0f / dpi);
@@ -1355,10 +1361,18 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 ++Detail::Work().frame.paintRegionRects;
                 if (_host._paintInkEscapedNew || _host._paintClipDependentCut)
                     break;
+#if defined(_DEBUG)
+                if (PaintExtentAccess::PaintMarksChanged(_host))
+                    break;
+#endif
             }
             // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
             // clip-dependent drawing (W4.9): the surface repaints whole.
             paintedWhole = _host._paintInkEscapedNew || _host._paintClipDependentCut;
+#if defined(_DEBUG)
+            // The paint added, removed or moved a mark, which lies anywhere in the view.
+            paintedWhole = paintedWhole || PaintExtentAccess::PaintMarksChanged(_host);
+#endif
         }
         if (paintedWhole)
         {
@@ -1368,6 +1382,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 return E_ABORT;
             pixelsPainted += uint64_t(width) * height;
             ++Detail::Work().frame.paintRegionFull;
+#if defined(_DEBUG)
+            PaintExtentAccess::PaintMarksShown(_host);
+#endif
         }
         SurfaceBackdropAccess::EndFrame(_host); // W5.12: released once no blurred pane is left on the surface
         _host.EndTransitionBrushFrame(paintedWhole);
