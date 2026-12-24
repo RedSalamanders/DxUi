@@ -153,6 +153,8 @@ needs slice 7; `W5.11` needs `W5.9` and `W5.6`. Two items that edit the same sou
         23 December 2026, while the developer was away, to confirm (`D8` of `MotionTestGapsFollowUp_2026-12-23.md`):
         the scroll layer is not added on that receipt. `W5.10` names this slice among its needs: whether independent
         scrolling justifies the layer on other grounds is decided when this plan runs.
+        The developer answered `D8` on 24 December 2026 ("Build it later"): the scroll rectangle is built under its own
+        plan, [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md); that answer adds no scroll layer.
 
     Popup material on a layer is NOT decided. Measured on 13 December 2026 on 64 cases: no case within 1 level, 123 to
     3,383 pixels 2 levels off per case, up to 6 pixels 3 or more, largest 6 levels, 12 to 89 opaque pixels differing

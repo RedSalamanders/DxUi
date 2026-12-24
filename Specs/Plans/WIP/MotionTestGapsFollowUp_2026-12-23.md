@@ -8,8 +8,9 @@ never shown able to fail, cases no test reaches, the same test on a native windo
 counts. Closing each on the branch kept moving its close. They are logged here instead, 53 items, so that none is lost.
 None is started. It also lists, as `D1` to `D12`, what the conductor decided on the night of 23 to 24 December 2026
 while the developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"):
-each is "kept as built" (`D12`: closed as measured) and waits for the developer's word; `D13` gathers what earlier work
-kept as it is and never put to the developer. A ticked item is done or confirmed; an unticked item is not.
+each is "kept as built" (`D12`: closed as measured) and waits for the developer's word, which the item records once
+given (`D8` was answered on 24 December 2026); `D13` gathers what earlier work kept as it is and never put to the
+developer. A ticked item is done or confirmed; an unticked item is not.
 
 - **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
   the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
@@ -381,8 +382,8 @@ that stay are in the plan of older faults (`F26` to `F32`).
 ## Decisions taken without the developer, to confirm
 
 Each was an open question of the part 2 plan. Each is answered "kept as built", so that nothing an application sees
-changed that night; a tick here is the developer's confirmation, and another answer becomes work of this plan or of its
-own.
+changed that night. A tick here is the developer's word on the item: a confirmation, or another answer, which the item
+then records and which becomes work of this plan or of its own.
 
 - [ ] **D1 A reset of the interaction state lets a `ComboBox`'s hover and focus looks fade.** Kept as built. From
   `W5.4`, the `ComboBox`'s field looks. As recorded: Not corrected: at a reset of the interaction state with the inner
@@ -434,7 +435,7 @@ own.
   go on under `Reduce`. As recorded: Open, a choice of the conductor told to the developer: a removed child that
   nothing covers (the last one) could fade under `Reduce`. It needs a rule for "nothing covers the picture"; a true
   cross-fade for every removal needs the pictures drawn above the children.
-- [ ] **D8 The scroll item (`W0.10`) closes with no scroll-specific work.** The judged run of 23 December 2026 (21:06,
+- [x] **D8 The scroll item (`W0.10`) closes with no scroll-specific work.** The judged run of 23 December 2026 (21:06,
   the 120 Hz display, five runs of about 1,192 refreshes for each way) gives 0 missed frames in every run for no way:
   with `HwndSwapChain`, a whole repaint misses 2, 2, 2, 3, 3 and the scroll rectangle 2, 1, 2, 0, 0; with
   `CompositionSwapChain`, a whole repaint 1, 1, 3, 1, 0, the scroll rectangle 0, 0, 1, 0, 0 and a layer 3, 1, 0, 1, 0.
@@ -444,6 +445,10 @@ own.
   decide otherwise: the prototype's band path is on the branch `pm/w0-10-onscreen` (`cbd771a3d`) and would be ported
   onto the code of part 2 (size M, with a review). The receipt is in the measurement root under
   `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
+  - **Answered by the developer on 24 December 2026: "Build it later".** `W0.10` stays closed in part 2 as measured,
+    with nothing scroll-specific built there. The scroll rectangle is built after the merge, under its own plan,
+    [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md), at medium priority. The scroll layer stays with the
+    compositor plan. This item is ticked as answered, not as confirmed.
 - [ ] **D9 The colour pairs test accepts a pair that sits on its threshold.** From `W5.14`, the hovered field's text
   colour in High Contrast. With that colour, one pair of the colour pairs test (the `TagPicker` field border, in the
   test's black High Contrast theme) measures within the margin (0.0005) of the threshold (0.02) between the two colour

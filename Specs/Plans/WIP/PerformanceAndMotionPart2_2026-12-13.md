@@ -195,6 +195,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
       nor scroll layers. `W4.9`'s third gate clause (`G6`, 0 missed frames) is reached by no way on this machine: it is
       recorded as measured, not reached. The item closes on that decision; the prototype stays on its branch
       `pm/w0-10-onscreen`, should the developer decide otherwise.
+    - **Answered by the developer on 24 December 2026** ("Build it later", to "Close the scroll item W0.10 with no
+      scroll-specific work built?"): the item stays closed here as measured, and the scroll rectangle is built after
+      the merge of this branch, under its own plan, [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md). The
+      scroll layer is not part of that answer.
     - The receipt, its 123 raw reports and the run's log are in the measurement root under
       `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
 
@@ -2939,6 +2943,8 @@ and the tab drag picture. Two items that edit the same source file do not run at
     scroll-specific work is built. the rule counts area, not what the rest costs. Here the rest is a `Tree` of 26 rows,
     painted at every scroll frame of its neighbour. A scroll that moves pixels instead of repainting them is `W0.10`'s
     subject and would change this first.
+    The developer decided on 24 December 2026 that it is built after the merge
+    ([ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md)).
 - [x] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
   - Where the two figures come from (read on 19 December 2026): the figure is the retained bytes of the `Grid`'s
@@ -6510,7 +6516,7 @@ item still leaves open and where its implementation differs from its text.
 
 | Item | Left open or different | Closes with |
 | --- | --- | --- |
-| `W0.10` | No way reaches `G6` (0 missed frames); no scroll-specific work is built. | `D8` |
+| `W0.10` | No way reaches `G6` (0 missed frames); the scroll rectangle comes later. | `D8`; its own plan |
 | `W5.4` | Tests, pictures, four decisions. | `T1`-`T7`, `T35`, `T36`, `T38`, `T39`, `T44`; `D1`, `D2`, `D4`, `D11` |
 | `W5.5` | Deferred tests; a look on screen; one decision. | `T8`-`T10`, `T37`, `T41`; `D3` |
 | `W5.6` | The bytes of the snapshots. | the compositor plan |
@@ -6529,4 +6535,5 @@ developer was away and that waits for the developer's word; `F` names items of t
 decision names them, and the limits their own rows state stay as stated. Two kinds of points that this plan held
 outside its items are in those plans too since 24 December 2026: the read after a capture release, seen while this plan
 was reconciled with the audit record (`F28`), and what earlier work kept as it is and never put to the developer
-(`D13`).
+(`D13`). `D8` was answered by the developer on 24 December 2026 ("Build it later"): the scroll rectangle is built after
+the merge, under its own plan, [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md).
