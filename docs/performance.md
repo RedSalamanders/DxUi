@@ -305,7 +305,9 @@ memory per phase; it also lists every retained cache with its entries and reside
 machine, CPU, OS, WARP binary version, active power policy, native architecture and configuration make the comparison
 auditable. The fixture fingerprint covers the minimal benchmark entry (`Embedded.Tests.BenchmarkMain.h`), benchmark, shared
 sample scene and graphics helper; receipts declare `workloadOwner: DxUi`. Functional tests run in a separate
-non-inlined function so their stack frame is not part of benchmark entry. Changes to those inputs invalidate earlier fixture comparisons, so measure a fresh baseline with the final harness on the previous implementation before comparing a candidate. `-SkipBuild` is recorded; the caller is responsible for matching existing binaries to the recorded sources.
+non-inlined function so their stack frame is not part of benchmark entry. A Debug run of the paired benchmark executable draws
+the [marks of controls outside their bounds](layout.md#a-control-smaller-than-what-it-draws); the test program turns them off.
+Changes to those inputs invalidate earlier fixture comparisons, so measure a fresh baseline with the final harness on the previous implementation before comparing a candidate. `-SkipBuild` is recorded; the caller is responsible for matching existing binaries to the recorded sources.
 
 FPS includes target clear and a blocking readback of one pixel into a reusable staging texture, ensuring submitted
 work has completed. It excludes PNG encoding, statistics serialization and process-memory sampling. This readback

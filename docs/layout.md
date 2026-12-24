@@ -112,34 +112,47 @@ extents or incompatible numeric limits fail before any bounds callback. `Measure
 
 ## A control smaller than what it draws
 
-Give a control the size it needs, or hide it with `SetVisible(false)`. Some parts keep a fixed size whatever the bounds: a
-`Toggle`'s track, a `Checkbox`'s box, a `RadioButton`'s ring. Laid out at 0 by 0 or a few DIP, such a
-control paints outside its bounds, over its neighbours, and the part outside can stay on screen when the control changes,
-moves or goes ([the rule](../Specs/UI/UI_ControlsAndLayout.md#controls-smaller-than-what-they-draw)).
+Give a control the size it needs, or hide it with `SetVisible(false)`. Some parts keep a fixed size whatever the
+bounds: a `Toggle`'s track, a `Checkbox`'s box, a `RadioButton`'s ring. Laid out at 0 by 0 or a few DIP, such a control
+paints outside its bounds, over its neighbours. When only shapes are outside, that part can stay on screen when the
+control changes, moves or goes. When its text is outside too, every change of the control repaints the whole view,
+which is slow ([the rule](../Specs/UI/UI_ControlsAndLayout.md#controls-smaller-than-what-they-draw)).
 
-With a Debug build of DxUi you see it in the window: a magenta outline around the control's bounds and what it drew, with
-one line of text such as `DxUi::Toggle paints outside its bounds (bounds 0 x 0, draws 34 x 20). See the debugger output.`
-The whole message is in the debugger's output window and in `DxUi::Diagnostics::sink` (level `warning`) when you set one. It
-names the control, its parents and its automation id, says how far it paints past each side, and gives a size to give it:
+With a Debug build of DxUi you see it in the window: a magenta outline around the control's bounds and what it drew,
+with one line of text such as `DxUi::Toggle: bounds 0 x 0, draws 34 x 20 (paints outside its bounds; see the debugger
+output)`. A narrow view cuts the end of the line. The whole message is in the debugger's output window and in
+`DxUi::Diagnostics::sink` (level `warning`) when you set one. It names the control, its parents and its automation id,
+says how far it paints past each side, and gives a size to give it:
 
 ```text
 DxUi: a control paints outside its bounds.
 Control: DxUi::Toggle "Motion" (automation id motion-toggle), child 0 of DxUi::Panel.
 Its bounds: left 240, top 100, 0 x 0 DIP. The library allows it 3 DIP around them.
 It drew: left 201, top 90, 34 x 20 DIP, which goes past its bounds by 39 DIP on the left, 10 DIP above, 10 DIP below. Its text goes outside too.
+Why it matters: it paints over its neighbours, and every change of it repaints the whole view, which is slow.
 ```
 
-The size it gives is where the control's own shapes fit; its text may need more, so prefer the size the control measures. The
-message comes once, until the control paints inside its bounds again; the mark goes at that paint, and when the control is
-hidden or removed. The mark takes no focus or input and is not in the UI Automation tree; at most 16 controls of a window are
-marked. Your sink runs inside the paint: record the text and return, and change no control there.
+The size it gives is where the control's own shapes fit; its text may need more, so prefer the size the control
+measures. The message comes once; it comes again only when you gave the control other bounds, it painted inside them
+and it is outside again. A control outside only while the pointer is over it is reported at the first hover, and marked
+at each. The mark goes when the control paints inside its bounds, is hidden or is removed. It takes no focus or input
+and is not in the UI Automation tree; at most 16 controls of a window are marked at a time. Your sink runs inside the
+paint: record the text and return, and change no control there.
 
 A program that compares pictures of a Debug build turns the marks off at its start; the messages still come:
 
 ```cpp
 #include <DxUi/Diagnostics.h>
-DxUi::Diagnostics::paintBoundsMark = false; // the whole process; read at each host's next frame
+DxUi::Diagnostics::paintBoundsMark = false; // this module; read at each host's next frame
 ```
+
+The switch belongs to the executable or DLL that links DxUi: when both an application and its plug-in DLL link the
+library, each sets its own.
+
+What a mark does not show: no control is marked while the `PageHost` above it moves from a page to another (the marks
+are back once the page has landed); a control that glides to a new place in a panel has its mark at the final place;
+content on a compositor layer is drawn above a mark; the numbers of the line are those of the last message; and a mark
+stays when your own panel, of a class that declares no extent, stops painting a child without hiding it.
 
 No message is not a proof: it does not see a `Tree`, a `ComboBox` or a `TabControl`, text alone, or your own subclass of a
 library control unless its constructor calls `DeclarePaintOverhang()`. A Release build draws and says nothing.

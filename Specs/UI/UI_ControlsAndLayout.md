@@ -1456,28 +1456,43 @@ checked.
 
 ### Controls smaller than what they draw
 
-A library control laid out smaller than what it draws is promised nothing: its parts keep their fixed sizes (a `Toggle`'s
-track, a `Checkbox`'s box, a `RadioButton`'s ring), so it may paint outside its bounds plus reach, over its neighbours, and a
-region frame does not repaint the part outside when the control changes, moves or goes. The layout gives a control its size or
-hides it. A `Slider`, a `PageIndicator` and a `ColorPicker` paint over their neighbours in a small box too, but declare it as
-their reach (above), so it is repainted. Text outside the extent is repainted through its ink escape; a shape is not.
+A library control laid out smaller than what it draws is promised nothing: its parts keep their fixed sizes (a
+`Toggle`'s track, a `Checkbox`'s box, a `RadioButton`'s ring), so it may paint outside its bounds plus reach, over its
+neighbours. Where only shapes are outside, a region frame does not repaint the part outside when the control changes,
+moves or goes. Where its text is outside too, its ink escapes: every change of the control repaints the whole view, its
+shapes included, which is slow; so does a change of a control below a class that declares no extent. The layout gives a
+control its size or hides it. A `Slider`, a `PageIndicator` and a `ColorPicker` paint over their neighbours in a small
+box too, but declare it as their reach (above), so it is repainted.
 
-A Debug build of the library (`_DEBUG`) tells the developer. When a control whose extent is declared and bounded draws a shape
-beyond the device pixels its bounds plus reach touch, the end of its paint makes one message: the control's class, name and
-place in the tree, its bounds, the reach, the box it drew and how far that passes each side, whether its text escaped too, what
-it means and the size to give it. The message goes to `Diagnostics::sink` at level `warning` and to the debugger's output, once,
-until a paint draws the control inside again (or it joins another host). The host's state is back as it is between two controls
-when the sink is called, and the host reads nothing of the control after it.
+A Debug build of the library (`_DEBUG`) tells the developer. When a control whose extent is declared and bounded draws
+a shape beyond the device pixels its bounds plus reach touch, the end of its paint makes one message: the control's
+class, name and place in the tree, its bounds, the reach, the box it drew and how far that passes each side, whether
+its text escaped too, what it means (which of the two cases above it is) and the size to give it. The message goes to
+`Diagnostics::sink` at level `warning` and to the debugger's output. It comes once: again only when the control has
+painted inside its bounds after they changed, or when it joins another host. A control outside only while hovered is
+reported at the first hover and not at the next ones. The host's state is back as it is between two controls when the
+sink is called, and the host reads nothing of the control after it.
 
-The host also marks the control in its window or view while it stays outside: a 2 DIP outline around its bounds and what it
-drew, at least 12 by 12 DIP, and one line of text under it (above it at the view's bottom) with its class, its bounds at the
-report and what it drew. The marks are black on magenta in every theme (6.7 to 1), at most 16 for a host, and are drawn last in
-the frame, over the overlays and the tooltip. They are no control: nothing hits, focuses, lays out, animates or publishes them,
-and nothing waits for them. A mark goes when the control paints inside its bounds, is hidden or leaves the host, and follows
-its moves, its render effects and the scrolls above it. A frame in which the set of marks or the place of one changes is
-painted and presented whole; an unchanged mark is repainted by region frames like anything else and costs no whole frame.
-`Diagnostics::paintBoundsMark` (on by default, one for the process) is read at the start of each host's frame and turns the
-marks off, not the messages. A Release build has the switch and none of the rest.
+The host also marks the control in its window or view while it stays outside: a 2 DIP outline around its bounds and
+what it drew, at least 12 by 12 DIP, and one line of text under it (above it at the view's bottom) with its class, then
+its bounds and what it drew as the last message gave them; a view narrower than the line cuts its end. The marks are
+black on magenta in every theme (6.7 to 1), at most 16 for a host, and are drawn last in the frame, over the overlays
+and the tooltip. They are no control: nothing hits, focuses, lays out, animates or publishes them, and nothing waits
+for them. A mark goes when the control paints inside its bounds, is hidden or leaves the host, and follows its render
+effects and the scrolls above it. A control that a panel's layout transition glides to a new place has its mark at the
+final place from the start of the glide. Below a `PageHost` in transition no control is marked, on either page; the
+marks are back at the landing. A mark's place never comes from a paint on another context than the frame's (a page's
+picture, a compositor layer). A control that is not seen takes none of the 16 places, and a place that frees goes to a
+control outside that had none. The host keeps at most 32 entries, those of controls inside their bounds again included,
+so a control outside at each hover allocates nothing from the second one on; a full list drops an entry that is not
+shown first. A frame in which the set of marks or the place of one changes is painted and presented whole; an unchanged
+mark is repainted by region frames like anything else and costs no whole frame. `Diagnostics::paintBoundsMark` (on by
+default) is read at the start of each host's frame and turns the marks off, not the messages. Each module that links
+the library, an executable or a DLL, has its own switch, which its hosts read. A Release build has the switch and none
+of the rest.
+
+Limits of the mark: content on a compositor layer is drawn above it; it stays when a parent of a class that declares no
+extent stops painting its child without hiding it, since nothing paints the control again.
 
 The message does not see every case. It sees the shapes the library draws through its shared fill and stroke helpers: at 0, 3
 and 7 DIP it reports every `Toggle`, `Checkbox` and `RadioButton`. It does not see what a class that clips its text draws
