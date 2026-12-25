@@ -23,6 +23,8 @@ owner, and a `git show` recovery command.
 
 - **ACTIVE**: [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md) — two audits of 21 December 2026, of `main` and of the performance and motion part 2 branch, merged: each finding is verified against the code, then corrected with its test on the part 2 branch, before that plan goes on.
 
+- **ACTIVE**: [Motion polish: what transitions.dev shows and DxUi lacks](MotionPolish_2026-12-24.md) — planned on 24 December 2026, nothing started; waits for pull request 418 and the two highlight and row glide simplifications. A "Reduced motion" setting in every application that leaves only short fades, a speed for each direction, keys that land at once, opening motion for the `ComboBox` list and menus, quicker tooltips, content swaps, validation, rows and tags that appear, and six decisions for the developer.
+
 - **HOLD** [RichText proofing and Markdown decoration infrastructure](RichTextProofingSupport_2026-11-24.md) — DX-SPELL-1–7 await the coordinated API. DX-SPELL-8 shipped the connected wave separately. Retain the remaining theme and DPI checks.
 
 - **ACTIVE** [Native diagram routing and rich editing improvements](NativeDiagramRoutingAndRichEditing_2026-12-05.md) — SDK 0.1.2540 delivered grouped routing, Timeline and logical table selection. Track coordinated joins, rapid editing, math metrics, table commands and accessibility.
