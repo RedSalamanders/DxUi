@@ -38,9 +38,9 @@ came from the last night of the part 2 branch (23 to 24 December 2026): `F20` an
 with `F2`; `F23` and `F24` are colours a user sees, in one theme each. `F25` came from the close of that branch: a few
 pixels at three scales, to explain first. `F26` to `F32` came from the audit remediation record when it was archived
 with part 2, and from the review made that day of its second attach correction: `F26` and `F28` wait for a decision,
-`F27` needs a design, `F29` and `F31` go with `F2`, `F30` and `F32` are verified first. `F33` and `F34` came from the
-developer's answer on the `Tree`'s view at a drop (24 December 2026): `F33` waits for a decision, `F34` is what that
-change left, `F35` is a look its review found.
+`F27` needs a design, `F29` goes with `F2`, `F31` was corrected on that branch, `F30` and `F32` are verified first.
+`F33` and `F34` came from the developer's answer on the `Tree`'s view at a drop (24 December 2026): `F33` waits for a
+decision, `F34` is what that change left, `F35` is a look its review found.
 
 ## Items
 
@@ -379,6 +379,38 @@ change left, `F35` is a look its review found.
   - **Decided by the developer on 25 December 2026** ("Correct it now", to "Correct the older fault F31 (a view
     destroyed inside a callback) after the merge?"): corrected on the part 2 branch, before its merge, and not with
     `F2`, whose other points stay for after it. The other choice put was to leave it here until then.
+  - **Corrected on 25 December 2026** in `01061f458`, `f5771596d` and `1dfd76d3f`; the tick follows the final proof of
+    the part 2 branch. The loop that makes a joining control follow its parent no longer ends when a call leaves the
+    control on the host it had. The control follows at most four times in one attach. A control that is then still not
+    on its parent's host is taken off whatever host it is on, past an override that keeps it there or sends it to
+    another one, and after each follow whatever is below it on a host that its own container is not on is taken off the
+    same way. All of it runs inside the loop, which an ordinary attach does not enter: an ordinary add gains one local
+    integer.
+  - **Shown before the correction, under the sanitizer**: the parent's next host destroyed in the child's cancellation
+    or in a request of the first host (heap-use-after-free in `ControlHost::IsCaretOwner`); a control whose override
+    keeps every "no host", and one below the control that joins (heap-use-after-free in `~Control`); a control whose
+    override sends "no host" to a third host; three forms of a panel moved at every change, which only the test's cap
+    of 100 moves ended. Eleven cases of `--test-attach-parent-destroyed`. Four mutations (the old ending back, no step
+    past the override, no sweep below, no take-off at the bound) each fail the cases written for them: 10, 1, 1 and 7
+    of the eleven.
+  - **What an application sees** (the fragment `2026-12-23-host-change-stops-with-its-panel.md`,
+    `Rendering_EmbeddedD3D11.md`, `UI_ControlsAndLayout.md`, `docs/upgrade.md`): where its code goes on moving the
+    panel, the control ends on no host while its panel may be on one, and `PageHost::SetPage` refuses such a page; a
+    `PropagateHost` override that keeps a joining control from its panel's host, or puts it on another one, is called
+    up to four times more, and the control ends on no host (before, one put on another host stayed there). The
+    specification's sentence "the attach ends with the control on the host its parent then stands on" is qualified for
+    these endings.
+  - **Reviewed independently by reading** after the first commit: no High fault; the second commit answers what it
+    asked (the third host, the control below, three imprecise texts, four missing cases), and the conductor read both
+    source changes. **Left open**: application code that calls the control's own `PropagateHost` while the library
+    takes it off decides where the control stays (the specification names it as the one exception; found by reading, no
+    test); the same override in a tree that leaves its host with no attach running, an ordinary `TakeChild`, is not
+    covered and stays with `F2`; no case has a control below that sends "no host" to a third host, nor a next host
+    recreated at the same address.
+  - **The worker's runs**: the three builds without a warning; `--test-attach-parent-destroyed all` exit 0 in Debug, in
+    Release and under the sanitizer; the Debug suites `Embedded`, `Control`, `WindowHost` and `NewControls` on the
+    second commit. Its sanitizer run of the whole `Embedded` suite stopped early at the start of the UI Automation test
+    client (a 20 second allowance, on a loaded machine) and was not run again: the branch's final proof runs it.
 
 - [ ] **F32 A page that application code deletes during its own detach is freed again.** Low. To verify first.
   - **From the same review, by reading; older than part 2**: `PageHost::FinishTransition` and

@@ -3271,6 +3271,11 @@ and the tab drag picture. Two items that edit the same source file do not run at
     inside a callback (`F31`); an older double release of a page (`F32`); paths no test reaches (`T53`). Two sentences
     were corrected for it, the conductor having read the code: the embedded hosting specification (which pages have no
     parent when they leave) and the fragment of that correction (what a leaving page reads of its `PageHost`).
+  - On 25 December 2026 the developer decided to correct `F31` on this branch, before its merge ("Correct it now"):
+    built in `01061f458`, `f5771596d` and `1dfd76d3f`, shown under the sanitizer before the correction and reviewed
+    independently by reading. A joining control follows its parent at most four times in one attach and is then taken
+    off any host its parent is not on; what an application sees of it is in the fragment of the attach correction and
+    in `docs/upgrade.md`. `F31` of the plan of older faults has the record.
   - Not run that night, each needing the developer's word: any measurement on screen (the `FX4` menu receipt, `T42`), a
     push, a pull request.
 - [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the

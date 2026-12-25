@@ -319,6 +319,10 @@ that stay are in the plan of older faults (`F26` to `F32`).
   three comments refer to it; `Expander::SetContent` says only "null on failure". Not said in the changelog: an
   override that refuses the host can get one more `PropagateHost` call after each flow direction or density callback.
   To do: the tests, the comments, the sentence.
+  - Since the correction of `F31` (25 December 2026, `01061f458` and `f5771596d`): the cases added to
+    `--test-attach-parent-destroyed` reach further passes of the loop that follows the parent's host and its bound, and
+    the fragment says how often an override that keeps the control from its panel's host is called. The other points
+    stay.
 
 ### Small work that part 2 never planned
 
