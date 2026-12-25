@@ -3279,12 +3279,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
     in `docs/upgrade.md`. `F31` of the plan of older faults has the record.
   - Not run that night, each needing the developer's word: any measurement on screen (the `FX4` menu receipt, `T42`), a
     push, a pull request.
-  - The final proof was run again on 25 December 2026 on `1dfd76d3f`, the code with the correction of `F31` (no file
-    under `src`, `include` or `Tests` changes after `f5771596d`), in a clean detached checkout: the nineteen suites
-    that take no focus, in the three configurations. Release (18:20 to 19:12) and the sanitizer build (19:13 to 22:04)
-    pass all nineteen, each with the line `All 19 requested suites passed.` of `test.ps1`; the sanitizer's detection
-    probe passes, no log holds a sanitizer report, and the whole `Embedded` suite is among them. Debug (16:34 to 18:19,
-    while another agent built and ran its own full test round on the machine) passes eighteen: `Tooltip` stopped at
+  - The final proof was run again on 25 December 2026 on `1dfd76d3f`, the code with the correction of `F31` (after
+    `f5771596d` no file under `src` or `include` changes, and under `Tests` only one include line in each of two
+    programs that no suite builds, see the next point), in a clean detached checkout: the nineteen suites that take no
+    focus, in the three configurations. Release (18:20 to 19:12) and the sanitizer build (19:13 to 22:04) pass all
+    nineteen, each with the line `All 19 requested suites passed.` of `test.ps1`; the sanitizer's detection probe
+    passes, no log holds a sanitizer report, and the whole `Embedded` suite is among them. Debug (16:34 to 18:19, while
+    another agent built and ran its own full test round on the machine) passes eighteen: `Tooltip` stopped at
     `TestTooltipFollowsItsTargetBetweenDeadlinesInRealTime`, which waits 300 ms on the real clock ("nothing stays armed
     for a retired target"). The same Debug program then passed that test alone five times of five and the whole suite
     twice, and `Tooltip` passed in Debug through `test.ps1` in a round of its own (22:05 to 22:09): read as the load of
@@ -3293,7 +3294,17 @@ and the tab drag picture. Two items that edit the same source file do not run at
     passed all nineteen in Debug and in Release. The suites that take the focus were not run again, by the developer's
     decision of that day ("test will be later, if everything is done push and merge and move to done an keep a spec
     with all the information to test"): their last passes are of 24 December 2026 on older code, and [the plan of the
-    suites owed](../WIP/FocusSuitesAfterPart2_2026-12-25.md) holds the runs to make on the merged code and what changed since.
+    suites owed](../WIP/FocusSuitesAfterPart2_2026-12-25.md) holds the runs to make on the merged code and what changed
+    since.
+  - The closing checks then found one fault, on the commit that moved the plans (`c8dcb9b55`): `./test-consumer.ps1`
+    stopped at a compile error in `Tests/ConsumerModules/ConsumerModules.Tests.Driver.cpp`, which turns the Debug mark
+    off through `DxUi::Diagnostics::paintBoundsMark` without including `<DxUi/Diagnostics.h>`. The line came with the
+    mark (`966aa35c9`); only the consumer fixture compiles that file, and the fixture had not been run since. The
+    commit that adds this line includes the header there and in
+    `Tests/Embedded/Embedded.Tests.RichPreparationBenchmark.cpp`, a probe built by hand that has the same line. No
+    suite builds either file, so the proof above stands as run. The quick checks and the full `./validate.ps1` passed
+    on `c8dcb9b55`; the three are run again on the commit that adds this line before the push, and the pull request has
+    their result.
 - [x] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that

@@ -3,6 +3,7 @@
 #include "Support.Tests.DumpReader.h"
 #include "Support.Tests.FailureReports.h"
 #include "Support/Failure.Tests.Hooks.h"
+#include <DxUi/Diagnostics.h>
 #include <DxUi/DxUi.h>
 #include <objbase.h>
 
