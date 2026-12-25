@@ -442,7 +442,7 @@ then records and which becomes work of this plan or of its own.
   restore: to measure before the question is put.
   - **Confirmed by the developer on 24 December 2026** ("Yes, keep them", to "Keep a hidden or minimised native
     window's text layouts in memory?"). The memory held while hidden against the time of a restore stays unmeasured.
-- [ ] **D5 A control laid out below its natural size paints beyond its bounds.** Kept as built. From the checks owed
+- [x] **D5 A control laid out below its natural size paints beyond its bounds.** Kept as built. From the checks owed
   across items, after the `ColorSwatch`'s correction. As recorded: To cost, then to put to the developer: the
   `ColorSwatch` is not alone. The same worker measured, without correcting them, the controls of the motion catalog
   laid out at 0 x 0, 3 x 3 and 7 x 7 DIP (a measure that runs by name only, `--test-small-bounds-paint others`): 65 of
@@ -457,6 +457,54 @@ then records and which becomes work of this plan or of its own.
   as the alarm); have a panel skip a child whose bounds are empty (covers the forgotten extent, changes what such a
   child shows today); grow the repaint extent of a control to what it draws (no change of picture, needs each control's
   natural size); or clip such a control to its bounds and reach.
+  - **Answered by the developer on 24 December 2026** ("yes document it and add in debug a user message display in
+    front of the user explaining the problem and maximum information to fix it", to "Say in the documentation that a
+    control below its natural size may paint outside its bounds?"; then "Mark in the window", to "How should a Debug
+    build show the message in front of the developer?", the other choice put being a dialog box). Built in `7833ce608`
+    (the message), `966aa35c9` (the mark and its switch) and `94b725b2e` (the texts), corrected in `93e734947` to
+    `cea204657`.
+  - What is built. The guide (`docs/layout.md`, `docs/upgrade.md`) and the specification
+    (`Specs/UI/UI_ControlsAndLayout.md`, "Controls smaller than what they draw") say that a library control laid out
+    smaller than what it draws is promised nothing. A Debug build of the library notes the shapes a control draws
+    through the shared fill and stroke functions, and its text. When they pass its bounds plus the reach it writes one
+    message for the control's bounds to `Diagnostics::sink` (level `warning`) and to the debugger's output: the
+    control's class, name, automation id and parent, its bounds, the box it drew, how far that passes each side, what
+    it costs (the part outside is not repainted; or, where its text is outside too, every change of it repaints the
+    whole view) and a size to give it. The host draws a magenta outline and one line of text over the control while it
+    stays outside, 16 at most. The message comes again only after the control painted inside bounds that changed; a
+    control outside only while hovered is told once and marked at each hover, with no allocation from the second one
+    on. `DxUi::Diagnostics::paintBoundsMark` turns the marks off, not the messages; each executable or DLL has its own.
+    A Release build has the switch's declaration and none of the rest. The test programs of the repository turn the
+    marks off, and so does `DxUi.EmbeddedControls.exe --output`.
+  - What it sees, as measured. Of the 73 pairs (catalog row, size) that draw outside at 0 x 0, 3 x 3 and 7 x 7 DIP (not
+    65 as first counted), it reports the nine of `Toggle`, `Checkbox` and `RadioButton` and misses 64, which the test
+    holds as a fixed list by row and size; no report is false. Nine more pairs, of a `Toggle`, a `Checkbox` and a
+    `RadioButton` without text that the test adds, are reported, and the box each message gives agrees with the pixels.
+    It does not see a class that clips its own text (`Tree`, `ComboBox`, `TabControl`), what a class declares as its
+    reach (`Slider`, `PageIndicator`, `ColorPicker`), text alone (a `MenuBar`'s items), a shape drawn on the device
+    context directly (a `Splitter`'s handle), a control inside another that keeps bounds of its own (`TagPicker`), or a
+    class that declares no extent. The specification lists these. The three `MenuBar` rows of the motion catalog have
+    an item wider than their bar, whose highlight goes outside: the catalog test expects their three messages and none
+    from another row.
+  - An independent review by reading of the first three commits found no High fault (no unsafe read, no storm of whole
+    frames, nothing in Release) and asked eight corrections, made by a second worker and read by the conductor: the
+    message's sentence on repainting was false where the text is outside too; a mark below a `PageHost` in transition
+    was drawn at a wrong place (no control is marked there now, until the landing); one message and two allocations
+    came at each hover; a control on a hidden panel took one of the 16 places; the test's list of missed pairs was
+    keyed by class, not by row; the paths against false messages had no test (five now fail by name when their path is
+    removed); the label's end was cut in a narrow view (class and sizes come first now); the switch was said to be one
+    for the process. Left as they are: no test fails when the rule that a mark's place never comes from a paint on
+    another context is removed (the `PageHost` rule covers the case tested); the test of the message's sentence was not
+    seen failing on the code before; two limits in the texts are stated from reading and were not reproduced (content
+    on a compositor layer is drawn above a mark; a mark stays when a parent of a class that declares no extent stops
+    painting its child).
+  - Proof. The second worker ran, on its tip (the same tree as `cea204657`): the Debug, Release and sanitizer builds
+    with no warning; the thirteen names of `--test-small-bounds-paint` and the native mark test of the `WindowHost`
+    suite in the three configurations; the suites `Embedded`, `Animation`, `Control`, `WindowHost`, `NewControls` and
+    `Rendering` in Debug and `Embedded`, `WindowHost` and `Animation` in Release; the gallery, whose six pictures did
+    not change. The conductor built `cea204657` in Debug with no warning and ran `--test-small-bounds-paint`,
+    `--test-control-motion`, `--test-page-transitions` and `--test-render-effects`: exit 0, no failed check. The round
+    of every suite in the three configurations on the same commit is recorded with the final proof.
 - [x] **D6 A state change under a hidden or minimised parent window still starts its motion.** Kept as built. From
   `W5.14`, the review of page changes that land where they are not shown. As recorded: Found by the review, by the
   specification, not changed: a `TabControl` below a hidden or minimised parent window lands its page change with
@@ -515,12 +563,15 @@ then records and which becomes work of this plan or of its own.
     proven to come no earlier than half a device pixel from the slot (a threshold of one pixel would pass), and after
     its pass the spring comes back to its first side by 0.04 percent of the way, which a frame with no tick for a
     third of a second on a travel of more than 1,250 pixels would draw.
-- [ ] **D11 During a highlight's fade the text passes through a colour that is hard to read.** From `W5.4`, the
+- [x] **D11 During a highlight's fade the text passes through a colour that is hard to read.** From `W5.4`, the
   `ComboBox` list's highlight, and the selections that fade the same way. Decided in the night of 23 to 24 December
   2026. Seen in the gallery's picture `ComboBox / List highlight (half way)` in the light theme: while the fill turns
   from the list's colour to the accent and the text from black to white, the text at the middle of the motion is a mid
   grey on a mid blue. It lasts for the time of the motion under `spring.micro`. Kept. To decide otherwise: change the
   text colour in one step at the middle of the motion, or fade the fill first and the text after it.
+  - **Confirmed by the developer on 25 December 2026** ("Yes, keep it", to "Keep the text passing through mid grey on
+    mid blue during a highlight's fade (D11)?"). The other choice put was to change the text colour in one step at the
+    middle of the motion.
 
 - [x] **D12 The one-virtualizer item (`W10.1`) closes on its memory series as measured, with no new `FX4` menu
   receipt.** From `W10.1`. Decided on 24 December 2026. Its gate asked for the memory series at the proof round: taken

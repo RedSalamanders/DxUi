@@ -3134,6 +3134,13 @@ and the tab drag picture. Two items that edit the same source file do not run at
   have a panel skip a child whose bounds are empty (covers the forgotten extent, changes what such a child shows
   today); grow the repaint extent of a control to what it draws (no change of picture, needs each control's natural
   size); or clip such a control to its bounds and reach.
+  - Answered by the developer on 24 December 2026 ("yes document it and add in debug a user message display in front of
+    the user explaining the problem and maximum information to fix it", then "Mark in the window"): built in
+    `7833ce608`, `966aa35c9` and `94b725b2e`, corrected in `93e734947` to `cea204657`. The documentation says that
+    nothing is promised below a control's size, and a Debug build of the library tells the developer with one message
+    for the control's bounds and a mark in the window while it paints outside them. It sees `Toggle`, `Checkbox` and
+    `RadioButton` today, nine of the pairs measured here. No control draws differently and a Release build is
+    unchanged. `D5` of the plan of deferred tests has the detail, the review and what it does not see.
 - [x] `TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet` (suite `Rendering`) failed under the sanitizer at
   "gallery StackPanel tile keeps the removed item's picture": on 22 December 2026 at `3673f36d9`, once in the whole
   suite and then alone three times out of three on a quiet machine, with no sanitizer report, while the suite passed in
