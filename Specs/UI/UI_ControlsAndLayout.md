@@ -1038,7 +1038,8 @@ the flight ends where the target is drawn at rest.
   destroy that host; so is the detach of a child of the page, while other children are still to be detached, and so are the
   focus, capture, tooltip and invalidation callbacks `SetPage` raises. None of the pages the `PageHost` holds, nor any
   child of them, is then left on that host, the page `SetPage` is attaching included. Any panel, `Expander` included, keeps
-  the same rule for its children: when a child's attach or detach moves the panel, every child ends on the panel's own host,
+  the same rule for its children: when a child's attach or detach moves the panel, every child ends on the panel's own host
+  (a child that is joining a panel which is moved again and again ends on no host: `Rendering_EmbeddedD3D11.md`),
   and a host destroyed there leaves none of them on it, nor any of the children `ClearChildren` is taking out; one of those
   that its own detach destroyed is not read again. A `PageHost` that goes from one host to another ends its transition before
   a page of it joins the next host, also when the host it left is destroyed during that change. A focused text field put back

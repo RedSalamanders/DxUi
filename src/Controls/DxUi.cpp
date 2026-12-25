@@ -5759,8 +5759,13 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
     const bool followsParent = parent && parent->_host == host;
     // After each step that runs application code: whether the control and its parent still exist. A parent taken out of its
     // host there, or put in another, does not reach this control, which is not yet among its children: the control follows it.
-    // That walk runs application code too, hence the loop; it ends if an override keeps the control where it is.
-    const auto standsWithParent = [this, parent, followsParent, &lifetime, &parentLifetime]() noexcept
+    // That walk runs application code too, which may move the parent again or destroy the host it had reached: the control follows
+    // again, but a few times only in one attach, or code that moves the parent at every change would never let it return. A control
+    // that is then still on a host its parent is not on, also where an override keeps it there, leaves it for no host: nothing
+    // would take it off when that host is destroyed.
+    constexpr int kMostFollows  = 4;
+    int follows                 = 0;
+    const auto standsWithParent = [this, parent, followsParent, &lifetime, &parentLifetime, &follows]() noexcept
     {
         if (lifetime.expired())
             return false;
@@ -5768,11 +5773,17 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
             return true;
         while (followsParent && ! parentLifetime.expired() && _host != parent->_host) [[unlikely]]
         {
-            const ControlHost* const left = _host;
-            PropagateHost(parent->_host);
+            const bool leaves = follows == kMostFollows;
+            if (! leaves)
+            {
+                ++follows;
+                PropagateHost(parent->_host);
+            }
+            else if (_host)
+                TakeOffHost(*this, *_host);
             if (lifetime.expired())
                 return false;
-            if (_host == left)
+            if (leaves)
                 break;
         }
         if (! parentLifetime.expired())

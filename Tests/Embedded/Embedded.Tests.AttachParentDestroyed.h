@@ -1331,7 +1331,9 @@ inline void TestJoinIsWholeWhenThePanelIsOutAndBack(GraphicsFixture& gpu)
 // every one.
 template <typename TBase> struct KeepsNoHost final : public TBase
 {
-    KeepsNoHost()                              = default;
+    explicit KeepsNoHost(bool keepsEvery = false) : always(keepsEvery)
+    {
+    }
     KeepsNoHost(const KeepsNoHost&)            = delete;
     KeepsNoHost& operator=(const KeepsNoHost&) = delete;
     KeepsNoHost(KeepsNoHost&&)                 = delete;
@@ -1467,6 +1469,177 @@ inline void TestHostGoesWithADetachKeptBelowAClearedChild(GraphicsFixture& gpu)
     Check(! scene && kept == 1u && whole, "a control that kept its detach below a cleared child is on no host once the host is gone");
 }
 
+// ---- 8. A control that follows its parent while the application goes on moving it ---------------------------------------------
+// A control of the application that runs its code each time it has changed host (told whether it is on one), and once as it cancels
+// its preparation: it is then still on the host it leaves.
+struct FollowHook final : public DxUi::Control
+{
+    FollowHook(std::function<void(bool)> change, std::function<void()> cancel) : onChange(std::move(change)), onCancel(std::move(cancel))
+    {
+        EnableVisualContentPreparation();
+    }
+    FollowHook(const FollowHook&)            = delete;
+    FollowHook& operator=(const FollowHook&) = delete;
+    FollowHook(FollowHook&&)                 = delete;
+    FollowHook& operator=(FollowHook&&)      = delete;
+    void Paint(DxUi::ControlHost&) const override
+    {
+    }
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        const DxUi::ControlHost* const before = GetHost();
+        DxUi::Control::PropagateHost(host);
+        if (GetHost() != before && onChange)
+            onChange(GetHost() != nullptr);
+    }
+    void CancelVisualContentPreparation() noexcept override
+    {
+        if (onCancel)
+            std::exchange(onCancel, {})();
+    }
+    std::function<void(bool)> onChange;
+    std::function<void()> onCancel;
+};
+// The child's join moves its panel to a second host. Before the child has followed it there, its cancellation, or each request of the
+// first host in turn, takes the panel out and destroys that second host: the child's move is cut short. It ends on no host, as its
+// panel, and nothing reads the first host once that is gone too.
+inline void TestAttachFollowsAParentWhoseNextHostGoes(GraphicsFixture& gpu, bool byRequest)
+{
+    std::string failures;
+    size_t request = 0u;
+    for (bool ran = true; ran && request < 16u;)
+    {
+        Scene later(gpu);
+        auto left          = std::make_unique<Scene>(gpu);
+        auto next          = std::make_unique<Scene>(gpu);
+        auto* const middle = left->Branch<DxUi::Panel>();
+        auto* const parent = middle->AddChild<DxUi::Panel>();
+        std::unique_ptr<DxUi::Control> taken;
+        const std::function<void()> cut = [&]
+        {
+            taken = middle->TakeChild(0u);
+            next.reset();
+        };
+        bool moved       = false;
+        const auto moves = [&](bool)
+        {
+            if (std::exchange(moved, true))
+                return;
+            next->Show(left->root->TakeChild(0u));
+            if (! byRequest)
+                return;
+            left->Settle();
+            left->act   = cut;
+            left->pass  = request;
+            left->armed = true;
+        };
+        const auto* const child = parent->AddChild<FollowHook>(moves, byRequest ? std::function<void()>{} : cut);
+        left->armed             = false;
+        left->act               = nullptr;
+        ran                     = ! next;
+        const bool whole        = child && StandsWholeOn(*parent, ran ? nullptr : &next->view.Controls());
+        std::cout << "attach, the parent's next host destroyed (" << (byRequest ? "request " + std::to_string(request + 1u) : "cancellation") << "): destroyed "
+                  << ran << ", on its parent's host " << whole << std::endl;
+        if (! whole)
+            failures += " " + std::to_string(request + 1u);
+        if (! ran)
+            break;
+        left.reset(); // the host the child joined first
+        later.Show(std::move(taken));
+        later.Settle();
+        if (! StandsWholeOn(*parent, &later.view.Controls()))
+            failures += " " + std::to_string(request + 1u) + " (later host)";
+        ++request;
+        if (! byRequest)
+            break;
+    }
+    Check(request > 0u && request < 16u, "the application destroys the parent's next host, and an end of the requests");
+    Check(failures.empty(), ("a control whose parent's next host goes ends on its parent's host; the requests:" + failures).c_str());
+}
+
+// How the application moves the panel, without end, while a child joins it.
+enum class Restless : uint8_t
+{
+    AtEachJoin,   // to the other of two hosts each time the child joins one
+    AtEachChange, // the same, also each time the child leaves for no host
+    InAndOut,     // out of its host, and back on it, at each change of the child
+};
+// The attach returns all the same, and leaves the child on no host that its panel is not on. The child joins the next host its panel
+// is put on.
+inline void TestAttachToARestlessParentEnds(GraphicsFixture& gpu, Restless how)
+{
+    constexpr size_t kMostMoves = 100u; // an attach without a bound ends here, and fails
+    auto one                    = std::make_unique<Scene>(gpu);
+    Scene two(gpu);
+    const auto parent = std::make_unique<MovedPanel>();
+    parent->PropagateHost(&one->view.Controls());
+    size_t moves     = 0u;
+    bool quiet       = false;
+    const auto moved = [&](bool joined)
+    {
+        if (quiet || moves == kMostMoves || (how == Restless::AtEachJoin && ! joined))
+            return;
+        ++moves;
+        const bool onOne = DxUi::AssignAccess::Host(*parent) == &one->view.Controls();
+        if (how == Restless::InAndOut)
+            parent->PropagateHost(onOne ? nullptr : &one->view.Controls());
+        else
+            parent->PropagateHost(onOne ? &two.view.Controls() : &one->view.Controls());
+    };
+    const auto* const child = parent->AddChild<FollowHook>(moved, std::function<void()>{});
+    quiet                   = true;
+    Check(child != nullptr, "a panel that moves at each host change of its child takes the child");
+    const DxUi::ControlHost* const childHost  = DxUi::AssignAccess::Host(*child);
+    const DxUi::ControlHost* const parentHost = DxUi::AssignAccess::Host(*parent);
+    std::cout << "attach, a restless parent (" << static_cast<int>(how) << "): " << moves << " moves, child on "
+              << (! childHost               ? "no host"
+                  : childHost == parentHost ? "its parent's host"
+                                            : "another host")
+              << ", parent on " << (parentHost ? "a host" : "no host") << std::endl;
+    Check(moves > 1u && moves < kMostMoves, "an attach whose application moves the panel at each host change ends by itself");
+    Check(! childHost || childHost == parentHost, "a control whose panel does not come to rest is on no host its panel is not on");
+    parent->PropagateHost(nullptr);
+    one.reset();
+    parent->PropagateHost(&two.view.Controls());
+    Check(StandsWholeOn(*parent, &two.view.Controls()), "the control joins the next host its panel is put on");
+    parent->PropagateHost(nullptr);
+}
+
+// A control whose override keeps every "no host" from the library does not follow its panel out of the host: the library takes it off,
+// and nothing reads that host once it is gone.
+inline void TestAttachTakesAControlThatKeepsItsDetachOffTheHost(GraphicsFixture& gpu)
+{
+    std::string failures;
+    size_t request = 0u;
+    size_t kept    = 0u;
+    for (; request < 16u; ++request)
+    {
+        auto scene         = std::make_unique<Scene>(gpu);
+        auto* const parent = scene->Branch<DxUi::Panel>();
+        scene->pass        = request;
+        scene->keep        = true;
+        const auto* keeper = static_cast<const KeepsNoHost<DxUi::Panel>*>(nullptr);
+        bool present       = false;
+        const bool out     = scene->Run(
+            [&]
+        {
+            keeper = parent->AddChild<KeepsNoHost<DxUi::Panel>>(true);
+            return keeper != nullptr;
+        },
+            present);
+        if (! out)
+            break;
+        const std::unique_ptr<DxUi::Control> branch = std::move(scene->kept);
+        kept += present ? keeper->kept : 0u;
+        if (! present || ! StandsWholeOn(*branch, nullptr))
+            failures += " " + std::to_string(request + 1u);
+        scene.reset(); // the host the parent left; the branch goes after it
+    }
+    std::cout << "attach, a control that keeps its detach: " << request << " requests, " << kept << " kept, left on the host:" << failures << std::endl;
+    Check(request > 0u && request < 16u && kept > 0u, "the attach makes requests, and an end of them; the control keeps a detach");
+    Check(failures.empty(), ("a control that keeps its detach is off the host its panel left; the requests:" + failures).c_str());
+}
+
 // A rich editor put back on its host by a request made as it leaves: the title it was showing as a tooltip is closed, as for an editor
 // that has left, and the pointer's next move over the link asks for it again. A request made before the editor's own leaving leaves
 // it to the host, which closes nothing.
@@ -1575,6 +1748,12 @@ inline const std::pair<std::wstring_view, void (*)(GraphicsFixture&)> kTests[]{
     {L"TestHostGoesWithADetachKeptBelowAPassingExpander", [](GraphicsFixture& gpu) { TestHostGoesWithADetachKeptBelow(gpu, KeptBelow::PassingExpander); }},
     {L"TestHostGoesWithAWalkingPanelTakenOut", [](GraphicsFixture& gpu) { TestHostGoesWithADetachKeptBelow(gpu, KeptBelow::WalkingOutOfTheTree); }},
     {L"TestHostGoesWithADetachKeptBelowAClearedChild", &TestHostGoesWithADetachKeptBelowAClearedChild},
+    {L"TestAttachWhoseCancellationDestroysTheNextHost", [](GraphicsFixture& gpu) { TestAttachFollowsAParentWhoseNextHostGoes(gpu, false); }},
+    {L"TestAttachWhoseRequestDestroysTheNextHost", [](GraphicsFixture& gpu) { TestAttachFollowsAParentWhoseNextHostGoes(gpu, true); }},
+    {L"TestAttachEndsWhenThePanelMovesAtEachJoin", [](GraphicsFixture& gpu) { TestAttachToARestlessParentEnds(gpu, Restless::AtEachJoin); }},
+    {L"TestAttachEndsWhenThePanelMovesAtEachChange", [](GraphicsFixture& gpu) { TestAttachToARestlessParentEnds(gpu, Restless::AtEachChange); }},
+    {L"TestAttachEndsWhenThePanelGoesInAndOut", [](GraphicsFixture& gpu) { TestAttachToARestlessParentEnds(gpu, Restless::InAndOut); }},
+    {L"TestAttachTakesAControlThatKeepsItsDetachOffTheHost", &TestAttachTakesAControlThatKeepsItsDetachOffTheHost},
     {L"TestRichTitlePutBackAsItLeavesIsClosed", &TestRichTitlePutBackAsItLeavesIsClosed},
     {L"TestClearedPanelDestroyedBelowASibling", &TestClearedPanelDestroyedBelowASibling},
 };
