@@ -4,9 +4,14 @@ Completed plans are history: they record sequencing, rationale, and evidence, ne
 added here, newest first, in the change that moves it to Done, as a bullet that links its title to its file and
 ends with an em dash and its outcome.
 
+## Completed scopes — 25 December 2026
+
+- [Performance and motion, part 2: motion and scale](PerformanceAndMotionPart2_2026-12-13.md) — Closed with every row ticked, sections A and C: motion in every control (`W5.4`), rows that glide (`W5.5`), the form of reduced motion (`W5.14`), the `Expander` (`W5.15`), crisp geometry in motion (`W5.13`), the tab drag picture and the checks owed across them; `W10.4` closed unbuilt, `W0.10` and `W10.1` closed as measured. The compositor section went to its own plan, on hold; what the items leave open is in the plans of deferred tests, older faults, the scroll rectangle and the audit simplifications, under WIP; the suites that take the focus were last run on an older code and are owed on the merged one, under their own plan.
+- [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md) — The sixteen findings of the two audits of 21 December 2026, of `main` and of the part 2 branch: each verified against the code, then corrected with its test, decided by the developer or shown not to hold; the simplifications it proposed are the audit simplifications plan under WIP, next to run.
+
 ## Closed scopes — 13 December 2026
 
-- [Performance and motion: speed, frame rate, memory and animation](PerformanceAndMotion_2026-11-13.md) — Closed by the developer with what was built: 69 of 92 items in full (measurement, correctness, quick wins, the frame clock and API revision 6, the region fallback after the `W4.0` no-go, the motion core, text, rich documents, accessibility, memory and the borrowed scheduler), 8 delivered in part and 8 closed unbuilt or as written; everything that remains moved to the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md) under the same item numbers.
+- [Performance and motion: speed, frame rate, memory and animation](PerformanceAndMotion_2026-11-13.md) — Closed by the developer with what was built: 69 of 92 items in full (measurement, correctness, quick wins, the frame clock and API revision 6, the region fallback after the `W4.0` no-go, the motion core, text, rich documents, accessibility, memory and the borrowed scheduler), 8 delivered in part and 8 closed unbuilt or as written; everything that remains moved to the part 2 plan (closed on 25 December 2026, above) under the same item numbers.
 
 ## Completed scopes — 9 December 2026
 

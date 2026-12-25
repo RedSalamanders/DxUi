@@ -19,7 +19,7 @@ implemented; an unticked item is not.
   the suites it touches pass in Debug, in Release and under the sanitizer.
 - **Owning contracts**: [input and accessibility](../../UI/UI_InputAndAccessibility.md),
   [controls and layout](../../UI/UI_ControlsAndLayout.md) and [validation](../../Testing/Testing_Validation.md).
-- **Coordinated plans**: [performance and motion, part 2](PerformanceAndMotionPart2_2026-12-13.md), which records
+- **Coordinated plans**: [performance and motion, part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md), which records
   where each item was found and what was read; [audit simplifications](AuditSimplifications_2026-12-22.md);
   [remaining work](RemainingWork_2026-11-04.md), the general ledger.
 - **Where the text comes from**: the reviews by reading of 23 December 2026 and the workers' reports of that day, as
@@ -358,7 +358,7 @@ decision, `F34` is what that change left, `F35` is a look its review found.
   - **Stated by a worker on 21 December 2026, as before part 2, and not assessed**: the audit remediation record says
     no more. What a declaration would change here for an assistive tool is not established.
 
-- [ ] **F31 A child that is joining can end on a host its panel has left, when the panel's next host is destroyed
+- [x] **F31 A child that is joining can end on a host its panel has left, when the panel's next host is destroyed
   meanwhile.** Low. With `F2`.
   - **From an independent review of the second attach correction (24 December 2026, by reading; the conductor read the
     loop named here and not the rest)**: in `Control::ReparentWithPreviousInheritance` the loop that makes a joining
@@ -379,13 +379,14 @@ decision, `F34` is what that change left, `F35` is a look its review found.
   - **Decided by the developer on 25 December 2026** ("Correct it now", to "Correct the older fault F31 (a view
     destroyed inside a callback) after the merge?"): corrected on the part 2 branch, before its merge, and not with
     `F2`, whose other points stay for after it. The other choice put was to leave it here until then.
-  - **Corrected on 25 December 2026** in `01061f458`, `f5771596d` and `1dfd76d3f`; the tick follows the final proof of
-    the part 2 branch. The loop that makes a joining control follow its parent no longer ends when a call leaves the
-    control on the host it had. The control follows at most four times in one attach. A control that is then still not
-    on its parent's host is taken off whatever host it is on, past an override that keeps it there or sends it to
-    another one, and after each follow whatever is below it on a host that its own container is not on is taken off the
-    same way. All of it runs inside the loop, which an ordinary attach does not enter: an ordinary add gains one local
-    integer.
+  - **Corrected on 25 December 2026** in `01061f458`, `f5771596d` and `1dfd76d3f`, and ticked the same day, after the
+    final proof of the part 2 branch passed on that code (the nineteen suites that take no focus, in Debug, in Release
+    and under the sanitizer, the whole `Embedded` suite among them; the part 2 plan has the record). The loop that
+    makes a joining control follow its parent no longer ends when a call leaves the control on the host it had. The
+    control follows at most four times in one attach. A control that is then still not on its parent's host is taken
+    off whatever host it is on, past an override that keeps it there or sends it to another one, and after each follow
+    whatever is below it on a host that its own container is not on is taken off the same way. All of it runs inside
+    the loop, which an ordinary attach does not enter: an ordinary add gains one local integer.
   - **Shown before the correction, under the sanitizer**: the parent's next host destroyed in the child's cancellation
     or in a request of the first host (heap-use-after-free in `ControlHost::IsCaretOwner`); a control whose override
     keeps every "no host", and one below the control that joins (heap-use-after-free in `~Control`); a control whose

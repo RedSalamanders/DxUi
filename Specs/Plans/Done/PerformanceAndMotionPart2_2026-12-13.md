@@ -1,14 +1,15 @@
 # Performance and motion plan, part 2: what remains of motion, layers and scale, 13 December 2026
 
-Status: ACTIVE — created on 13 December 2026, when the developer closed the
-[performance and motion plan](../Done/PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec with
-the remaining part, remove it from the previous one and move it to done". This plan holds everything that remains of
-it. A ticked item is implemented; an unticked item is not. A box marked "in pull request 406 at the time of writing" is
-work a worker was doing when this plan was written; it is ticked only when it lands with its tests.
-On 22 December 2026 the developer moved the compositor section (`W5.9`, `W9.8`, `W5.10`, `W5.11`) to
-[its own plan](PerformanceAndMotionCompositor_2026-12-22.md) ("Yes, split B"): this plan closes on its sections A and
-C. Since the final proof of the night of 23 to 24 December 2026 every row is ticked but one, the close itself in the
-pull request of this branch; what each item leaves open, and where it is kept, is in the Implementation record.
+Closed on 25 December 2026 with every row ticked, and archived. Created on 13 December 2026, when the developer closed
+the [performance and motion plan](PerformanceAndMotion_2026-11-13.md) with what was built: "create a new spec
+with the remaining part, remove it from the previous one and move it to done". This plan holds everything that remains
+of it. A ticked item is implemented; an unticked item is not. A box marked "in pull request 406 at the time of writing"
+is work a worker was doing when this plan was written; it is ticked only when it lands with its tests. On 22 December
+2026 the developer moved the compositor section (`W5.9`, `W9.8`, `W5.10`, `W5.11`) to [its own
+plan](../WIP/PerformanceAndMotionCompositor_2026-12-22.md) ("Yes, split B"): this plan closes on its sections A and C. The
+final proof of the night of 23 to 24 December 2026 was run again on 25 December 2026, after the developer's answers on
+what had been decided in their absence and the correction of one older fault; what each item leaves open, and where it
+is kept, is in the Implementation record.
 
 - **Owning contracts**: [performance and resources](../../Core/Core_PerformanceAndResources.md),
   [architecture](../../Core/Core_Architecture.md), [controls and layout](../../UI/UI_ControlsAndLayout.md),
@@ -16,7 +17,7 @@ pull request of this branch; what each item leaves open, and where it is kept, i
   [embedded rendering](../../Rendering/Rendering_EmbeddedD3D11.md),
   [Win32 host](../../Rendering/Rendering_Win32Host.md), [validation](../../Testing/Testing_Validation.md) and
   [documentation](../../Core/Core_Documentation.md).
-- **Coordinated plans**: [remaining work](RemainingWork_2026-11-04.md) owns D-P1 and D-Q1, as before.
+- **Coordinated plans**: [remaining work](../WIP/RemainingWork_2026-11-04.md) owns D-P1 and D-Q1, as before.
 - **Item numbers**: every item keeps the number it had in part 1 (`W5.9`, `W10.3`, ...), because code comments and
   tests name them. An item built in part keeps its number in both plans; here its title ends with "(rest)" and its
   first line says what part 1 delivered.
@@ -61,7 +62,7 @@ The developer's decisions, in the developer's words where they have a name; each
   (tab drag picture; `W5.9` in the compositor plan).
 - **The compositor's own decisions** ("Twice the window", "Not now, internal", "Next frame", the refused states, popup
   material on a layer, the default presentation mode) moved with it to the
-  [compositor plan](PerformanceAndMotionCompositor_2026-12-22.md).
+  [compositor plan](../WIP/PerformanceAndMotionCompositor_2026-12-22.md).
 - **"Opt-in per panel"**: layout transitions (`W5.5`).
 - **"Yes, content only"** (a pending row keeps its identity), **"Slow pulse"**, **"Refuse the copy"** and **"Model
   publishes a row"**, and **"Add failed text"** and **"Keep 20 steps"** (13 December 2026: the pulse keeps its 20
@@ -93,7 +94,7 @@ The developer's decisions, in the developer's words where they have a name; each
 - **"Yes, split B"** (22 December 2026): the compositor section moved to its own plan; this plan closes on its sections
   A and C.
 - **"yes later BUT this must not be forgotten"** (22 December 2026): the audits' seven simplifications wait for this
-  branch to merge and are logged as the HIGH PRIORITY plan [audit simplifications](AuditSimplifications_2026-12-22.md),
+  branch to merge and are logged as the HIGH PRIORITY plan [audit simplifications](../WIP/AuditSimplifications_2026-12-22.md),
   the next to run. That plan is committed on this branch, so that it merges with the code. The developer's words on the
   close: "archive with all this code when it will be merge" (see "Checks owed across items").
 - **"Yes, fade"** (22 December 2026): under `Reduce` the checked colours of a `Toggle`, a `Checkbox` and a
@@ -101,7 +102,7 @@ The developer's decisions, in the developer's words where they have a name; each
 - **"user visible only but ensure you are keeping the remaining in another spec for later"** (23 December 2026, in
   answer to "Which of the plan's remaining test gaps should be closed on this branch?"): the test gaps a user of an
   application could meet are closed on this branch; every other one, with four small pieces of work this plan never
-  planned, is logged in the plan [tests and small work deferred from part 2](MotionTestGapsFollowUp_2026-12-23.md),
+  planned, is logged in the plan [tests and small work deferred from part 2](../WIP/MotionTestGapsFollowUp_2026-12-23.md),
   committed on this branch so that it merges with the code. Each row moved says so in its place.
 - **"don't block on question for the following you are on your own until tomorrow 8h30AM"** (23 December 2026,
   evening): what the conductor decided that night without the developer is marked "decided by the conductor while the
@@ -110,7 +111,7 @@ The developer's decisions, in the developer's words where they have a name; each
 ## Order of work
 
 Section A closes what part 1 built and needs no new design. Section B, the compositor, moved to
-[its own plan](PerformanceAndMotionCompositor_2026-12-22.md) on 22 December 2026. Section C holds the items not started
+[its own plan](../WIP/PerformanceAndMotionCompositor_2026-12-22.md) on 22 December 2026. Section C holds the items not started
 and the tab drag picture. Two items that edit the same source file do not run at the same time.
 
 ## A — Close-out of what part 1 built
@@ -197,7 +198,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
       `pm/w0-10-onscreen`, should the developer decide otherwise.
     - **Answered by the developer on 24 December 2026** ("Build it later", to "Close the scroll item W0.10 with no
       scroll-specific work built?"): the item stays closed here as measured, and the scroll rectangle is built after
-      the merge of this branch, under its own plan, [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md). The
+      the merge of this branch, under its own plan, [ScrollRectangle_2026-12-24.md](../WIP/ScrollRectangle_2026-12-24.md). The
       scroll layer is not part of that answer.
     - The receipt, its 123 raw reports and the run's log are in the measurement root under
       `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
@@ -2952,7 +2953,7 @@ and the tab drag picture. Two items that edit the same source file do not run at
     painted at every scroll frame of its neighbour. A scroll that moves pixels instead of repainting them is `W0.10`'s
     subject and would change this first.
     The developer decided on 24 December 2026 that it is built after the merge
-    ([ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md)).
+    ([ScrollRectangle_2026-12-24.md](../WIP/ScrollRectangle_2026-12-24.md)).
 - [x] `Specs/Core/Core_PerformanceAndResources.md` quotes 575 B per visible `Grid` cell where receipts give about 592
   to 596 B.
   - Where the two figures come from (read on 19 December 2026): the figure is the retained bytes of the `Grid`'s
@@ -3278,11 +3279,33 @@ and the tab drag picture. Two items that edit the same source file do not run at
     in `docs/upgrade.md`. `F31` of the plan of older faults has the record.
   - Not run that night, each needing the developer's word: any measurement on screen (the `FX4` menu receipt, `T42`), a
     push, a pull request.
-- [ ] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
+  - The final proof was run again on 25 December 2026 on `1dfd76d3f`, the code with the correction of `F31` (no file
+    under `src`, `include` or `Tests` changes after `f5771596d`), in a clean detached checkout: the nineteen suites
+    that take no focus, in the three configurations. Release (18:20 to 19:12) and the sanitizer build (19:13 to 22:04)
+    pass all nineteen, each with the line `All 19 requested suites passed.` of `test.ps1`; the sanitizer's detection
+    probe passes, no log holds a sanitizer report, and the whole `Embedded` suite is among them. Debug (16:34 to 18:19,
+    while another agent built and ran its own full test round on the machine) passes eighteen: `Tooltip` stopped at
+    `TestTooltipFollowsItsTargetBetweenDeadlinesInRealTime`, which waits 300 ms on the real clock ("nothing stays armed
+    for a retired target"). The same Debug program then passed that test alone five times of five and the whole suite
+    twice, and `Tooltip` passed in Debug through `test.ps1` in a round of its own (22:05 to 22:09): read as the load of
+    the machine and not as a fault, and the correction touches no tooltip code. The format check and the motion core
+    scan (26 of 26) pass in each round. A first round the same day on `cea204657`, the code before that correction, had
+    passed all nineteen in Debug and in Release. The suites that take the focus were not run again, by the developer's
+    decision of that day ("test will be later, if everything is done push and merge and move to done an keep a spec
+    with all the information to test"): their last passes are of 24 December 2026 on older code, and [the plan of the
+    suites owed](../WIP/FocusSuitesAfterPart2_2026-12-25.md) holds the runs to make on the merged code and what changed since.
+- [x] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that
   stays (the audit simplifications plan, the compositor plan, the remaining work ledger). The audit simplifications
   plan stays under WIP and merges with this code, as the next to run.
+  - Done on 25 December 2026, in the commit that adds this line: both plans are under `Specs/Plans/Done/`, their rows
+    moved from the WIP index to the Done index, and the links to and from them follow. Before it the developer answered
+    every decision taken in their absence (`D1` to `D13` of the plan of deferred tests, 24 and 25 December 2026), had
+    the older fault `F31` corrected on the branch ("Correct it now"), and put the suites that take the focus after the
+    merge ("test will be later"). What stays under WIP: the suites owed on the merged code (to run first), the audit
+    simplifications (next to build), the older faults, the deferred tests, the scroll rectangle, the compositor plan
+    (hold), the motion polish plan and the remaining work ledger.
 
 ### An audit of this branch (21 December 2026)
 
@@ -3455,7 +3478,7 @@ the corrections.
   `Grid` and the `Tree`, one motion box in place of sixteen deleters in the public header, the Windows includes of the
   public headers) are not part of this plan: none is started. The developer decided on 22 December 2026 that they wait
   and must not be forgotten: they are, with the three on `main`, the HIGH PRIORITY plan
-  [audit simplifications](AuditSimplifications_2026-12-22.md), the next to run after this branch merges. The shared
+  [audit simplifications](../WIP/AuditSimplifications_2026-12-22.md), the next to run after this branch merges. The shared
   rows glide is the "not factored" point under `W5.5`, which goes with it.
 - [x] The proof of the corrections on the merged tip (22 December 2026, no worker building). Round a on `b8b32e3aa`:
   `Foundation`, `Grid`, `Accessibility`, `Animation`, `Control`, `NewControls`, `Rendering`, `WindowHost`, `Tree`,
@@ -3505,7 +3528,7 @@ the corrections.
 
 ## B — Compositor (moved)
 
-Moved whole on 22 December 2026 to the [compositor plan](PerformanceAndMotionCompositor_2026-12-22.md), on the
+Moved whole on 22 December 2026 to the [compositor plan](../WIP/PerformanceAndMotionCompositor_2026-12-22.md), on the
 developer's decision ("Yes, split B"): `W5.9` (compositor layers, rest), `W9.8` (layer caps), `W5.10` (independent
 scrolling) and `W5.11` (compositor animations), with two points of this plan that need them (the snapshot bytes of
 `W5.6` against the `W9.8` cap, and slice 4 of the tab drag picture). What this branch built of `W5.9`, the corrections
@@ -6553,11 +6576,11 @@ item still leaves open and where its implementation differs from its text.
 | Checks owed | Tests failing once under load; small work; small bounds. | `T30`-`T33`; `D5` |
 
 Written at the final proof of the night of 23 to 24 December 2026. `T` and `D` name items of the
-[plan of deferred tests](MotionTestGapsFollowUp_2026-12-23.md), where a `D` is a decision the conductor took while the
+[plan of deferred tests](../WIP/MotionTestGapsFollowUp_2026-12-23.md), where a `D` is a decision the conductor took while the
 developer was away and that waits for the developer's word; `F` names items of the
-[plan of older faults](OlderFaultsFollowUp_2026-12-23.md). `W5.12` and `W10.3` have no row: no deferred item and no
+[plan of older faults](../WIP/OlderFaultsFollowUp_2026-12-23.md). `W5.12` and `W10.3` have no row: no deferred item and no
 decision names them, and the limits their own rows state stay as stated. Two kinds of points that this plan held
 outside its items are in those plans too since 24 December 2026: the read after a capture release, seen while this plan
 was reconciled with the audit record (`F28`), and what earlier work kept as it is and never put to the developer
 (`D13`). `D8` was answered by the developer on 24 December 2026 ("Build it later"): the scroll rectangle is built after
-the merge, under its own plan, [ScrollRectangle_2026-12-24.md](ScrollRectangle_2026-12-24.md).
+the merge, under its own plan, [ScrollRectangle_2026-12-24.md](../WIP/ScrollRectangle_2026-12-24.md).

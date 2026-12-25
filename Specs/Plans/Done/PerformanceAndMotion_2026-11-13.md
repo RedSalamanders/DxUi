@@ -1,7 +1,7 @@
 # Performance and motion plan: speed, frame rate, memory and animation, 13 November 2026
 
 Closed on 13 December 2026 by the developer's decision, with what was built, and archived; everything that remains
-is in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md), under the same item numbers. Of the 92
+is in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md), under the same item numbers. Of the 92
 items, 69 are ticked in full and 8 are ticked as delivered in part (`W5.4`, `W5.5`, `W5.6`, `W5.9`, `W5.12`,
 `W5.13`, `W10.1`, `W10.3`), each with a line naming its rest in part 2; 8 are closed unbuilt or as written
 (`W4.1`–`W4.6`, `W4.8`, `W6.1`); 6 not started moved to part 2 whole and keep one line here (`W5.10`, `W5.11`,
@@ -212,7 +212,7 @@ Decided by the developer on 23 November 2026. The plan stays one document; the w
    item of this plan waits for them, so the order of the other waves does not change. Step 3 is pull request 406,
    open at the time of the split. On 13 December 2026 the developer closed this plan with what step 3 had built;
    what it had not built, with the points below that it carried, moved to the
-   [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+   [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 What moves with step 3:
 
@@ -446,7 +446,7 @@ hardware, memory that is attributed, and two experiments that choose the archite
     prototypes as built and kept unmerged until the judged run; they are on the unmerged branch that part 2 names,
     and no receipt of this item exists. The judged run on screen and the scroll
     rectangle of `W4.9` that waits for it are `W0.10 (rest)` in the
-    [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md). The text below is kept as written.
+    [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md). The text below is kept as written.
   - **Why**: scrolling is the most common full-viewport motion, and region invalidation alone does not make it cheaper
     than a full repaint; `ScrollPanel` only clips (`DxUi.Controls.cpp:11311`), and `Present1`'s scroll rectangle is
     unused.
@@ -1145,7 +1145,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     `PageIndicator`, the `TabControl` selected tab's chrome, `Splitter`, `NumericStepper`, `ColorSwatch` and the
     `ColorPicker` focus ring move through the motion core on shared tokens, with one shared motion probe in place of
     the per-control progress probes.
-  - **Moved**: the rest is `W5.4 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): the
+  - **Moved**: the rest is `W5.4 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
     allocation proof on the window host and the controls slice one does not cover.
   - **Why**: the state changes users notice most snap: the `Toggle` knob, the `Checkbox` mark, the checked color,
     popup open and close; the rest use one of the six patterns of `W5.1`.
@@ -1155,7 +1155,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     recorder; the `Tree`'s expand and collapse glide on it on `spring.spatial`, with no row record kept, no sort and
     no row cap; `StackPanel::SetLayoutTransitionEnabled(true)` (off by default) glides the children a layout moved,
     fades in and grows an added child and removes a child at once.
-  - **Moved**: the rest is `W5.5 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md):
+  - **Moved**: the rest is `W5.5 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md):
     `FlexPanel` and `FormPanel`, the removed child's fading picture, `Grid` rows, the `TabControl` reorder
     glide, the gate's gallery capture and the known defects.
   - **Why**: only `Tree` animated layout change, by copying every visible `TreeItemData` twice per expand and sorting
@@ -1170,7 +1170,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     `PageHost`, reported in `EmbeddedStatistics::pageSnapshotBytes`; a `SetPage` mid-flight continues from what is
     shown.
   - **Moved**: what its gate still lacks is `W5.6 (rest)` in the [part 2
-    plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+    plan](PerformanceAndMotionPart2_2026-12-13.md).
   - **Why**: `PageHost` connected animation drew an accent rectangle over `LerpRect(source, target)`, not content,
     and its page paint called `CreateLayer` up to four times per transition frame.
   - **Needs**: `W5.1`, `W5.3`, `W4.3`. **Size**: M.
@@ -1204,16 +1204,16 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     `src/Controls/DxUi.CompositionLayers.cpp`, reachable from tests
     (`Tests/Controls/Controls.Tests.CompositionLayers.cpp`) and used by NO control; the promotion rule "Next frame"
     (decided by the developer on 13 December 2026); six refusals that keep the subtree in the main surface.
-  - **Moved**: everything else is `W5.9 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md):
+  - **Moved**: everything else is `W5.9 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md):
     the open points of the third review, slices 2 to 7, the cap and the gate.
   - **Why**: `WindowHost` owned a DirectComposition device with one visual whose content is the swap chain; every
     slide, fade or scroll repaints the window on the UI thread, so a busy UI thread stalls motion (`G7` today: every
     frame).
   - **Needs**: `W0.9`, `W0.10`, `W5.3`, `W9.8`. **Size**: L.
 - [ ] **W5.10 Independent scrolling.** Moved to part 2 whole:
-  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 - [ ] **W5.11 Compositor animations.** Moved to part 2 whole:
-  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 - [x] **W5.12 Materials.**
   - **Delivered in part** ([fragment](https://github.com/RedSalamanders/DxUi/blob/76dfd0b6fe2a54915b5a859657ad56abd69551b5/Changes/2026-12-07-overlay-materials.md), evidence under
     `Measurements/PerformanceAndMotion_2026-11-13/W5.12/`): overlay materials no longer read the screen. Popup windows
@@ -1222,7 +1222,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     capture blur the view's own surface in the frame, so content that changes behind them shows through; region
     frames under a blurred list equal whole frames; High Contrast draws the solid themed fill; DxUi makes no GDI
     capture; new `material-*` tokens.
-  - **Moved**: the rest is `W5.12 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): one
+  - **Moved**: the rest is `W5.12 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): one
     failing random seed, the 200 window seeds in Debug, a short third review and the focus-taking menu suites.
   - **Why**: popup backdrops came from a GDI `BitBlt(... CAPTUREBLT)` screen capture that was then blurred, a privacy
     and cost problem; `SetSystemBackdrop` applied `DWMWA_SYSTEMBACKDROP_TYPE` to the host HWND only.
@@ -1232,7 +1232,7 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     to whole device pixels, drawn inside the pixel-snapped outline at full coverage; a pure translation moves its
     subtree by whole device pixels vertically; at 125, 150 and 175% a translated subtree is painted at device scale
     (the developer: "Keep it"); new `ControlHost::GetPaintScale()`.
-  - **Moved**: the rest is `W5.13 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): a
+  - **Moved**: the rest is `W5.13 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): a
     4-pixel `TabControl` difference at 144 DPI, the Direct2D-alone point, gallery captures, a short review and
     the gate's text; widening to `ScrollPanel` content is not decided.
   - **Why**: `DrawRoundedRect` snapped edges to integer pixels and then stroked 1 DIP centred on that edge, so a
@@ -1240,9 +1240,9 @@ row of the `W5.4` table; `G7` met on `FX11` and `FX9` in composition mode.
     shimmer against their box.
   - **Needs**: `W5.3`. **Size**: M.
 - [ ] **W5.14 Reduced-motion policy.** Moved to part 2 whole:
-  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 - [ ] **W5.15 `Expander` control.** Moved to part 2 whole:
-  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 ## W6 — Text and layout engine
 
@@ -1717,7 +1717,7 @@ are hand counts until the `W9.1` probes exist. Exit: `G13` met.
   - **Needs**: `W8.2`, `W8.3`, `W9.1`. **Size**: M.
 
 - [ ] **W9.8 Retained-scene and layer caps.** Moved to part 2 whole:
-  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 ## W10 — Scale, and the conditional GPU backend
 
@@ -1732,7 +1732,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
     primitive (`src/Support/ListExtents.h`) through which `Tree`, the `ComboBox` popup, `Grid` and the menu popup
     do their row arithmetic; a `Grid` hover frame allocates nothing of DxUi's own and a hover change repaints the two
     rows involved; the `FX9` receipts.
-  - **Moved**: the rest is `W10.1 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): the
+  - **Moved**: the rest is `W10.1 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
     memory series at the proof round, the `G6` judged run, the focus-taking menu suites with a new `FX4` menu
     receipt, and the Implementation record row.
   - **Why**: `Grid`, `Tree`, menu and `ComboBox` popups each kept their own row arithmetic (`W2.2`, `W2.5`, `W2.6`);
@@ -1772,7 +1772,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
     optional `IGridRowAvailability` (`DXUI_HAS_ASYNC_MODELS`); pending and failed rows keep their identity and draw
     placeholders; the request and arrival protocol; every other reader of the model and UI Automation leave a pending
     row's content alone.
-  - **Moved**: the rest is `W10.3 (rest)` in the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md): the
+  - **Moved**: the rest is `W10.3 (rest)` in the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md): the
     placeholders' slow pulse, the failed-row text, the `Tree`, the `FX9` gate, documentation, design system page
     and gallery, and an independent review.
   - **Why**: `IGridModel` and `ITreeModel` answer synchronously, so a model backed by I/O or a remote source stalls
@@ -1780,7 +1780,7 @@ Exit: `G15` met; `W10.4` either meets its go criterion or is closed unbuilt.
   - **Needs**: `W10.1`. **Size**: M.
 
 - [ ] **W10.4 DxUi-owned GPU backend (conditional).** Moved to part 2 whole:
-  see the [part 2 plan](../WIP/PerformanceAndMotionPart2_2026-12-13.md).
+  see the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
 
 ## Implementation record
 

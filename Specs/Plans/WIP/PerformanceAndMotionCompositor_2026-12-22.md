@@ -1,7 +1,7 @@
 # Performance and motion plan, compositor: layers, independent scrolling and animations, 22 December 2026
 
 Status: HOLD — created on 22 December 2026, when the developer decided to move the compositor section out of the
-[performance and motion plan, part 2](PerformanceAndMotionPart2_2026-12-13.md), so that part 2 closes on its sections A
+[performance and motion plan, part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md), so that part 2 closes on its sections A
 and C ("Yes, split B"). This plan holds that section whole, as it stood that day, with two points of other items that
 need it. A ticked item is implemented; an unticked item is not. Nothing of it is in progress: it waits for part 2 to
 close, and resumes when the developer says.
@@ -11,7 +11,7 @@ close, and resumes when the developer says.
   [input and accessibility](../../UI/UI_InputAndAccessibility.md),
   [embedded rendering](../../Rendering/Rendering_EmbeddedD3D11.md),
   [Win32 host](../../Rendering/Rendering_Win32Host.md) and [validation](../../Testing/Testing_Validation.md).
-- **Coordinated plans**: [part 2](PerformanceAndMotionPart2_2026-12-13.md) holds the rest of the performance and motion
+- **Coordinated plans**: [part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md) holds the rest of the performance and motion
   work. Its judged scroll run (`W0.10`) chooses whether the scroll layer (slice 7 of `W5.9`) is built, and its `W5.6`
   and its tab drag picture each hand one point over (last section). [Remaining work](RemainingWork_2026-11-04.md) owns
   D-P1 and D-Q1, as before.

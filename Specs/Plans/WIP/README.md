@@ -19,11 +19,9 @@ owner, and a `git show` recovery command.
 
 - **ACTIVE**: [Remaining work and qualification](RemainingWork_2026-11-04.md) — the general DxUi execution and qualification ledger, with a verified checkpoint, ordered tasks and deferred decisions.
 
-- **ACTIVE**: [Performance and motion, part 2: motion and scale](PerformanceAndMotionPart2_2026-12-13.md) — what remains of the performance and motion plan of 13 November 2026 (now under Done), closed on 13 December 2026 with what was built, apart from the compositor: the close-out of items built in part (`W5.4`, `W5.5`, `W5.6`, `W5.12`, `W5.13`, `W10.1`, `W10.3`) and the `W0.10` judged scroll run, with the checks owed across them; and the items not started (`W5.14`, `W5.15`; the conditional `W10.4` was closed unbuilt on 23 December 2026) with the `TabControl` tab drag picture. Item numbers are kept from the first plan. Since the final proof of 24 December 2026 every row is ticked but the close in the branch's pull request; what the items leave open is in the plan's Implementation record and in the plans of deferred tests and older faults.
 
 - **HOLD**: [Performance and motion, compositor: layers, independent scrolling and animations](PerformanceAndMotionCompositor_2026-12-22.md) — the compositor section moved out of part 2 on 22 December 2026 on the developer's decision: the rest of compositor layers (`W5.9`), the layer cap (`W9.8`), independent scrolling (`W5.10`) and compositor animations (`W5.11`), with two points of part 2 that need them. It waits for part 2 to close.
 
-- **ACTIVE**: [Red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md) — two audits of 21 December 2026, of `main` and of the performance and motion part 2 branch, merged: each finding is verified against the code, then corrected with its test on the part 2 branch, before that plan goes on.
 
 - **ACTIVE**: [Motion polish: what transitions.dev shows and DxUi lacks](MotionPolish_2026-12-24.md) — planned on 24 December 2026, nothing started; waits for pull request 418 and the two highlight and row glide simplifications. A "Reduced motion" setting in every application that leaves only short fades, a speed for each direction, keys that land at once, opening motion for the `ComboBox` list and menus, quicker tooltips, content swaps, validation, rows and tags that appear, and six decisions for the developer.
 

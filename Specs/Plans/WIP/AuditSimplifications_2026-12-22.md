@@ -4,7 +4,7 @@ Status: ACTIVE — **HIGH PRIORITY: the next plan to run.** Created on 22 Decemb
 later BUT this must not be forgotten and log as a high prio next spec in spec folder and of course archive with all
 this code when it will be merge". The two red-team audits of 21 December 2026 proposed seven simplifications beside
 their findings. The findings are corrected on the performance and motion part 2 branch
-([red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md)); the simplifications were kept out of it, so that
+([red-team audit remediation](../Done/RedTeamAuditRemediation_2026-12-21.md)); the simplifications were kept out of it, so that
 code just proven is not rewritten before it merges. None is started. A ticked item is implemented; an unticked item is
 not.
 
@@ -21,9 +21,9 @@ not.
   [performance and resources](../../Core/Core_PerformanceAndResources.md),
   [controls and layout](../../UI/UI_ControlsAndLayout.md) and [validation](../../Testing/Testing_Validation.md). No
   contract text is expected to change: these are refactorings.
-- **Coordinated plans**: [performance and motion, part 2](PerformanceAndMotionPart2_2026-12-13.md), whose `W5.5`
+- **Coordinated plans**: [performance and motion, part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md), whose `W5.5`
   records the rows glide's code as written twice, which `SIM2` settles;
-  [red-team audit remediation](RedTeamAuditRemediation_2026-12-21.md), which holds the findings and the verifiers'
+  [red-team audit remediation](../Done/RedTeamAuditRemediation_2026-12-21.md), which holds the findings and the verifiers'
   readings named below; [remaining work](RemainingWork_2026-11-04.md), the general ledger.
 - **Where the text comes from**: the audits' own proposals, with what the verifiers of 21 December 2026 read and what
   the conductor counted on 22 December 2026. The audits' line numbers are those of the commits they audited and have

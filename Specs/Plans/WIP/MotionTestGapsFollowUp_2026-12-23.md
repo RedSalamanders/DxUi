@@ -8,9 +8,11 @@ never shown able to fail, cases no test reaches, the same test on a native windo
 counts. Closing each on the branch kept moving its close. They are logged here instead, 53 items, so that none is lost.
 None is started. It also lists, as `D1` to `D12`, what the conductor decided on the night of 23 to 24 December 2026
 while the developer was away ("don't block on question for the following you are on your own until tomorrow 8h30AM"):
-each is "kept as built" (`D12`: closed as measured) and waits for the developer's word, which the item records once
-given (`D8` was answered on 24 December 2026); `D13` gathers what earlier work kept as it is and never put to the
-developer. A ticked item is done or confirmed; an unticked item is not.
+each was "kept as built" (`D12`: closed as measured), and `D13` gathers what earlier work kept as it is and had never
+put to the developer. The developer answered all thirteen on 24 and 25 December 2026, and each item records the answer:
+seven are confirmed as built (`D2`, `D4`, `D6`, `D7`, `D9`, `D11`, `D13`), `D12` is closed as measured, `D8` closes
+with the scroll rectangle built after the merge, and four were changed on the part 2 branch (`D1`, `D3`, `D5`, `D10`).
+A ticked item is done or confirmed; an unticked item is not.
 
 - **What stays on the part 2 branch**: every fault that branch introduced, everything the developer decided for it, and
   the test gaps a user of an application could meet (the painted border of a hovered field in High Contrast, a focused
@@ -32,7 +34,7 @@ developer. A ticked item is done or confirmed; an unticked item is not.
   [input and accessibility](../../UI/UI_InputAndAccessibility.md) and
   [performance and resources](../../Core/Core_PerformanceAndResources.md). No contract text is expected to change,
   unless a test finds a fault.
-- **Coordinated plans**: [performance and motion, part 2](PerformanceAndMotionPart2_2026-12-13.md), which records each
+- **Coordinated plans**: [performance and motion, part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md), which records each
   row where it was found, with what was built and read; [audit simplifications](AuditSimplifications_2026-12-22.md),
   whose `SIM2` merges the two rows glides that `T8`, `T9` and `T10` test;
   [older faults](OlderFaultsFollowUp_2026-12-23.md);
@@ -264,7 +266,7 @@ for the developer. `T53` goes with `F31` of the plan of older faults.
 
 ### The audits' remediation record
 
-From [the record of the two audits of 21 December 2026](RedTeamAuditRemediation_2026-12-21.md), which is archived with
+From [the record of the two audits of 21 December 2026](../Done/RedTeamAuditRemediation_2026-12-21.md), which is archived with
 part 2: what its corrections state as not tested, not measured or not done. Its findings are all corrected; its faults
 that stay are in the plan of older faults (`F26` to `F32`).
 
@@ -387,7 +389,7 @@ that stay are in the plan of older faults (`F26` to `F32`).
 
 Each was an open question of the part 2 plan. Each is answered "kept as built", so that nothing an application sees
 changed that night. A tick here is the developer's word on the item: a confirmation, or another answer, which the item
-then records and which becomes work of this plan or of its own.
+then records and which becomes work of this plan or of its own. All thirteen are answered.
 
 - [x] **D1 A reset of the interaction state lets a `ComboBox`'s hover and focus looks fade.** Kept as built. From
   `W5.4`, the `ComboBox`'s field looks. As recorded: Not corrected: at a reset of the interaction state with the inner

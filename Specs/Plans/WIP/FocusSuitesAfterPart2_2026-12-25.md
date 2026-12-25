@@ -15,7 +15,7 @@ unticked item is not.
   `Control`, `MenuExitLifetime`, `NewControls`, `EditorControls`, `TextField`, `MultilineText`, `ReadOnly`, `ComboBox`,
   `Tree`, `Tooltip`, `Rendering`, `Animation`, `Accessibility`, `WindowHost`, `InteractiveLease`), whole, in Debug, in
   Release and under the sanitizer, with the closing checks. The record is the row "The final proof of this branch" of
-  the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md).
+  the [part 2 plan](../Done/PerformanceAndMotionPart2_2026-12-13.md).
 - **Proven on an older code only**: the suites below. Their last whole pass is of 24 December 2026, between 04:24 and
   05:40, on the commits `a0ef04820` to `d6a03871d` of the part 2 branch, while the developer was away:
   - `Menu`: 142 tests, whole, in Release, under the sanitizer and in Debug (on `d6a03871d`).

@@ -18,7 +18,7 @@ item is not.
   ms. The UI thread took 2.79 and 2.70 ms of a frame's 8.33 ms. So the scroll rectangle paints 11.6 times fewer pixels
   and takes 19% off the render time. It does not reach the budget `G6` (0 missed frames): no way did, and in the run of
   20:45 that day, which is not judged, it missed more frames than a whole repaint. The whole record is the item `W0.10`
-  of the [part 2 plan](PerformanceAndMotionPart2_2026-12-13.md); the receipt is in the measurement root under
+  of the [part 2 plan](../Done/PerformanceAndMotionPart2_2026-12-13.md); the receipt is in the measurement root under
   `evidence\PerformanceAndMotionPart2_2026-12-13\W0.10\20261223T200632Z-judged\`.
 - **Where the prototype is**: the branch `pm/w0-10-onscreen` on `origin`, at `cbd771a3d`. Its last eight commits (from
   `2252d85b3`) hold the three ways behind a test switch (`src/Controls/DxUi.ScrollPrototype.h`,
@@ -37,7 +37,7 @@ item is not.
 - **Owning contracts**: [the Win32 host](../../Rendering/Rendering_Win32Host.md), which says today that the scroll
   rectangle is not used; [embedded hosting](../../Rendering/Rendering_EmbeddedD3D11.md);
   [validation](../../Testing/Testing_Validation.md).
-- **Coordinated plans**: [performance and motion, part 2](PerformanceAndMotionPart2_2026-12-13.md), which holds the
+- **Coordinated plans**: [performance and motion, part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md), which holds the
   measurement; the [compositor plan](PerformanceAndMotionCompositor_2026-12-22.md);
   [remaining work](RemainingWork_2026-11-04.md), the general ledger.
 
