@@ -1080,8 +1080,8 @@ the flight ends where the target is drawn at rest.
   A `PageHost` moved at another moment of the call does not refuse the page; the new page follows it:
   - while the new page takes its bounds or is attached, with no transition running: the new page is installed, on the
     `PageHost`'s host or on none. A `PageHost` that is moved again each time the page follows it, more than four times, and
-    ends on a host refuses the page, which is then on none (`Rendering_EmbeddedD3D11.md`). With one running, the `PageHost`'s own detach has ended it and changed its pages, so the
-    page the call brought is refused as above;
+    ends on a host refuses the page, which is then on none (`Rendering_EmbeddedD3D11.md`). With a transition running, the
+    `PageHost`'s own detach has ended it and changed its pages, so the page the call brought is refused as above;
   - in the destructor of the page shown, at a change that lands at once: the new page is the current one already (after
     `SetPage(nullptr)` there is none);
   - in a callback raised after the installation.
