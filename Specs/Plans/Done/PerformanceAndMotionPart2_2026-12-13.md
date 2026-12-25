@@ -3303,8 +3303,10 @@ and the tab drag picture. Two items that edit the same source file do not run at
     commit that adds this line includes the header there and in
     `Tests/Embedded/Embedded.Tests.RichPreparationBenchmark.cpp`, a probe built by hand that has the same line. No
     suite builds either file, so the proof above stands as run. The quick checks and the full `./validate.ps1` passed
-    on `c8dcb9b55`; the three are run again on the commit that adds this line before the push, and the pull request has
-    their result.
+    on `c8dcb9b55`; the three passed on the commit that adds this line (`e2968f465`), and are run once more on the last
+    commit before the push: the pull request has their result. The probe, compiled once in Debug, stops at an older
+    fault of its own that `main` has too: `F36` of the [plan of older
+    faults](../WIP/OlderFaultsFollowUp_2026-12-23.md).
 - [x] At the close, in the pull request of this branch ("archive with all this code when it will be merge", the
   developer, 22 December 2026; the conductor's reading of these words): this plan and the red-team audit remediation
   move to `Specs/Plans/Done/` and leave the WIP index, each once its open points are closed or handed to a plan that

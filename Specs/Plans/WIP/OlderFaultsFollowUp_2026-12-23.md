@@ -40,7 +40,8 @@ pixels at three scales, to explain first. `F26` to `F32` came from the audit rem
 with part 2, and from the review made that day of its second attach correction: `F26` and `F28` wait for a decision,
 `F27` needs a design, `F29` goes with `F2`, `F31` was corrected on that branch, `F30` and `F32` are verified first.
 `F33` and `F34` came from the developer's answer on the `Tree`'s view at a drop (24 December 2026): `F33` waits for a
-decision, `F34` is what that change left, `F35` is a look its review found.
+decision, `F34` is what that change left, `F35` is a look its review found. `F36` came from the closing checks of that
+branch (25 December 2026): a probe that no script builds.
 
 ## Items
 
@@ -441,3 +442,14 @@ decision, `F34` is what that change left, `F35` is a look its review found.
     of that kind (a child of the dragged row first in view), of 9 rows that move 7 glide: which two do not was not
     examined.
   - **The way, if it is wanted**: when any row of the dragged rows glides, draw all of them above the others.
+- [ ] **F36 The rich preparation probe built by hand does not compile.** Low. No user sees it; no script builds it.
+  - **From the closing checks of the part 2 branch (25 December 2026), compiled once by the conductor**:
+    `Tests/Embedded/DxUi.RichPreparationBenchmark.vcxproj` (Debug, x64, `TargetRoot` the checkout) stops at line 28 of
+    `Tests/Embedded/Embedded.Tests.RichPreparationBenchmark.h`: error C3861, `StoppedTestClock` is not found. The
+    helper is in `Tests/Support/Support.Tests.EmbeddedClock.h`, which the header does not include and whose folder is
+    not among the project's include directories. `main` has the same line, and the header's last change (`211e7a6f9`)
+    is on `main`: the fault is older than part 2. Only Debug was tried.
+  - **What part 2 touched there**: one line of the probe's `main` that turns the Debug mark off and, at the close, the
+    include that line needs (`<DxUi/Diagnostics.h>`). The compile reported no other error.
+  - **The way**: include the helper and add its folder to the project, compile in the three configurations, then decide
+    whether a script builds the probe, so that it cannot rot again, or whether it goes.
