@@ -5053,6 +5053,34 @@ void TakeOffHost(Control& control, ControlHost& host) noexcept
     if (! lifetime.expired())
         TakeOffHostPastOverrides(control, host);
 }
+// `control` leaves whatever host it is on for none, also where its override answers "no host" by staying there or going to another.
+void TakeOffEveryHost(Control& control) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
+    if (ControlHost* const host = AssignAccess::Host(control))
+        TakeOffHost(control, *host);
+    if (lifetime.expired())
+        return;
+    if (ControlHost* const host = AssignAccess::Host(control))
+        TakeOffHostPastOverrides(control, *host);
+}
+// Whatever is below `container` and on a host that its own container is not on leaves it: an override kept it from following.
+void TakeStraysOffTheirHosts(Control& container) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(container);
+    Panel* const panel                = dynamic_cast<Panel*>(&container); // its own children, as in TakeChildrenOffHost
+    for (size_t index = 0u; ! lifetime.expired() && index < (panel ? panel->GetChildren().size() : container.GetLogicalChildCount()); ++index)
+    {
+        Control* const child = panel ? panel->GetChildren()[index].get() : container.GetLogicalChild(index);
+        if (! child)
+            continue;
+        const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
+        if (AssignAccess::Host(*child) && AssignAccess::Host(*child) != AssignAccess::Host(container))
+            TakeOffEveryHost(*child);
+        if (! childLifetime.expired())
+            TakeStraysOffTheirHosts(*child);
+    }
+}
 } // namespace
 
 void Detail::ReleaseHostChanges(ControlHost& host) noexcept
@@ -5760,9 +5788,10 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
     // After each step that runs application code: whether the control and its parent still exist. A parent taken out of its
     // host there, or put in another, does not reach this control, which is not yet among its children: the control follows it.
     // That walk runs application code too, which may move the parent again or destroy the host it had reached: the control follows
-    // again, but a few times only in one attach, or code that moves the parent at every change would never let it return. A control
-    // that is then still on a host its parent is not on, also where an override keeps it there, leaves it for no host: nothing
-    // would take it off when that host is destroyed.
+    // again, but a few times only in one attach, or code that moves the parent at every change would never let it return. An override
+    // that keeps the control from joining its parent's host, or puts it on another, is asked again as often. A control that is then
+    // still on a host its parent is not on leaves it for no host, and so does, after each time, whatever is below it on a host that
+    // its own container is not on: nothing would take them off when that host is destroyed.
     constexpr int kMostFollows  = 4;
     int follows                 = 0;
     const auto standsWithParent = [this, parent, followsParent, &lifetime, &parentLifetime, &follows]() noexcept
@@ -5779,8 +5808,10 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
                 ++follows;
                 PropagateHost(parent->_host);
             }
-            else if (_host)
-                TakeOffHost(*this, *_host);
+            else
+                TakeOffEveryHost(*this);
+            if (! lifetime.expired())
+                TakeStraysOffTheirHosts(*this);
             if (lifetime.expired())
                 return false;
             if (leaves)

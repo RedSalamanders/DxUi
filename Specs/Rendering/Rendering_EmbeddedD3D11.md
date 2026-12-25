@@ -223,10 +223,16 @@ control's ancestor chain at once, and the call that was attaching the control de
 calls built on it return null). A parent taken out of its host there and kept, or put in another host, takes the control
 with it: the attach ends with the control on the host its parent then stands on, also when another host the parent was
 put in meanwhile is destroyed before the control has reached it. The control follows its parent at most four times in one
-attach. Where application code still moves the parent after that, or a `PropagateHost` override keeps the control from
-following, the control does not end on its parent's host but on no host: the library takes it off the one it is on, which
-its parent has left. It can join a host again when its parent next changes host; `PageHost::SetPage` refuses such a page.
-No ending of the attach leaves the control on a host its parent is not on. A control that leaves may destroy its
+attach; a `PropagateHost` override that keeps the control from joining its parent's host, or puts it on another one, is
+asked again as often, also where the parent never moved. A control that is then still not on its parent's host (application
+code went on moving the parent, or such an override) ends on no host: the library takes it off the host it is on, if any,
+also past an override that keeps it there or sends it to another. If the parent is on no host too, the control ends where
+its parent is, and `PageHost::SetPage` takes such a page. If the parent is on a host, `SetPage` refuses the page, and any
+other control can join a host when its parent next changes host. After each time the control has followed, whatever is
+below it on a host that its own container is not on is taken off the same way. No ending of the attach leaves the control
+on a host its parent is not on, but for one case: application code that itself calls the control's `PropagateHost` while
+the library takes the control off (from its `CancelVisualContentPreparation`, for example) decides where it stays. A
+control that leaves may destroy its
 parent in its first callback. A page a `PageHost` lets go when a transition ends, and a cleared panel's children, have
 no parent from before that callback, and report there the flow direction and the density of a control with no parent. A
 page `PageHost::SetPage` takes out at once still names the `PageHost` there; the `PageHost` checks that it still exists

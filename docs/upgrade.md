@@ -397,11 +397,14 @@ page that was already leaving or was never painted, or a focus, capture, tooltip
 of these changes ended with the new page installed, and `SetPage(nullptr)` removed the page. If your code moves the
 `PageHost` there, call `SetPage` again afterwards; `GetPage()` tells which page is shown. A `PageHost` moved while the
 new page is attached, with no page transition running, or in the destructor of the page shown at a change that lands at
-once, still takes the new page with it. Moved while the new page is attached during a running transition, it refuses that
-page, as above.
+once, still takes the new page with it, unless your code moves it again each time the page has followed: after four times
+the page is left on no window or view, and a `PageHost` that is on one refuses it. Moved while the new page is attached
+during a running transition, it refuses that page, as above.
 
 A `PropagateHost` override of yours may be called with the host its control is on already, or with `nullptr` for a
-control that is on none. Pass the call to the base each time.
+control that is on none. Pass the call to the base each time. An override that keeps the control from its panel's host in
+`AddChild` is called up to four times more there. If it has put the control on another host, the control no longer stays
+on that one: it ends on no host.
 
 ### Overlay materials
 

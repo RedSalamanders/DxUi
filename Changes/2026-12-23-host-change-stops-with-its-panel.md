@@ -24,9 +24,14 @@
     code moves the panel to another one meanwhile and destroys that one before the control has reached it. The control
     ends where its panel is, on no window or view if the panel is on none.
   - Code that moves the panel each time the joining control changes window or view no longer keeps `AddChild` from
-    returning. The control follows its panel at most four times in one call. If the panel has moved again by then, or if
-    a `PropagateHost` override keeps the control from following, the control ends on no window or view until its panel
-    next changes window or view.
+    returning. The control follows its panel at most four times in one call. If the panel has moved again by then, the
+    control ends on no window or view until its panel next changes window or view, and `PageHost::SetPage` refuses such
+    a page when the `PageHost` is on a window or view.
+  - A `PropagateHost` override that keeps a joining control from its panel's window or view, or puts it on another one,
+    is now called up to four times more in `AddChild`, also when the panel does not move. The control then ends on no
+    window or view: one that such an override put on another no longer stays there. The same holds for one that would
+    stay on the window or view its panel has left, and for a control of that kind below the one that joins when the
+    panel moves meanwhile.
   - A focused text field that a request puts back on its window or view as it leaves keeps its blinking caret. If the
     focus has gone to another field meanwhile, the caret stays with that field.
   - Validation: the `Embedded` suite destroys the view at every request of these calls, and moves the panel from its
