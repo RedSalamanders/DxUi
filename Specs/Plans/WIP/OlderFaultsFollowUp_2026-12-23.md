@@ -376,6 +376,9 @@ change left, `F35` is a look its review found.
     destroyed inside a callback, which the same paragraph of the specification excludes.
   - **Correction**: end the loop only when the parent's host is unchanged since the call too, and bound its passes; a
     test in the form of `--test-attach-parent-destroyed all`.
+  - **Decided by the developer on 25 December 2026** ("Correct it now", to "Correct the older fault F31 (a view
+    destroyed inside a callback) after the merge?"): corrected on the part 2 branch, before its merge, and not with
+    `F2`, whose other points stay for after it. The other choice put was to leave it here until then.
 
 - [ ] **F32 A page that application code deletes during its own detach is freed again.** Low. To verify first.
   - **From the same review, by reading; older than part 2**: `PageHost::FinishTransition` and
