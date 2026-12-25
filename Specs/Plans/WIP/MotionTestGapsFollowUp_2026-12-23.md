@@ -585,7 +585,7 @@ then records and which becomes work of this plan or of its own.
   - **Confirmed by the developer on 24 December 2026** ("Yes, close it", to "Close the row memory item W10.1 on its
     figures as measured?"). The menu receipt stays `T42`.
 
-- [ ] **D13 What earlier work of part 2 kept as it is and never put to the developer.** Kept as built. Not decided on
+- [x] **D13 What earlier work of part 2 kept as it is and never put to the developer.** Kept as built. Not decided on
   the night of 23 to 24 December 2026: gathered here on 24 December 2026 from the audit remediation record and from the
   part 2 plan, when both were prepared for their archive, so that each has one place.
   - The `Expander`: its chevron turns with the reveal on `spring.spatial`, so that one toggle makes one start; the clip
@@ -601,3 +601,5 @@ then records and which becomes work of this plan or of its own.
     bounded; the page flow's guard against a bottom that is not a number stays as a defence, no public route to it
     being known.
   - To decide otherwise: name the point; each then becomes an item of this plan or of the plan of older faults.
+  - **Confirmed by the developer on 25 December 2026** ("Yes, keep them", to "Keep the four points of D13 as built
+    (Expander, motion setting, ComboBox, manuscript)?"). The other choice put was to go through the points one by one.
