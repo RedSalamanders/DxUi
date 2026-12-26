@@ -3,6 +3,7 @@
 #include <DxUi/Failure.h>
 
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.PointerContacts.h"
 
 #include <Windows.h>
@@ -333,7 +334,8 @@ void ScrollAxisMotion::Stop(uint64_t nowUs) noexcept
 
 void ScrollAxisMotion::StartSpring(double anchor, double from, double velocity, double target, uint64_t nowUs, const MotionPolicy& policy, Phase phase) noexcept
 {
-    if (! policy.ShouldAnimate() || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target) || (from == target && velocity == 0.0))
+    if (! policy.Allows(MotionClass::Spatial) || ! std::isfinite(from) || ! std::isfinite(velocity) || ! std::isfinite(target) ||
+        (from == target && velocity == 0.0))
     {
         Land(target);
         return;
@@ -390,7 +392,7 @@ bool ScrollAxisMotion::Wheel(double distanceDip, bool immediate, uint64_t nowUs,
     const double next = Clamp(base + distanceDip);
     if (next == base)
         return false; // at the edge: the wheel stops there and an enclosing scroller may take it
-    if (! policy.ShouldAnimate())
+    if (! policy.Allows(MotionClass::Spatial))
     {
         Land(next);
         return true;
@@ -504,7 +506,7 @@ void ScrollAxisMotion::EndPan(uint64_t releaseUs, uint64_t nowUs, const MotionPo
         return;
     }
     const double velocity = (std::clamp)(_releaseVelocity, -kScrollFlingMaximumVelocity, kScrollFlingMaximumVelocity);
-    if (! fling || ! policy.ShouldAnimate() || std::fabs(velocity) < kScrollFlingMinimumVelocity)
+    if (! fling || ! policy.Allows(MotionClass::Spatial) || std::fabs(velocity) < kScrollFlingMinimumVelocity)
     {
         Land(value);
         return;
@@ -542,7 +544,7 @@ bool ScrollAxisMotion::Advance(uint64_t nowUs, const MotionPolicy& policy) noexc
 {
     if (! IsMoving())
         return false;
-    if (nowUs < _startUs || ! policy.ShouldAnimate())
+    if (nowUs < _startUs || ! policy.Allows(MotionClass::Spatial))
     {
         // A clock that went back (the control moved to another host), or reduced motion turned on: it lands now. The wheel
         // lands on its target, a fling stops where it was last drawn (on a clock that went back its value there would be its
@@ -605,9 +607,28 @@ ScrollFeelAccess::VerticalRoom ScrollFeelAccess::GetVerticalRoom(const ScrollPan
     return MakeVerticalRoom(panel._scrollOffsetDip, panel.GetScrollableExtent());
 }
 
+bool ScrollFeelAccess::Glides(const ScrollPanel& panel) noexcept
+{
+    return ScrollGlides(panel._scrollFeel.get());
+}
+
 float ScrollFeelAccess::DrawnScrollOffset(const ScrollPanel& panel) noexcept
 {
-    return panel._scrollOffsetDip;
+    return DrawnScrollOffsetAt(panel, panel._scrollOffsetDip);
+}
+
+float ScrollFeelAccess::DrawnScrollOffsetAt(const ScrollPanel& panel, float offsetDip) noexcept
+{
+    // W5.13: the content moves by whole device pixels, so it is drawn under a pure translation of whole pixels (at 125, 150 and
+    // 175% through the paint at device scale, RenderEffectsAccess::PushSample) and every pixel of it moves rigidly. The host's
+    // scale, not the world's: hit testing and anchors have no world, and every reader must find the same offset.
+    const ControlHost* const host = panel.GetHost();
+    if (! host || ! std::isfinite(offsetDip))
+        return offsetDip;
+    const float scale = host->GetPaintScale();
+    if (! (scale > 0.0f) || ! std::isfinite(scale))
+        return offsetDip;
+    return std::round(offsetDip * scale) / scale;
 }
 namespace
 {
@@ -693,7 +714,7 @@ bool ScrollFeelAccess::AdvanceScrollPanel(ScrollPanel& panel, ControlHost& host,
                    static_cast<double>(panel._scrollOffsetDip),
                    static_cast<double>(panel.GetScrollableExtent()),
                    static_cast<double>((std::max)(0.0f, bounds.bottom - bounds.top)));
-    static_cast<void>(panel._scrollFeel->vertical.Advance(nowTickMs * 1'000u, MotionPolicy{host.GetTheme().reducedMotion}));
+    static_cast<void>(panel._scrollFeel->vertical.Advance(nowTickMs * 1'000u, Detail::ThemeMotionPolicy(host.GetTheme())));
     panel.ApplyScrollMotion(host, nowTickMs * 1'000u);
     return ! lifetime.expired() && panel._scrollFeel && panel._scrollFeel->vertical.IsMoving();
 }

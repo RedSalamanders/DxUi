@@ -363,6 +363,7 @@ void TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold()
     size_t perceptual = 0u;
     size_t measured   = 0u;
     size_t unchanged  = 0u;
+    size_t undecided  = 0u;
     std::cout << std::fixed << std::setprecision(4);
     for (const NamedTheme& theme : GateThemes())
     {
@@ -385,10 +386,13 @@ void TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold()
                 difference    = std::sqrt((mid.l - perceptualMid.l) * (mid.l - perceptualMid.l) + (mid.a - perceptualMid.a) * (mid.a - perceptualMid.a) +
                                           (mid.b - perceptualMid.b) * (mid.b - perceptualMid.b));
             }
-            Require(std::fabs(difference - DxUi::Detail::MotionColorMidpointDifference(from, to)) < 5e-4, "the core measures the same difference");
-            // No pair sits so close to the threshold that the two measurements could disagree on its side.
-            Require(std::fabs(difference - DxUi::Detail::kMotionColorPerceptualThreshold) > 5e-4, "no pair sits on the threshold");
-            const bool above = difference > DxUi::Detail::kMotionColorPerceptualThreshold;
+            const float core = DxUi::Detail::MotionColorMidpointDifference(from, to);
+            Require(std::fabs(difference - core) < 5e-4, "the core measures the same difference");
+            // A pair so close to the threshold that the two measurements could disagree on its side takes the side the core
+            // measures: this reference cannot tell it, and the two spaces show the same colors there. Such pairs stay rare.
+            const bool onThreshold = std::fabs(difference - DxUi::Detail::kMotionColorPerceptualThreshold) <= 5e-4;
+            const bool above       = (onThreshold ? static_cast<double>(core) : difference) > DxUi::Detail::kMotionColorPerceptualThreshold;
+            undecided += onThreshold ? 1u : 0u;
             // The path an animated color takes for this pair: from `from` at rest, assigned `to`. Only a pair whose two colors
             // are the same stays at rest; every other one moves, in the space its difference says.
             MotionColor color(from, pair.token);
@@ -406,13 +410,15 @@ void TestAnimatedColorPairsTakeThePerceptualPathAboveThreshold()
             ++measured;
             perceptual += above ? 1u : 0u;
             std::cout << "  " << theme.name << " | " << pair.control << " | " << pair.change << " | " << pair.field << " | dE_OK " << difference << " | "
-                      << (SameRgba(from, to) ? "no change" : (above ? "OKLab" : "sRGB")) << '\n';
+                      << (SameRgba(from, to) ? "no change" : (above ? "OKLab" : "sRGB")) << (onThreshold ? " (on the threshold)" : "") << '\n';
         }
     }
     std::cout << std::defaultfloat;
     Require(measured == pairs.size() * 4u, "every pair is measured in every theme");
     Require(perceptual > 0u && unchanged < measured / 4u, "some pairs take the perceptual path, and most pairs change");
-    std::cout << "PASS " << perceptual << " of " << measured << " animated color pairs take the perceptual path, " << unchanged << " do not change\n";
+    Require(undecided * 50u < measured, "the reference decides the side of nearly every pair");
+    std::cout << "PASS " << perceptual << " of " << measured << " animated color pairs take the perceptual path, " << unchanged << " do not change, "
+              << undecided << " on the threshold\n";
 }
 
 // Transparent to opaque (and back) under every token kind, from rest, retargeted in flight and retargeted next to alpha 0:

@@ -994,7 +994,7 @@ void FormPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
            [this, enabled]() noexcept
     {
         if (! enabled)
-            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+            PaintExtentAccess::LandLayoutGlide(*this, true, true); // W5.5: nothing else repaints, so it asks for the frame, last
     });
 }
 bool FormPanel::IsLayoutTransitionEnabled() const noexcept

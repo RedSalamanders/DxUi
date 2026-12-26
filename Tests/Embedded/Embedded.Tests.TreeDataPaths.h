@@ -7,6 +7,7 @@
 // uses Check and Hr from there.
 #include "Controls/DxUi.LayoutTransition.h"
 #include "Embedded.Tests.PerformanceFixtures.h"
+#include "Support/Motion.h"
 #include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <cstring>
@@ -136,6 +137,11 @@ inline void TestTreeIdIndexBytesPerVisibleRow()
     std::shared_ptr<DxUi::GraphicsDevice> graphics;
     Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "id index graphics");
     Hr(view.Attach(graphics, StoppedTestClock()), "id index host");
+    // The key also moves the selection; under the stopped clock its fading look would keep the Tree's motion block, which
+    // is released at rest. Reduced motion lands that look at once, so the bytes counted are the index's alone.
+    auto theme          = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion = true;
+    view.Controls().SetTheme(theme);
     auto root        = std::make_unique<DxUi::Panel>();
     DxUi::Tree* tree = root->AddChild<DxUi::Tree>();
     tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 400.0f));
@@ -849,6 +855,8 @@ struct GlidePlay
     size_t toggleAllocations     = 0u; // C++ allocations of the toggle and its own frame
     int64_t worstNewLayoutExcess = 0;  // over the animated frames: the most a frame allocated beyond kAllocationsPerNewLayout a layout
     size_t ticksAfterSettle      = 0u;
+    uint64_t chevronLandsMs      = 0u; // from the toggle to the instant its chevron lands (spring.control, W5.4)
+    uint64_t lastTickMs          = 0u; // the last frame that ticked
     size_t heldBytes             = 0u; // the glide's block and buffers, after the toggle
     uint64_t ghostBytes          = 0u;
     uint64_t settleMs            = 0u;   // from the toggle to the frame at which the glide had landed
@@ -943,6 +951,7 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
 {
     namespace Fx11 = PerformanceFixtures::Fx11;
     GlidePlay play;
+    const uint64_t toggleUs = glide.NowUs(); // the host's clock at the toggle: the chevron's start
     {
         const DxUi::Detail::WorkCounterScope scope;
         const bool wasCounting   = countAllocations;
@@ -960,6 +969,13 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
     play.ghostBytes   = DxUi::TreeTransitionAccess::GhostBytes(glide.Tree());
     bool landed       = false;
     uint64_t landedMs = 0u;
+    // The toggled row's chevron turns beside the glide under spring.control (W5.4), from rest over one span, and lands after
+    // it: its ticks are its own until the frame that lands it, and none may follow that frame.
+    DxUi::Detail::MotionValue chevron(expand ? 0.0f : 1.0f, DxUi::Detail::MotionToken::SpringControl);
+    chevron.Retarget(expand ? 1.0f : 0.0f, 0u, DxUi::MotionPolicy{false});
+    const uint64_t chevronLandsMs = (chevron.SettleUs() + 999u) / 1'000u;
+    play.chevronLandsMs           = chevronLandsMs;
+    uint64_t previousUs           = toggleUs; // the host's clock at the frame before
     for (size_t step = 1u; step < 1'000u; ++step)
     {
         const bool movingBefore = glide.Moving();
@@ -1004,9 +1020,12 @@ inline GlidePlay PlayToggle(GlideView& glide, size_t visibleRow, bool expand, un
                 play.settleMs = landedMs;
             }
         }
-        else if (ticked)
+        if (ticked)
+            play.lastTickMs = Fx11::FrameTimeMs(rate, step);
+        if (! movingBefore && ticked && previousUs - toggleUs >= chevron.SettleUs())
             ++play.ticksAfterSettle;
-        if (landed && Fx11::FrameTimeMs(rate, step) >= landedMs + 300u)
+        previousUs = glide.NowUs();
+        if (landed && Fx11::FrameTimeMs(rate, step) >= (std::max)(landedMs, chevronLandsMs) + 300u)
             break;
     }
     Check(landed, "the glide lands");
@@ -1068,11 +1087,11 @@ inline void TestTreeGlideGateOnFx11()
                 std::cout << "W5.5 gate: " << (expand ? "expand" : "collapse") << " of row " << row << " at " << rate << " Hz: lands after " << play.settleMs
                           << " ms, " << play.animatedFrames << " animated frames, " << play.allocations << " allocations in " << play.allocatingFrames
                           << " frames (" << play.allocatingLayoutFree << " without a new text layout), " << play.textLayoutsCreated << " text layouts created, "
-                          << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle, glide " << play.heldBytes
-                          << " bytes, ghost " << play.ghostBytes << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx
-                          << " px; the toggle's frame read " << play.toggleReads << " rows (bound " << toggleReadBound << ") and allocated "
-                          << play.toggleAllocations << " times; worst animated frame " << play.worstNewLayoutExcess << " allocations beyond "
-                          << kAllocationsPerNewLayout << " a new layout\n";
+                          << play.layoutCalls << " layout calls, " << play.ticksAfterSettle << " ticks after settle (chevron lands at " << play.chevronLandsMs
+                          << " ms, last tick at " << play.lastTickMs << " ms), glide " << play.heldBytes << " bytes, ghost " << play.ghostBytes
+                          << " bytes, seam " << play.worstSeamPx << " px, gap " << play.worstGapPx << " px; the toggle's frame read " << play.toggleReads
+                          << " rows (bound " << toggleReadBound << ") and allocated " << play.toggleAllocations << " times; worst animated frame "
+                          << play.worstNewLayoutExcess << " allocations beyond " << kAllocationsPerNewLayout << " a new layout\n";
                 // W5.5 (review M4): what a kept or copied row record would show. A toggle reads the toggled item and the rows its
                 // picture shows (H1: at most a viewport's and one more per band, twice), never the folder's or the model's rows,
                 // and its own frame's allocations do not grow with the folder (TestTreeGlideCostDoesNotGrowWithTheFolder).
@@ -1550,6 +1569,144 @@ inline void TestTreeCollapsePictureIsTheRowsAsDrawn()
     const uint64_t shown = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
     std::cout << "W5.5 H1 c: rows below the folder hash " << std::hex << rest << " at rest, " << shown << " at the collapse's instant" << std::dec << "\n";
     Check(shown == rest, "W5.5 H1 c: the collapse's first frame draws exactly the rows that were drawn");
+}
+
+// W10.3: an expanded folder (row 0) whose six children the model has not got (pending), above forty ready rows. Its toggle
+// publishes at once.
+class PendingFolderGlideModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate, public DxUi::ITreeRowAvailability
+{
+public:
+    static constexpr size_t kChildren = 6u, kTail = 40u;
+    // With content: the pending rows also carry a text, an icon, a badge and a tooltip, which the Tree must not use.
+    explicit PendingFolderGlideModel(bool withContent = false) noexcept : _withContent(withContent)
+    {
+    }
+    void Bind(DxUi::Tree* tree) noexcept
+    {
+        _tree = tree;
+    }
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 1u + (expanded ? kChildren : 0u) + kTail;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item = {};
+        if (visibleIndex == 0u)
+        {
+            item.id          = 1u;
+            item.text        = L"Folder";
+            item.hasChildren = true;
+            item.expanded    = expanded;
+            return;
+        }
+        if (expanded && visibleIndex <= kChildren)
+        {
+            item.id       = 100u + visibleIndex;
+            item.parentId = 1u;
+            item.depth    = 1u;
+            item.text     = _withContent ? L"Secret child row" : L"Child";
+            if (_withContent)
+            {
+                item.iconText    = L"S";
+                item.badgeText   = L"Secret badge";
+                item.tooltipText = L"Secret tooltip";
+            }
+            return;
+        }
+        const size_t tail = visibleIndex - 1u - (expanded ? kChildren : 0u);
+        item.id           = 1'000u + tail;
+        item.text         = std::format(L"Row {}", tail);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        const size_t count = GetVisibleItemCount();
+        if (maxCount == 0u || first >= count)
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        const bool pending = expanded && first >= 1u && first <= kChildren;
+        const size_t end   = pending ? kChildren + 1u : (expanded && first == 0u ? 1u : count);
+        return {pending ? DxUi::ModelRowState::Pending : DxUi::ModelRowState::Ready, (std::min)(maxCount, end - first)};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+    void OnTreeToggleExpanded(uint64_t itemId, bool value) override
+    {
+        if (itemId != 1u || ! _tree)
+            return;
+        expanded = value;
+        _tree->NotifyDataChanged();
+    }
+    bool expanded = true;
+
+private:
+    DxUi::Tree* _tree = nullptr;
+    bool _withContent = false;
+};
+
+// W10.3: no pending row's content is used by the paint: past the grace, pending rows whose model also fills a text, an icon, a
+// badge and a tooltip draw exactly the pixels of pending rows with none (their placeholder bars are laid out without icon or
+// badge).
+inline void TestTreePendingRowsDrawNoContent()
+{
+    BasicGlideView<PendingFolderGlideModel> bare(96.0f, false);
+    BasicGlideView<PendingFolderGlideModel> filled(96.0f, true);
+    uint64_t bars = 0u;
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        for (size_t frame = 0u; frame < 12u; ++frame)
+        {
+            static_cast<void>(bare.Advance(16u));
+            bare.Frame();
+            static_cast<void>(filled.Advance(16u));
+            filled.Frame();
+        }
+        bars = work.Delta().lists.treePlaceholderRows;
+    }
+    Check(bars > 0u, "W10.3: past the grace the pending rows draw their bars");
+    const D2D1_RECT_F bounds = bare.Tree().GetBounds();
+    const uint64_t bareHash  = HashRegion(bare.Pixels(), bare.Width(), bounds, 1.0f);
+    const uint64_t shownHash = HashRegion(filled.Pixels(), filled.Width(), bounds, 1.0f);
+    std::cout << "W10.3 pending rows with content hash " << std::hex << shownHash << ", without " << bareHash << std::dec << " (" << bars << " bars)\n";
+    Check(shownHash == bareHash, "W10.3: pending rows draw no content of theirs: the same pixels as rows with none");
+}
+
+// W10.3: a collapse's picture draws a pending row as the live paint drew it at that instant: within the 150 ms grace without a
+// placeholder bar, past it with the bar at the pulse's opacity of that instant.
+inline void TestTreeCollapsePictureDrawsPendingRowsAsDrawn()
+{
+    for (const bool pastGrace : {false, true})
+    {
+        BasicGlideView<PendingFolderGlideModel> glide(96.0f);
+        uint64_t barsAtRest = 0u;
+        if (pastGrace)
+        {
+            const DxUi::Detail::WorkCounterScope work;
+            for (size_t frame = 0u; frame < 12u; ++frame)
+            {
+                static_cast<void>(glide.Advance(16u));
+                glide.Frame();
+            }
+            barsAtRest = work.Delta().lists.treePlaceholderRows;
+            Check(barsAtRest > 0u, "W10.3: past the grace the pending rows draw their bars");
+        }
+        const std::optional<D2D1_RECT_F> folderRow = glide.Tree().GetVisibleItemHitRect(0u);
+        Check(folderRow.has_value(), "W10.3: the folder's row is shown");
+        const D2D1_RECT_F bounds = glide.Tree().GetBounds();
+        const D2D1_RECT_F below  = D2D1::RectF(bounds.left, folderRow->bottom, bounds.right - 16.0f, bounds.bottom - 4.0f);
+        const uint64_t rest      = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
+        const DxUi::Detail::WorkCounterScope work;
+        Check(glide.Tree().RequestExpandedState(0u, false), "W10.3: the folder collapses");
+        glide.Frame();
+        Check(glide.Moving() && DxUi::TreeTransitionAccess::GhostBytes(glide.Tree()) > 0u, "W10.3: the collapse glides on its picture");
+        const uint64_t shown = HashRegion(glide.Pixels(), glide.Width(), below, 1.0f);
+        std::cout << "W10.3 collapse " << (pastGrace ? "past" : "within") << " the grace: " << work.Delta().lists.treePlaceholderRows
+                  << " bars in the picture (" << barsAtRest << " at rest), rows below the folder hash " << std::hex << rest << " at rest, " << shown
+                  << " at the collapse's instant" << std::dec << "\n";
+        Check(shown == rest,
+              pastGrace ? "W10.3: past the grace the picture draws the pending rows' bars as drawn"
+                        : "W10.3: within the grace the picture draws no placeholder bar, as the live paint");
+    }
 }
 
 // The largest difference of one colour channel between two frames over `rect` (DIPs at 96 DPI), and how many pixels differ.
@@ -2853,6 +3010,8 @@ inline int RunCorrection(std::wstring_view name)
 {
     const std::pair<std::wstring_view, void (*)()> tests[]{
         {L"TestTreeLargeFolderCollapseReadsOnlyTheViewport", &TestTreeLargeFolderCollapseReadsOnlyTheViewport},
+        {L"TestTreeCollapsePictureDrawsPendingRowsAsDrawn", &TestTreeCollapsePictureDrawsPendingRowsAsDrawn},
+        {L"TestTreePendingRowsDrawNoContent", &TestTreePendingRowsDrawNoContent},
         {L"TestTreeCollapsePictureIsTheRowsAsDrawn", &TestTreeCollapsePictureIsTheRowsAsDrawn},
         {L"TestTreeRefusedCollapseLeavesTheGlideInFlight", &TestTreeRefusedCollapseLeavesTheGlideInFlight},
         {L"TestTreeCollapseThatDoesNotGlideKeepsNoPicture", &TestTreeCollapseThatDoesNotGlideKeepsNoPicture},

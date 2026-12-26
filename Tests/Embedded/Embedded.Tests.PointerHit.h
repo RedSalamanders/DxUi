@@ -305,6 +305,51 @@ __declspec(noinline) inline void TestPointerHitEmbeddedResultNeverOutlivesItsCon
     std::cout << "PASS W2.9 embedded hit result lifetime\n";
 }
 
+// One DispatchPointer Move, one OnMouseMove, as a window host's WM_MOUSEMOVE (Controls.Tests.PointerHit.cpp has the same
+// cases there): entering, over, leaving a control for another, over nothing, over a disabled control, and captured. The
+// return value is the one delivery's: true only when a control handled the move.
+__declspec(noinline) inline void TestPointerHitEmbeddedMoveReachesItsControlOnce(GraphicsFixture& gpu)
+{
+    using namespace PointerHitDifferential;
+    Log log; // outlives the scene, whose detach reports hover changes
+    EmbeddedHitScene scene(gpu.device.get(), true);
+    const auto cases = RunMoveDeliveryCases(
+        scene, log, [&scene](D2D1_POINT_2F dip) -> std::optional<bool> { return scene.view.DispatchPointer({DxUi::PointerAction::Move, dip.x, dip.y}); });
+    struct Expected final
+    {
+        size_t handler;
+        size_t decliner;
+        bool reported;
+    };
+    constexpr std::array<Expected, 10u> kExpected{{
+        {0u, 0u, false}, // over nothing (first)
+        {1u, 0u, true},  // entering the handler
+        {1u, 0u, true},  // over the handler
+        {0u, 1u, false}, // leaving the handler for the decliner: the decliner hears it and declines it
+        {0u, 1u, false}, // over the decliner
+        {0u, 0u, false}, // over the disabled probe: no control hears it
+        {0u, 0u, false}, // over nothing
+        {1u, 0u, true},  // entering the handler again
+        {1u, 0u, true},  // captured, over the handler
+        {1u, 0u, true},  // captured, over the decliner: the captured handler hears it
+    }};
+    Check(cases.size() == kExpected.size(), "every move case ran");
+    for (size_t index = 0u; index < cases.size(); ++index)
+    {
+        const MoveDeliveryCase& seen = cases[index];
+        std::cout << "    embedded " << seen.name << ": handler " << seen.handlerMoves << ", decliner " << seen.declinerMoves << ", disabled "
+                  << seen.disabledMoves << ", DispatchPointer " << (seen.reported.value_or(false) ? "true" : "false") << '\n';
+    }
+    for (size_t index = 0u; index < cases.size(); ++index)
+    {
+        const MoveDeliveryCase& seen = cases[index];
+        Check(seen.handlerMoves == kExpected[index].handler && seen.declinerMoves == kExpected[index].decliner && seen.disabledMoves == 0u,
+              "one embedded pointer move reaches its control once");
+        Check(seen.reported == kExpected[index].reported, "DispatchPointer reports whether a control handled the move");
+    }
+    std::cout << "PASS embedded pointer move reaches its control once\n";
+}
+
 // Mutation coverage of the hit revision (W2.9 review): each scenario makes one hit-relevant change from a hover callback,
 // between the hover's hit test and the dispatch's, where only the named site moves the revision. With the site live the
 // press reaches the control now under the point; with only that site suppressed it reaches the stale one. Every scenario

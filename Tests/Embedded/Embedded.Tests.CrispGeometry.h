@@ -1057,6 +1057,59 @@ inline void TestEmbeddedPageSlideInTranslatedPanelKeepsTextRows(GraphicsFixture&
     CrispMotion::RunPageSlideKeepsTextRows<EmbeddedParity::EmbeddedParityScene>(make, "embedded", 3.3f);
 }
 
+// W5.13 (decided 20 December 2026: a ScrollPanel draws its content under its offset rounded to whole device pixels, through the
+// paint at device scale; Embedded.Tests.CrispMotion.h RunScrollPanelRigidScroll): the rigid-move scene scrolled inside a
+// ScrollPanel by every k from 0 to 130 device pixels, against its frame at offset 0 moved up by k, at 100, 125, 150 and 175%.
+// Every element is identical, except colour emoji within kRigidEmojiLevels (the frame at offset 0 is painted without the
+// device-scale state, as part 1 measured) and the rest kScrollRigidRest names, each within its measured bound (the most pixels
+// in one frame, the largest channel difference). Measured on WARP, the adapter of this suite; before the widening 87 to 130 of
+// the 131 offsets differed at 125, 150 and 175% by up to 18,781 pixels (the text one device row off against its box).
+struct ScrollRigidRest final
+{
+    std::string_view element;
+    UINT dpi;
+    size_t pixels;
+    int levels;
+};
+// The rest, measured on WARP in Debug on 20 December 2026 (the figures the widening's measurement found with its prototype):
+// the Toggle's track stroke from 19 device pixels of scroll on (3 pixels by 8 levels at 125%, 4 by 20 at 150%, 7 by 16 at
+// 175%) and two pixels of the TabControl's selected tab chrome at 150% (by 2 levels): the strokes part 1 names
+// (kRigidNamedExceptions), rounded differently as their absolute position grows; Direct2D alone reproduces the TabControl's.
+inline constexpr std::array<ScrollRigidRest, 4u> kScrollRigidRest{ScrollRigidRest{"Toggle", 120u, 3u, 8},
+                                                                  ScrollRigidRest{"Toggle", 144u, 4u, 20},
+                                                                  ScrollRigidRest{"TabControl", 144u, 2u, 2},
+                                                                  ScrollRigidRest{"Toggle", 168u, 7u, 16}};
+inline void TestEmbeddedScrollPanelRigidScroll(GraphicsFixture& gpu)
+{
+    const auto make = [&] { return std::make_unique<EmbeddedParity::EmbeddedParityScene>(gpu.device.get()); };
+    const std::vector<CrispMotion::ScrollRigidSummary> rows =
+        CrispMotion::RunScrollPanelRigidScroll<EmbeddedParity::EmbeddedParityScene>(make, "embedded", "drawn");
+    std::vector<std::string> failures;
+    for (const CrispMotion::ScrollRigidSummary& row : rows)
+    {
+        if (row.offsets != 131u)
+            failures.push_back(std::format("{} dpi: {} offsets scrolled, not 131", row.dpi, row.offsets));
+        for (const auto& [name, offsets, pixels, levels] : row.elements)
+        {
+            if (name == "Colour emoji" && levels <= CrispMotion::kRigidEmojiLevels)
+                continue;
+            const auto named = std::find_if(
+                kScrollRigidRest.begin(), kScrollRigidRest.end(), [&](const ScrollRigidRest& rest) { return rest.element == name && rest.dpi == row.dpi; });
+            if (named != kScrollRigidRest.end() && pixels <= named->pixels && levels <= named->levels)
+                continue;
+            failures.push_back(std::format("{} dpi: {} differs at {} of 131 offsets, at most {} pixels by {} levels", row.dpi, name, offsets, pixels, levels));
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  embedded W5.13 scroll rigid " << failure << '\n';
+    if (! failures.empty())
+        IncrementalParity::Fail(std::format("W5.13: a ScrollPanel scrolled by whole device pixels does not draw its content at offset 0 moved, outside its "
+                                            "named rest, in {} case(s)",
+                                            failures.size()));
+    std::cout << "PASS W5.13 embedded a ScrollPanel scrolled by k device pixels draws its content at offset 0 moved by k at 100, 125, 150 and 175% (131 "
+                 "offsets each; colour emoji and the named rest within their bounds)\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     TestEmbeddedApplicationButtonChromeIsUnchanged(gpu);
@@ -1080,6 +1133,7 @@ inline void RunAll(GraphicsFixture& gpu)
     TestEmbeddedWholeTranslationPixelsUnchanged(gpu);
     TestEmbeddedDeviceScaleCostsNothing(gpu);
     TestEmbeddedScrolledCardKeepsTextOnItsBorder(gpu);
+    TestEmbeddedScrollPanelRigidScroll(gpu);
     TestEmbeddedTranslationSnapsY(gpu);
     CrispGridTests::RunAll(gpu); // L1 to L4 (Embedded.Tests.CrispGrid.h)
     TestEmbeddedSameColourShapesKeepTheirStatedSize(gpu);

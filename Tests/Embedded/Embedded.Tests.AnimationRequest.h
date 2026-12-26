@@ -278,8 +278,13 @@ inline void TestTooltipMarkWakesTheApplication()
         {DxUi::PointerAction::Move, (metrics.cellRect.left + metrics.cellRect.right) * 0.5f, (metrics.cellRect.top + metrics.cellRect.bottom) * 0.5f}));
     Check(host.HasTooltip() && host.GetTooltipText() == L"First row help", "the hovered Grid cell shows its tooltip");
     Hr(view.Prepare(320u, 200u), "prepare after the hover");
-    for (size_t turn = 0u; turn < 8u && AnimationRequested(view.GetAnimationRequest()); ++turn)
+    // W5.4: the show fades the tooltip in under curve.fade (140 ms) and the hovered row's fill fades in (about 220 ms): their
+    // frames end within these turns, before the request rests.
+    for (size_t turn = 0u; turn < 32u && AnimationRequested(view.GetAnimationRequest()); ++turn)
+    {
         static_cast<void>(view.AdvanceAnimation(now += 16u));
+        Hr(view.Prepare(320u, 200u), "a frame of the hover's fade");
+    }
     Hr(view.Prepare(320u, 200u), "prepare before the row change");
     const DxUi::EmbeddedAnimationRequest before = view.GetAnimationRequest();
     const size_t wakes                          = scene.wakes.calls;
@@ -360,6 +365,15 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
     field->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
     Hr(view.Prepare(320u, 200u), "prepare the caret field");
     static_cast<void>(view.AdvanceAnimation(1'001u));
+    // A show or a hide fades the tooltip's picture under curve.fade (W5.4, 140 ms): 16 ms frames from `from` until it lands,
+    // then the deadlines alone are requested. Returns the last frame's time.
+    const auto landFade = [&view](uint64_t from)
+    {
+        for (int frame = 0; frame < 64 && view.GetAnimationRequest().kind == Kind::Continuous; ++frame)
+            static_cast<void>(view.AdvanceAnimation(from += 16u));
+        Check(view.GetAnimationRequest().kind != Kind::Continuous, "the tooltip's fade lands");
+        return from;
+    };
 
     // A tooltip waiting to show across a pause (zero size for an hour of application time).
     Check(host.SetTooltipDelayed(L"Pause", D2D1::Point2F(20.0f, 20.0f)), "a tooltip waits to show");
@@ -378,6 +392,7 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
         static_cast<void>(view.AdvanceAnimation(now += 300u));
         Check(host.HasTooltip() && pause.Delta().frame.tooltipDeadlineTicks == 1u, "the show fires once, on time");
     }
+    static_cast<void>(landFade(now)); // within the 2 s below
     Check(IsDeadlineAt(view.GetAnimationRequest(), now + 5'000u), "the hide is 5 s after the show");
 
     // The shown tooltip's hide across a hidden period: held, with its remaining time on the view's timeline.
@@ -396,6 +411,7 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
         static_cast<void>(view.AdvanceAnimation(now += 3'000u));
         Check(! host.HasTooltip() && hidden.Delta().frame.tooltipDeadlineTicks == 1u, "the hide fires once, on time");
     }
+    now = landFade(now);
     Check(view.GetAnimationRequest().kind == Kind::None, "nothing is left");
 
     // A tooltip waiting to show across a hidden period is dropped, as on the native host: its pointer is not known on show.
@@ -414,11 +430,20 @@ inline void TestDeadlinesSurvivePausesHidingAndClockJumps()
     {
         const WorkCounterScope jump;
         now += 3u * kHourMs;
-        Check(IsDeadlineAt(view.AdvanceAnimation(now), now + 5'000u), "after a three-hour jump the hide is still 5 s away");
+        static_cast<void>(view.AdvanceAnimation(now));
         Check(host.HasTooltip() && jump.Delta().frame.tooltipDeadlineTicks == 1u, "the show fires once, not lost, and the hide not with it");
     }
+    const uint64_t landed = landFade(now);
+    Check(IsDeadlineAt(view.GetAnimationRequest(), now + 5'000u), "after a three-hour jump the hide is still 5 s away");
+    now = landed;
     host.DebugSetTooltipHoverTimeForTest(std::nullopt);
     static_cast<void>(host.ClearTooltip());
+    now = landFade(now);
+    // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): the focus below
+    // asks for the caret's deadlines alone, from the instant of the focus, which this test times.
+    DxUi::ThemePalette theme = host.GetTheme();
+    theme.highContrast       = true;
+    host.SetTheme(theme);
     Hr(view.Prepare(320u, 200u), "prepare after the tooltips");
 
     // A caret phase that never times out (timeout 0) across a hidden period and a clock jump.
@@ -468,6 +493,11 @@ inline void TestOneCallRefreshesEveryUserSetting()
     DxUi::ControlHost& host  = view.Controls();
     auto* field              = scene.root->AddChild<DxUi::TextField>(L"settings");
     field->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
+    // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): the focus below
+    // asks for the caret's deadline alone, from the baseline advance, which this test reads.
+    DxUi::ThemePalette theme = host.GetTheme();
+    theme.highContrast       = true;
+    host.SetTheme(theme);
     Hr(view.Prepare(320u, 200u), "prepare the settings field");
     static_cast<void>(view.AdvanceAnimation(1'001u));
     host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
@@ -522,6 +552,11 @@ struct ClockScene
         DxUi::ControlHost& host = scene.view.Controls();
         host.DebugSetTooltipHoverTimeForTest(400u);
         host.DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
+        // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere): a focus asks
+        // for the caret's deadlines alone, from the instant of the focus, which the stamps are timed against.
+        DxUi::ThemePalette theme = host.GetTheme();
+        theme.highContrast       = true;
+        host.SetTheme(theme);
         field = scene.root->AddChild<DxUi::TextField>(L"caret");
         field->SetBounds(D2D1::RectF(8.0f, 8.0f, 200.0f, 40.0f));
         label = scene.root->AddChild<DxUi::Label>(L"Help");
@@ -550,8 +585,8 @@ struct ClockScene
     }
     // Leaves the scene at application time `atMs` in the situation: the caret blinking and the application asleep until its
     // next flip; or shown again after an hour hidden, the application having advanced once at once; or idle for an hour with
-    // nothing requested.
-    void Arrive(StampSituation situation, uint64_t atMs)
+    // nothing requested. hoverMoves: the view then leaves High Contrast, where the Button's hover would land at once.
+    void Arrive(StampSituation situation, uint64_t atMs, bool hoverMoves = false)
     {
         DxUi::EmbeddedHost& view = scene.view;
         scene.clock.nowMs        = 10'000u;
@@ -578,6 +613,9 @@ struct ClockScene
                 Check(view.GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "with no focus nothing is requested");
                 break;
         }
+        DxUi::ThemePalette theme = view.Controls().GetTheme();
+        theme.highContrast       = ! hoverMoves;
+        view.Controls().SetTheme(theme);
         Hr(view.Prepare(320u, 200u), "prepare before the stamp");
         scene.clock.nowMs = atMs;
     }
@@ -627,7 +665,7 @@ inline void TestStampsTakeTheApplicationsTime()
         // A transition started from input runs from the input's time: the hover's first frame is one frame in.
         {
             ClockScene clock;
-            clock.Arrive(situation, at);
+            clock.Arrive(situation, at, true);
             DxUi::EmbeddedHost& view = clock.scene.view;
             static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 230.0f, 90.0f}));
             DxUi::EmbeddedAnimationRequest request = view.GetAnimationRequest();

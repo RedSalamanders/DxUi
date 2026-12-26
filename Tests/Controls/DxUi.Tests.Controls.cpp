@@ -1592,6 +1592,1168 @@ void TestTabControlDragCancelsKeepTheOrder()
     Require(failed.empty(), "W5.9: every cancel cause ends the drag with the order unchanged, no callback and the original order shown");
 }
 
+// Ctrl+Shift+Left and Right move the selected tab one place while reordering is enabled.
+constexpr UINT kTabMoveKeys = MK_CONTROL | MK_SHIFT;
+
+// One press is one drop: one reorder, the same header layouts and UI Automation mutations as a drag's release, one callback
+// with (from, to), the moved tab still selected; Left and Right follow the strip, so right-to-left mirrors them.
+void TestTabControlKeyboardReorderMovesTheSelectedTab()
+{
+    using namespace DxUi;
+    using DxUi::Detail::WorkCounterScope;
+    for (const FlowDirection flow : {FlowDirection::LeftToRight, FlowDirection::RightToLeft})
+    {
+        const bool rtl   = flow == FlowDirection::RightToLeft;
+        const UINT later = rtl ? VK_LEFT : VK_RIGHT;
+        const UINT back  = rtl ? VK_RIGHT : VK_LEFT;
+        // The drag's drop of Alpha to the second place, as the measure of what one move does.
+        TabDragFixture dragged(flow);
+        dragged.Start(0u);
+        Require(dragged.tabs->OnMouseMove(dragged.host, dragged.At(dragged.Mid(1u) + (rtl ? -2.0f : 2.0f)), 0u), "keyboard reorder: the drag passes Bravo");
+        const uint64_t dropBuilds = dragged.tabs->DebugGetHeaderLayoutBuildCount();
+        const WorkCounterScope dropScope;
+        static_cast<void>(dragged.tabs->OnMouseUp(dragged.host, dragged.At(dragged.Mid(1u)), false, 0u));
+        const auto dropWork        = dropScope.Delta().accessibility;
+        const uint64_t dropLayouts = dragged.tabs->DebugGetHeaderLayoutBuildCount() - dropBuilds;
+
+        TabDragFixture keyed(flow);
+        const uint64_t keyBuilds = keyed.tabs->DebugGetHeaderLayoutBuildCount();
+        const WorkCounterScope keyScope;
+        Require(keyed.tabs->OnKeyDown(keyed.host, later, kTabMoveKeys), "keyboard reorder: the chord is handled");
+        const auto keyWork = keyScope.Delta().accessibility;
+        Require(keyed.Model() == L"Bravo,Alpha,Charlie,Delta" && keyed.Model() == dragged.Model() && keyed.Shown() == L"Bravo,Alpha,Charlie,Delta",
+                "keyboard reorder: the selected tab moves one place toward the strip's end, as the drop does");
+        Require(keyed.tabs->GetSelectedIndex() == 1u && keyed.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}},
+                "keyboard reorder: the moved tab stays selected and one callback carries the starting and final index");
+        Require(keyed.tabs->DebugGetHeaderLayoutBuildCount() - keyBuilds == dropLayouts, "keyboard reorder: one move lays the header out as one drop does");
+        Require(keyWork.mutations == dropWork.mutations && keyWork.recordsMarked == dropWork.recordsMarked && keyWork.mutations >= 1u,
+                "keyboard reorder: one move publishes to UI Automation what one drop does");
+
+        Require(keyed.tabs->OnKeyDown(keyed.host, back, kTabMoveKeys) && keyed.Model() == L"Alpha,Bravo,Charlie,Delta" && keyed.tabs->GetSelectedIndex() == 0u,
+                "keyboard reorder: the opposite arrow moves it back");
+        // An auto-repeated key: each press moves one more place.
+        keyed.moves.clear();
+        for (int press = 0; press < 3; ++press)
+            Require(keyed.tabs->OnKeyDown(keyed.host, later, kTabMoveKeys), "keyboard reorder: a repeated press is handled");
+        Require(keyed.Model() == L"Bravo,Charlie,Delta,Alpha" && keyed.tabs->GetSelectedIndex() == 3u &&
+                    keyed.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}, {1u, 2u}, {2u, 3u}},
+                "keyboard reorder: three presses move three places with three callbacks");
+    }
+}
+
+// Hidden tabs are passed over; at the strip's ends, and with one visible tab, the chord is handled and does nothing; with a
+// long strip the moved tab is brought into view.
+void TestTabControlKeyboardReorderSkipsHiddenTabsAndStopsAtTheEnds()
+{
+    using namespace DxUi;
+    using DxUi::Detail::WorkCounterScope;
+    TabDragFixture fixture(FlowDirection::LeftToRight, 640.0f, 1u);
+    auto* const tabs      = fixture.tabs;
+    const uint64_t builds = tabs->DebugGetHeaderLayoutBuildCount();
+    const WorkCounterScope atStart;
+    Require(tabs->OnKeyDown(fixture.host, VK_LEFT, kTabMoveKeys), "keyboard reorder: the chord at the strip's start is handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta" && tabs->GetSelectedIndex() == 0u &&
+                tabs->DebugGetHeaderLayoutBuildCount() == builds && atStart.Delta().accessibility.mutations == 0u,
+            "keyboard reorder: at the strip's start nothing moves, wraps, is laid out or published");
+    Require(tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.ShownModel() == L"Charlie,Alpha,Delta" && tabs->GetSelectedIndex() == 2u &&
+                fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 2u}},
+            "keyboard reorder: a hidden neighbour is passed over");
+    tabs->SetSelectedIndex(3u);
+    fixture.moves.clear();
+    Require(tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.moves.empty() && tabs->GetSelectedIndex() == 3u,
+            "keyboard reorder: the chord at the strip's end is handled, moves nothing and selects no other tab");
+    for (size_t index = 0u; index < 3u; ++index)
+        tabs->SetTabVisible(index, false);
+    Require(tabs->OnKeyDown(fixture.host, VK_LEFT, kTabMoveKeys) && tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.moves.empty(),
+            "keyboard reorder: with one visible tab nothing moves");
+
+    TabDragFixture narrow(FlowDirection::LeftToRight, 200.0f);
+    Require(narrow.tabs->DebugHasOverflowButtons(), "keyboard reorder: the narrow strip overflows");
+    for (int press = 0; press < 3; ++press)
+        Require(narrow.tabs->OnKeyDown(narrow.host, VK_RIGHT, kTabMoveKeys), "keyboard reorder: the narrow strip's chord is handled");
+    const D2D1_RECT_F moved = narrow.tabs->DebugGetTabRect(3u);
+    // The strip's viewport ends one gap (4 DIP) before each scroll button.
+    Require(narrow.tabs->DebugGetHeaderScrollOffsetDip() > 0.0f && moved.left >= narrow.tabs->DebugGetBackButtonRect().right + 4.0f - 0.01f &&
+                moved.right <= narrow.tabs->DebugGetForwardButtonRect().left - 4.0f + 0.01f,
+            "keyboard reorder: the moved tab is brought into view");
+}
+
+// Only Ctrl and Shift without Alt, and only while reordering is enabled: every other combination, and the chord with
+// reordering off, selects as an arrow key does.
+void TestTabControlKeyboardReorderNeedsTheChordAndReorderingEnabled()
+{
+    using namespace DxUi;
+    const auto selects = [](UINT modifiers, bool enabled, const char* message)
+    {
+        TabDragFixture fixture;
+        fixture.tabs->SetSelectedIndex(1u);
+        fixture.tabs->SetTabReorderingEnabled(enabled);
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, modifiers) && fixture.tabs->GetSelectedIndex() == 2u && fixture.moves.empty() &&
+                    fixture.Model() == L"Alpha,Bravo,Charlie,Delta",
+                message);
+    };
+    selects(kTabMoveKeys, false, "keyboard reorder: with reordering off the chord selects the neighbour as before");
+    selects(MK_CONTROL, true, "keyboard reorder: Ctrl+Right selects");
+    selects(MK_SHIFT, true, "keyboard reorder: Shift+Right selects");
+    selects(kTabMoveKeys | kModifierAlt, true, "keyboard reorder: Ctrl+Shift+Alt+Right selects");
+    selects(0u, true, "keyboard reorder: a plain arrow selects");
+
+    TabDragFixture fixture;
+    Require(fixture.tabs->OnKeyDown(fixture.host, VK_END, kTabMoveKeys) && fixture.tabs->GetSelectedIndex() == 3u &&
+                fixture.tabs->OnKeyDown(fixture.host, VK_HOME, kTabMoveKeys) && fixture.tabs->GetSelectedIndex() == 0u && fixture.moves.empty(),
+            "keyboard reorder: Home and End with Ctrl and Shift select as before");
+}
+
+// While a drag shows its preview the chord is handled and does nothing, and the drag still drops. A press that has not yet
+// started a drag ends at a move by key: its index would name another tab.
+void TestTabControlKeyboardReorderLeavesADragAlone()
+{
+    TabDragFixture fixture;
+    auto* const tabs = fixture.tabs;
+    fixture.Start(0u);
+    Require(tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(1u) + 2.0f), 0u), "keyboard reorder: the drag passes Bravo");
+    Require(tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys), "keyboard reorder: the chord during a drag is handled");
+    Require(fixture.moves.empty() && fixture.Model() == L"Alpha,Bravo,Charlie,Delta" && fixture.Shown() == L"Bravo,Alpha,Charlie,Delta" &&
+                tabs->GetSelectedIndex() == 0u,
+            "keyboard reorder: during a drag the chord reorders and selects nothing");
+    static_cast<void>(tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(1u)), false, 0u));
+    Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}}, "keyboard reorder: the drag still drops");
+
+    TabDragFixture pressed;
+    Require(pressed.tabs->OnMouseDown(pressed.host, pressed.At(pressed.Mid(0u)), false, 0u), "keyboard reorder: a press on Alpha");
+    Require(pressed.tabs->OnKeyDown(pressed.host, VK_RIGHT, kTabMoveKeys) && pressed.moves.size() == 1u, "keyboard reorder: the chord moves a pressed tab");
+    static_cast<void>(pressed.tabs->OnMouseMove(pressed.host, pressed.At(pressed.Mid(3u) + 2.0f), MK_LBUTTON));
+    static_cast<void>(pressed.tabs->OnMouseUp(pressed.host, pressed.At(pressed.Mid(3u) + 2.0f), false, 0u));
+    Require(pressed.moves.size() == 1u && pressed.Model() == L"Bravo,Alpha,Charlie,Delta", "keyboard reorder: the press ended with the move");
+}
+
+// The reorder callback is application code: it may destroy the control, remove the moved tab, turn reordering off or move
+// the tab again from inside itself.
+void TestTabControlKeyboardReorderCallbackMayChangeTheTabs()
+{
+    using namespace DxUi;
+    {
+        TabDragFixture fixture;
+        size_t calls = 0u;
+        fixture.tabs->SetOnTabReordered([&](size_t, size_t)
+        {
+            ++calls;
+            fixture.taken = static_cast<Panel*>(fixture.host.GetRoot())->TakeChild(0u);
+            fixture.taken.reset();
+            fixture.tabs = nullptr;
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && ! fixture.tabs,
+                "keyboard reorder: the callback destroys the control");
+    }
+    {
+        TabDragFixture fixture;
+        size_t calls = 0u;
+        fixture.tabs->SetOnTabReordered([&](size_t, size_t to)
+        {
+            ++calls;
+            fixture.tabs->RemoveTab(to);
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && fixture.Model() == L"Bravo,Charlie,Delta",
+                "keyboard reorder: the callback removes the moved tab");
+    }
+    {
+        TabDragFixture fixture;
+        size_t calls = 0u;
+        fixture.tabs->SetOnTabReordered([&](size_t, size_t)
+        {
+            ++calls;
+            fixture.tabs->SetTabReorderingEnabled(false);
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && fixture.Model() == L"Bravo,Alpha,Charlie,Delta" &&
+                    fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == 1u && fixture.tabs->GetSelectedIndex() == 2u,
+                "keyboard reorder: the callback turns reordering off: the move stands and the next chord selects");
+    }
+    {
+        TabDragFixture fixture;
+        std::vector<std::pair<size_t, size_t>> calls;
+        fixture.tabs->SetOnTabReordered([&](size_t from, size_t to)
+        {
+            calls.emplace_back(from, to);
+            if (calls.size() == 1u)
+                static_cast<void>(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys));
+        });
+        Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && calls == std::vector<std::pair<size_t, size_t>>{{0u, 1u}, {1u, 2u}} &&
+                    fixture.Model() == L"Bravo,Charlie,Alpha,Delta" && fixture.tabs->GetSelectedIndex() == 2u,
+                "keyboard reorder: a move from inside the callback is a move of its own");
+    }
+}
+
+// Through the window host: the chord arrives as an ordinary key press with Ctrl and Shift down.
+void TestTabControlKeyboardReorderThroughTheWindowHost()
+{
+    using namespace DxUi;
+    TabDragFixture fixture;
+    fixture.host.SetFocusControl(fixture.tabs);
+    bool handled = false;
+    for (const WPARAM key : {WPARAM{VK_CONTROL}, WPARAM{VK_SHIFT}, WPARAM{VK_RIGHT}})
+        static_cast<void>(fixture.host.HandleMessage(nullptr, WM_KEYDOWN, key, 0, handled));
+    for (const WPARAM key : {WPARAM{VK_RIGHT}, WPARAM{VK_SHIFT}, WPARAM{VK_CONTROL}})
+        static_cast<void>(fixture.host.HandleMessage(nullptr, WM_KEYUP, key, 0, handled));
+    Require(fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}} && fixture.host.GetFocusControl() == fixture.tabs,
+            "keyboard reorder: the host's key press moves the selected tab and keeps the focus");
+}
+
+// A press still held ends with a move by key, and a real window is told that its capture went (WM_CAPTURECHANGED), where the
+// application may do anything: the move reads the tabs again. At the strip's end the press goes on: nothing moves.
+struct TabCaptureScene final
+{
+    AttachedHostWindow window{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    DxUi::TabControl* tabs = nullptr;
+    std::vector<std::pair<size_t, size_t>> moves;
+    std::function<void(TabCaptureScene&)> onCaptureChanged; // run once, inside the message
+    size_t captureChanges = 0u;
+
+    TabCaptureScene()
+    {
+        using namespace DxUi;
+        auto root = std::make_unique<Panel>();
+        tabs      = root->AddChild<TabControl>();
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 600.0f, 100.0f));
+        for (const wchar_t* title : {L"Alpha", L"Bravo", L"Charlie", L"Delta"})
+            tabs->AddTab<Panel>(title);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 600.0f, 100.0f));
+        window.Host().SetRoot(std::move(root));
+        tabs->SetOnTabReordered([this](size_t from, size_t to) { moves.emplace_back(from, to); });
+        window.SetMessageObserver(
+            [](void* context, UINT message, WPARAM, LPARAM)
+        {
+            auto& self = *static_cast<TabCaptureScene*>(context);
+            if (message == WM_CAPTURECHANGED)
+            {
+                ++self.captureChanges;
+                if (const auto run = std::exchange(self.onCaptureChanged, nullptr))
+                    run(self);
+            }
+            return false;
+        },
+            this);
+    }
+    TabCaptureScene(const TabCaptureScene&)            = delete;
+    TabCaptureScene& operator=(const TabCaptureScene&) = delete;
+    TabCaptureScene(TabCaptureScene&&)                 = delete;
+    TabCaptureScene& operator=(TabCaptureScene&&)      = delete;
+    ~TabCaptureScene()
+    {
+        window.SetMessageObserver(nullptr, nullptr);
+    }
+
+    [[nodiscard]] D2D1_POINT_2F At(size_t index, float offset = 0.0f) const noexcept
+    {
+        const D2D1_RECT_F tab = tabs->DebugGetTabRect(index);
+        return D2D1::Point2F((tab.left + tab.right) * 0.5f + offset, (tab.top + tab.bottom) * 0.5f);
+    }
+    void Press(size_t index)
+    {
+        Require(tabs->OnMouseDown(window.Host(), At(index), false, 0u) && GetCapture() == window.Hwnd(), "tab capture: a press captures the mouse");
+        captureChanges = 0u;
+    }
+    // Destroys the TabControl.
+    void Retire()
+    {
+        std::unique_ptr<DxUi::Control> taken = static_cast<DxUi::Panel*>(window.Host().GetRoot())->TakeChild(0u);
+        tabs                                 = nullptr;
+    }
+    [[nodiscard]] std::wstring Model() const
+    {
+        std::wstring order;
+        for (size_t index = 0u; index < tabs->GetTabCount(); ++index)
+            order.append(index == 0u ? L"" : L",").append(tabs->GetTabTitle(index));
+        return order;
+    }
+};
+
+void TestTabControlKeyboardReorderReadsTheTabsAfterTheHeldPress()
+{
+    using Moves = std::vector<std::pair<size_t, size_t>>;
+    std::string failed;
+    const auto judge = [&](const char* what, std::function<void(TabCaptureScene&)> change, const std::wstring& order, size_t selected, const Moves& moves)
+    {
+        TabCaptureScene scene;
+        scene.Press(0u);
+        scene.onCaptureChanged = std::move(change);
+        const bool handled     = scene.tabs->OnKeyDown(scene.window.Host(), VK_RIGHT, kTabMoveKeys);
+        if (! handled || scene.captureChanges != 1u || scene.Model() != order || scene.tabs->GetSelectedIndex() != selected || scene.moves != moves)
+            failed.append(failed.empty() ? "" : "; ").append(what);
+    };
+    judge("nothing changed", [](TabCaptureScene&) {}, L"Bravo,Alpha,Charlie,Delta", 1u, Moves{{0u, 1u}});
+    judge("reordering turned off", [](TabCaptureScene& s) { s.tabs->SetTabReorderingEnabled(false); }, L"Alpha,Bravo,Charlie,Delta", 0u, Moves{});
+    judge("the last tab selected", [](TabCaptureScene& s) { s.tabs->SetSelectedIndex(3u); }, L"Alpha,Bravo,Charlie,Delta", 3u, Moves{});
+    judge("another tab selected", [](TabCaptureScene& s) { s.tabs->SetSelectedIndex(1u); }, L"Alpha,Charlie,Bravo,Delta", 2u, Moves{{1u, 2u}});
+    judge("the neighbour hidden", [](TabCaptureScene& s) { s.tabs->SetTabVisible(1u, false); }, L"Bravo,Charlie,Alpha,Delta", 2u, Moves{{0u, 2u}});
+    {
+        TabCaptureScene scene;
+        scene.Press(0u);
+        scene.onCaptureChanged       = [](TabCaptureScene& s) { s.Retire(); };
+        DxUi::TabControl* const tabs = scene.tabs;
+        if (! tabs->OnKeyDown(scene.window.Host(), VK_RIGHT, kTabMoveKeys) || scene.tabs || ! scene.moves.empty())
+            failed.append(failed.empty() ? "" : "; ").append("the control destroyed");
+    }
+    {
+        TabCaptureScene scene;
+        scene.Press(3u);
+        if (! scene.tabs->OnKeyDown(scene.window.Host(), VK_RIGHT, kTabMoveKeys) || scene.captureChanges != 0u || GetCapture() != scene.window.Hwnd())
+            failed.append(failed.empty() ? "" : "; ").append("the press at the strip's end did not go on");
+        static_cast<void>(scene.tabs->OnMouseUp(scene.window.Host(), scene.At(3u), false, 0u));
+    }
+    if (! failed.empty())
+        std::cout << "  keyboard reorder, the held press: " << failed << '\n';
+    Require(failed.empty(), "keyboard reorder: the tabs are read again once the held press has ended");
+}
+
+// With no selected tab the chord selects a neighbour, as an arrow does; a chord while a close button is held down moves the tab and
+// ends that press, whose release closes nothing (both guards).
+void TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton()
+{
+    TabDragFixture none;
+    none.tabs->SetSelectedIndex(std::nullopt);
+    Require(none.tabs->OnKeyDown(none.host, VK_RIGHT, kTabMoveKeys) && none.tabs->GetSelectedIndex() == 1u && none.moves.empty() &&
+                none.Model() == L"Alpha,Bravo,Charlie,Delta",
+            "keyboard reorder: with no selected tab the chord selects as an arrow does");
+
+    TabDragFixture fixture;
+    size_t closed = 0u;
+    for (size_t index = 0u; index < 4u; ++index)
+        fixture.tabs->SetTabClosable(index, true);
+    fixture.tabs->SetOnTabClosed([&](size_t) { ++closed; });
+    const D2D1_RECT_F close  = fixture.tabs->DebugGetCloseButtonRect(0u);
+    const D2D1_POINT_2F over = D2D1::Point2F((close.left + close.right) * 0.5f, (close.top + close.bottom) * 0.5f);
+    Require(fixture.tabs->OnMouseDown(fixture.host, over, false, 0u), "keyboard reorder: a press on the selected tab's close button");
+    Require(fixture.tabs->OnKeyDown(fixture.host, VK_RIGHT, kTabMoveKeys) && fixture.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}},
+            "keyboard reorder: the chord moves the tab under a held close button");
+    static_cast<void>(fixture.tabs->OnMouseUp(fixture.host, over, false, 0u));
+    Require(closed == 0u && fixture.Model() == L"Bravo,Alpha,Charlie,Delta", "keyboard reorder: the release closes no tab");
+}
+
+// The application destroys the TabControl while its window is told that the capture went (WM_CAPTURECHANGED), at each end of a
+// reorder drag that releases it. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlReorderEndsLetTheApplicationRetireTheTabs()
+{
+    using namespace DxUi;
+    const std::pair<const char*, void (*)(TabControl&, ControlHost&, D2D1_POINT_2F)> ends[]{
+        {"the drop", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F at) { static_cast<void>(tabs.OnMouseUp(host, at, false, 0u)); }},
+        {"Escape", [](TabControl& tabs, ControlHost& host, D2D1_POINT_2F) { static_cast<void>(tabs.OnKeyDown(host, VK_ESCAPE, 0u)); }},
+        {"reordering turned off", [](TabControl& tabs, ControlHost&, D2D1_POINT_2F) { tabs.SetTabReorderingEnabled(false); }},
+    };
+    for (const auto& [what, end] : ends)
+    {
+        TabCaptureScene scene;
+        scene.Press(0u);
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        Require(scene.tabs->OnMouseMove(scene.window.Host(), past, MK_LBUTTON) && scene.tabs->DebugGetTabRect(1u).left < scene.tabs->DebugGetTabRect(0u).left,
+                "tab capture: the drag passes Bravo");
+        std::cout << "tab capture (" << what << "): " << std::flush;
+        scene.onCaptureChanged = [](TabCaptureScene& s) { s.Retire(); };
+        TabControl* const tabs = scene.tabs;
+        end(*tabs, scene.window.Host(), past);
+        std::cout << "retired " << ! scene.tabs << '\n';
+        Require(! scene.tabs && scene.moves.empty(), "tab capture: the application retires the TabControl as the drag's capture is released");
+    }
+}
+
+// A release acts on the tab that was pressed, found again, or on nothing (Specs/UI/UI_ControlsAndLayout.md, the TabControl tab
+// reorder). The application changes the tabs while the mouse is held on a tab or on its close button: on a detached host, and on
+// a real window that never takes the focus, whose messages are sent to it. The four titles have one width, so that the tab
+// after a removed one, its close button included, slides exactly under the pointer.
+struct HeldTabPressCase
+{
+    const char* what = "";
+    bool closeButton = false; // the press is on the close button of the third tab, else on its body
+    bool reordering  = false;
+    void (*change)(DxUi::TabControl&);
+    size_t releaseIndex = 2u; // the tab the button is released over, after the change
+    std::wstring_view closed;
+    std::wstring_view model;
+    size_t selected = 0u;
+};
+inline const HeldTabPressCase kHeldTabPressCases[]{
+    // The third tab goes: the fourth, selected in its place, is under the pointer.
+    {"close button, the pressed tab removed", true, false, [](DxUi::TabControl& t) { t.RemoveTab(2u); }, 2u, L"", L"Tab 1,Tab 2,Tab 4", 2u},
+    {"close button, the pressed tab taken", true, true, [](DxUi::TabControl& t) { static_cast<void>(t.TakeTab(2u)); }, 2u, L"", L"Tab 1,Tab 2,Tab 4", 2u},
+    {"close button, a tab before it removed and the next selected",
+     true,
+     false,
+     [](DxUi::TabControl& t)
+{
+    t.RemoveTab(0u);
+    t.SetSelectedIndex(2u);
+},
+     2u,
+     L"",
+     L"Tab 2,Tab 3,Tab 4",
+     2u},
+    {"close button, a tab before it removed", true, false, [](DxUi::TabControl& t) { t.RemoveTab(0u); }, 1u, L"Tab 3", L"Tab 2,Tab 4", 1u},
+    {"close button, the tab after it removed", true, false, [](DxUi::TabControl& t) { t.RemoveTab(3u); }, 2u, L"Tab 3", L"Tab 1,Tab 2", 1u},
+    {"close button, the pressed tab hidden", true, false, [](DxUi::TabControl& t) { t.SetTabVisible(2u, false); }, 3u, L"", L"Tab 1,Tab 2,Tab 3,Tab 4", 0u},
+    {"close button, a tab before it removed and the pressed one hidden",
+     true,
+     false,
+     [](DxUi::TabControl& t)
+{
+    t.RemoveTab(0u);
+    t.SetTabVisible(1u, false);
+    t.SetSelectedIndex(2u);
+},
+     2u,
+     L"",
+     L"Tab 2,Tab 3,Tab 4",
+     2u},
+    {"body, the pressed tab removed",
+     false,
+     false,
+     [](DxUi::TabControl& t)
+{
+    t.RemoveTab(2u);
+    t.SetSelectedIndex(0u);
+},
+     2u,
+     L"",
+     L"Tab 1,Tab 2,Tab 4",
+     0u},
+    {"body, a tab before it removed",
+     false,
+     false,
+     [](DxUi::TabControl& t)
+{
+    t.RemoveTab(0u);
+    t.SetSelectedIndex(0u);
+},
+     1u,
+     L"",
+     L"Tab 2,Tab 3,Tab 4",
+     1u},
+    {"body of a tab that can be dragged, the pressed tab removed",
+     false,
+     true,
+     [](DxUi::TabControl& t)
+{
+    t.RemoveTab(2u);
+    t.SetSelectedIndex(0u);
+},
+     2u,
+     L"",
+     L"Tab 1,Tab 2,Tab 4",
+     0u},
+};
+
+std::wstring TabTitles(const DxUi::TabControl& tabs)
+{
+    std::wstring order;
+    for (size_t index = 0u; index < tabs.GetTabCount(); ++index)
+        order.append(index == 0u ? L"" : L",").append(tabs.GetTabTitle(index));
+    return order;
+}
+
+// Four closable tabs of one width, the third selected; `closed` names the tabs whose close was asked.
+void EqualClosableTabs(DxUi::TabControl& tabs, bool reordering, std::wstring& closed)
+{
+    for (size_t index = 0u; index < tabs.GetTabCount(); ++index)
+    {
+        tabs.SetTabTitle(index, std::format(L"Tab {}", index + 1u));
+        tabs.SetTabClosable(index, true);
+    }
+    tabs.SetTabReorderingEnabled(reordering);
+    tabs.SetSelectedIndex(2u);
+    tabs.SetOnTabCloseRequested([&tabs, &closed](size_t index)
+    {
+        closed.append(tabs.GetTabTitle(index));
+        return false;
+    });
+}
+
+D2D1_POINT_2F HeldPressPoint(const DxUi::TabControl& tabs, size_t index, bool closeButton)
+{
+    const D2D1_RECT_F at = closeButton ? tabs.DebugGetCloseButtonRect(index) : tabs.DebugGetTabRect(index);
+    return D2D1::Point2F((at.left + at.right) * 0.5f, (at.top + at.bottom) * 0.5f);
+}
+
+// Sends a mouse message to a test's own window at a point in DIPs.
+void SendTabPointer(AttachedHostWindow& window, UINT message, WPARAM buttons, D2D1_POINT_2F at)
+{
+    const float scale = static_cast<float>(window.Host().GetDpi()) / 96.0f;
+    static_cast<void>(
+        SendMessageW(window.Hwnd(), message, buttons, MAKELPARAM(static_cast<int>(std::lround(at.x * scale)), static_cast<int>(std::lround(at.y * scale)))));
+}
+
+void TestTabControlReleaseActsOnThePressedTabOrOnNothing()
+{
+    using namespace DxUi;
+    std::string failed;
+    const auto judge = [&](const HeldTabPressCase& at, const char* host, const TabControl& tabs, const std::wstring& closed)
+    {
+        if (closed == at.closed && TabTitles(tabs) == at.model && tabs.GetSelectedIndex() == at.selected)
+            return;
+        std::wcout << L"  held press: closed '" << closed << L"', tabs " << TabTitles(tabs) << L", selected " << tabs.GetSelectedIndex().value_or(99u) << L'\n';
+        failed.append(failed.empty() ? "" : "; ").append(host).append(": ").append(at.what);
+    };
+    for (const HeldTabPressCase& at : kHeldTabPressCases)
+    {
+        {
+            TabDragFixture fixture;
+            std::wstring closed;
+            EqualClosableTabs(*fixture.tabs, at.reordering, closed);
+            Require(fixture.tabs->OnMouseDown(fixture.host, HeldPressPoint(*fixture.tabs, 2u, at.closeButton), false, 0u), "held press: the press is handled");
+            at.change(*fixture.tabs);
+            static_cast<void>(fixture.tabs->OnMouseUp(fixture.host, HeldPressPoint(*fixture.tabs, at.releaseIndex, at.closeButton), false, 0u));
+            judge(at, "detached host", *fixture.tabs, closed);
+        }
+        {
+            TabCaptureScene scene;
+            std::wstring closed;
+            scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+            EqualClosableTabs(*scene.tabs, at.reordering, closed);
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, HeldPressPoint(*scene.tabs, 2u, at.closeButton));
+            Require(GetCapture() == scene.window.Hwnd(), "held press: the press captures the mouse");
+            at.change(*scene.tabs);
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, HeldPressPoint(*scene.tabs, at.releaseIndex, at.closeButton));
+            judge(at, "window", *scene.tabs, closed);
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  held press: " << failed << '\n';
+    Require(failed.empty(), "a release acts on the tab that was pressed or on nothing");
+}
+
+// The press selects its tab first, and the application's selection callback may change the tabs: the gesture that starts after it
+// is the pressed tab's, wherever it is, and none when the tab is gone.
+void TestTabControlPressNamesItsTabAfterTheSelectionCallback()
+{
+    TabDragFixture moved;
+    moved.tabs->SetOnSelectionChanged([&](size_t) { moved.tabs->RemoveTab(0u); });
+    Require(moved.tabs->OnMouseDown(moved.host, moved.At(moved.Mid(1u)), false, 0u) && moved.Model() == L"Bravo,Charlie,Delta",
+            "tab press: the selection callback removes a tab before the pressed one");
+    moved.tabs->SetOnSelectionChanged(nullptr);
+    const float end = moved.tabs->DebugGetTabRect(1u).right - 2.0f;
+    static_cast<void>(moved.tabs->OnMouseMove(moved.host, moved.At(end), 0u));
+    static_cast<void>(moved.tabs->OnMouseUp(moved.host, moved.At(end), false, 0u));
+    Require(moved.Model() == L"Charlie,Bravo,Delta" && moved.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}},
+            "tab press: the drag that follows moves the pressed tab");
+
+    TabDragFixture gone;
+    gone.tabs->SetOnSelectionChanged([&](size_t) { gone.tabs->RemoveTab(1u); });
+    static_cast<void>(gone.tabs->OnMouseDown(gone.host, gone.At(gone.Mid(1u)), false, 0u));
+    static_cast<void>(gone.tabs->OnMouseMove(gone.host, gone.At(gone.Mid(3u)), 0u));
+    static_cast<void>(gone.tabs->OnMouseUp(gone.host, gone.At(gone.Mid(3u)), false, 0u));
+    Require(gone.Model() == L"Alpha,Charlie,Delta" && gone.moves.empty(), "tab press: a pressed tab that is gone starts no drag of another");
+}
+
+// A move by key ends the held press, whose window is told that the capture went: there the application moves the control to
+// another host. Nothing moves, and the next chord, on the new host, moves the tab. A guard of the order alone: it does not show
+// that the host the control left is asked nothing more.
+void TestTabControlKeyboardReorderLeavesAHostItLeft()
+{
+    using namespace DxUi;
+    TabCaptureScene scene;
+    WindowHost other;
+    TabControl* const tabs = scene.tabs;
+    static_cast<void>(tabs->OnMouseMove(scene.window.Host(), scene.At(0u), 0u)); // a hovered tab
+    scene.Press(0u);
+    scene.onCaptureChanged = [&other](TabCaptureScene& s) { other.SetRoot(static_cast<Panel*>(s.window.Host().GetRoot())->TakeChild(0u)); };
+    Require(tabs->OnKeyDown(scene.window.Host(), VK_RIGHT, kTabMoveKeys) && scene.captureChanges == 1u, "keyboard reorder: the held press ends");
+    Require(scene.moves.empty() && scene.Model() == L"Alpha,Bravo,Charlie,Delta", "keyboard reorder: nothing moves on another host");
+    Require(tabs->OnKeyDown(other, VK_RIGHT, kTabMoveKeys) && scene.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}},
+            "keyboard reorder: the next chord moves the tab on the host the control is on");
+    other.SetRoot({});
+}
+
+// A change of the tabs or of the control ends a reorder drag, and the window is told that the capture went, where the application
+// destroys the TabControl: the change stops there. The embedded twin (TestTabReorderGlideCausesLetTheApplicationRetireTheTabs)
+// has no window capture. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs()
+{
+    using namespace DxUi;
+    struct Cause
+    {
+        const char* what = "";
+        void (*run)(TabCaptureScene&, TabControl&);
+    };
+    static constexpr Cause kCauses[]{
+        {"disabled", [](TabCaptureScene&, TabControl& t) { t.SetEnabled(false); }},
+        {"hidden", [](TabCaptureScene&, TabControl& t) { t.SetVisible(false); }},
+        {"hidden with its parent", [](TabCaptureScene& s, TabControl&) { s.window.Host().GetRoot()->SetVisible(false); }},
+        {"new bounds", [](TabCaptureScene&, TabControl& t) { t.SetBounds(D2D1::RectF(0.0f, 0.0f, 580.0f, 100.0f)); }},
+        {"right to left", [](TabCaptureScene&, TabControl& t) { t.SetFlowDirection(FlowDirection::RightToLeft); }},
+        {"its parent right to left", [](TabCaptureScene& s, TabControl&) { s.window.Host().GetRoot()->SetFlowDirection(FlowDirection::RightToLeft); }},
+        {"compact", [](TabCaptureScene&, TabControl& t) { t.SetDensity(Density::Compact); }},
+        {"its parent compact", [](TabCaptureScene& s, TabControl&) { s.window.Host().GetRoot()->SetDensity(Density::Compact); }},
+        {"a tab retitled", [](TabCaptureScene&, TabControl& t) { t.SetTabTitle(1u, L"A longer title"); }},
+        {"a tab made closable", [](TabCaptureScene&, TabControl& t) { t.SetTabClosable(1u, true); }},
+        {"a tab hidden", [](TabCaptureScene&, TabControl& t) { t.SetTabVisible(2u, false); }},
+        {"the dragged tab hidden", [](TabCaptureScene&, TabControl& t) { t.SetTabVisible(0u, false); }},
+        {"a tab added", [](TabCaptureScene&, TabControl& t) { static_cast<void>(t.AddTab<Panel>(L"Echo")); }},
+        {"a tab removed", [](TabCaptureScene&, TabControl& t) { t.RemoveTab(3u); }},
+        {"the dragged tab removed", [](TabCaptureScene&, TabControl& t) { t.RemoveTab(0u); }},
+        {"the children cleared", [](TabCaptureScene&, TabControl& t) { t.ClearChildren(); }},
+    };
+    for (const Cause& cause : kCauses)
+    {
+        TabCaptureScene scene;
+        scene.Press(0u);
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        Require(scene.tabs->OnMouseMove(scene.window.Host(), past, MK_LBUTTON), "tab capture: the drag passes Bravo");
+        std::cout << "tab capture (" << cause.what << "): " << std::flush;
+        scene.onCaptureChanged = [](TabCaptureScene& s) { s.Retire(); };
+        TabControl* const tabs = scene.tabs;
+        cause.run(scene, *tabs);
+        std::cout << "retired " << ! scene.tabs << '\n';
+        Require(! scene.tabs && scene.moves.empty(), "tab capture: the application retires the TabControl as a change ends the drag");
+    }
+}
+
+// The same change with an application that removes another tab as the capture goes: the change is made on the tab it names, and on
+// none when that tab went.
+void TestTabControlChangesThatEndADragReadTheTabsAgain()
+{
+    TabCaptureScene hidden;
+    hidden.Press(3u);
+    hidden.onCaptureChanged = [](TabCaptureScene& s) { s.tabs->RemoveTab(0u); };
+    hidden.tabs->SetTabVisible(3u, false); // the pressed and selected tab, the last one
+    Require(hidden.Model() == L"Bravo,Charlie,Delta" && ! hidden.tabs->IsTabVisible(2u) && hidden.tabs->GetSelectedIndex() &&
+                hidden.tabs->IsTabVisible(hidden.tabs->GetSelectedIndex().value()),
+            "tab capture: a tab hidden while the application removes another leaves a shown tab selected");
+
+    TabCaptureScene retitled;
+    retitled.Press(3u);
+    retitled.onCaptureChanged = [](TabCaptureScene& s) { s.tabs->RemoveTab(3u); };
+    retitled.tabs->SetTabTitle(3u, L"A longer title");
+    Require(retitled.Model() == L"Alpha,Bravo,Charlie", "tab capture: a tab retitled while the application removes it");
+}
+
+// A second mouse button pressed and released while a tab is dragged leaves the drag alone: the gesture, the capture and the
+// preview go on, and the left button's release drops once. The messages are sent to a real window that never takes the focus.
+void TestTabControlRightClickLeavesATabGestureAlone()
+{
+    using namespace DxUi;
+    {
+        TabCaptureScene scene;
+        scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, scene.At(0u));
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, past);
+        const D2D1_RECT_F alpha   = scene.tabs->DebugGetTabRect(0u);
+        const D2D1_RECT_F bravo   = scene.tabs->DebugGetTabRect(1u);
+        const auto previewIsShown = [&]
+        {
+            return scene.tabs->DebugGetTabRect(0u).left == alpha.left && scene.tabs->DebugGetTabRect(1u).left == bravo.left && bravo.left < alpha.left &&
+                   GetCapture() == scene.window.Hwnd() && scene.window.Host().GetCapturedControl() == scene.tabs && scene.moves.empty();
+        };
+        Require(previewIsShown(), "second button: the drag shows its preview and holds the capture");
+        scene.captureChanges = 0u;
+        SendTabPointer(scene.window, WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, past);
+        Require(previewIsShown(), "second button: a right press leaves the drag alone");
+        SendTabPointer(scene.window, WM_RBUTTONUP, MK_LBUTTON, past);
+        Require(previewIsShown() && scene.captureChanges == 0u, "second button: a right release leaves the drag, its capture and its preview");
+        // The drag still follows the pointer.
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, scene.At(2u, 4.0f));
+        SendTabPointer(scene.window, WM_LBUTTONUP, 0u, past);
+        Require(scene.moves == std::vector<std::pair<size_t, size_t>>{{0u, 2u}} && scene.Model() == L"Bravo,Charlie,Alpha,Delta" &&
+                    GetCapture() != scene.window.Hwnd() && ! scene.window.Host().GetCapturedControl(),
+                "second button: the left release drops once and lets the capture go");
+    }
+    // A press on a close button and a press on a tab that has not moved go on too.
+    for (const bool closeButton : {true, false})
+    {
+        TabCaptureScene scene;
+        std::wstring closed;
+        scene.tabs->SetFocusable(false);
+        EqualClosableTabs(*scene.tabs, true, closed);
+        const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, closeButton);
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+        SendTabPointer(scene.window, WM_RBUTTONDOWN, MK_LBUTTON | MK_RBUTTON, over);
+        SendTabPointer(scene.window, WM_RBUTTONUP, MK_LBUTTON, over);
+        Require(GetCapture() == scene.window.Hwnd(), "second button: the press keeps its capture");
+        SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+        Require(closed == (closeButton ? L"Tab 3" : L"") && scene.moves.empty(), "second button: the left release acts on the pressed tab");
+    }
+    // A right click with no gesture is not the TabControl's.
+    TabCaptureScene idle;
+    idle.tabs->SetFocusable(false);
+    SendTabPointer(idle.window, WM_RBUTTONDOWN, MK_RBUTTON, idle.At(1u));
+    SendTabPointer(idle.window, WM_RBUTTONUP, 0u, idle.At(1u));
+    Require(idle.tabs->GetSelectedIndex() == 0u && GetCapture() != idle.window.Hwnd(), "second button: a right click alone selects and holds nothing");
+}
+
+// A drag whose left release never reaches the window ends when the right button's release leaves no button down, and when the
+// pointer moves with no button down after the application released the host's capture. A lost native capture ends it at once, and
+// a deactivated window, which keeps its capture, goes on with it. No route drops the tab.
+void TestTabControlDragEndsWhenItsLeftReleaseIsLost()
+{
+    using namespace DxUi;
+    struct Route
+    {
+        const char* what = "";
+        void (*run)(TabCaptureScene&, D2D1_POINT_2F);
+        bool endsAtOnce = true; // before any later move
+    };
+    static constexpr Route kRoutes[]{
+        {"a right click",
+         [](TabCaptureScene& s, D2D1_POINT_2F at)
+    {
+        SendTabPointer(s.window, WM_RBUTTONDOWN, MK_RBUTTON, at);
+        SendTabPointer(s.window, WM_RBUTTONUP, 0u, at);
+    }},
+        {"the host's capture released", [](TabCaptureScene& s, D2D1_POINT_2F) { s.window.Host().ReleaseMouseCapture(); }, false},
+        {"the native capture released", [](TabCaptureScene&, D2D1_POINT_2F) { static_cast<void>(ReleaseCapture()); }},
+    };
+    std::string failed;
+    for (const Route& route : kRoutes)
+    {
+        TabCaptureScene scene;
+        scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+        const auto shownFirst = [&] { return scene.tabs->DebugGetTabRect(0u).left < scene.tabs->DebugGetTabRect(1u).left; };
+        SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, scene.At(0u));
+        const D2D1_POINT_2F past = scene.At(1u, 4.0f);
+        const D2D1_POINT_2F last = scene.At(3u, 4.0f);
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, past);
+        Require(! shownFirst() && GetCapture() == scene.window.Hwnd(), "lost left release: the drag shows its preview and holds the capture");
+        route.run(scene, past);
+        const bool ended = shownFirst();
+        SendTabPointer(scene.window, WM_MOUSEMOVE, 0u, last);
+        if (ended != route.endsAtOnce || ! shownFirst() || GetCapture() == scene.window.Hwnd() || scene.window.Host().GetCapturedControl() ||
+            ! scene.moves.empty() || scene.Model() != L"Alpha,Bravo,Charlie,Delta")
+            failed.append(failed.empty() ? "" : "; ").append(route.what);
+    }
+    const bool passed = failed.empty();
+    failed.insert(0u, "lost left release: a tab drag goes on without its button and its capture after ");
+    Require(passed, failed.c_str());
+
+    TabCaptureScene inactive;
+    inactive.tabs->SetFocusable(false);
+    SendTabPointer(inactive.window, WM_LBUTTONDOWN, MK_LBUTTON, inactive.At(0u));
+    const D2D1_POINT_2F past = inactive.At(1u, 4.0f);
+    SendTabPointer(inactive.window, WM_MOUSEMOVE, MK_LBUTTON, past);
+    static_cast<void>(SendMessageW(inactive.window.Hwnd(), WM_ACTIVATE, WA_INACTIVE, 0));
+    Require(GetCapture() == inactive.window.Hwnd() && inactive.window.Host().GetCapturedControl() == inactive.tabs,
+            "lost left release: a deactivated window keeps the drag's capture");
+    SendTabPointer(inactive.window, WM_LBUTTONUP, 0u, past);
+    Require(inactive.moves == std::vector<std::pair<size_t, size_t>>{{0u, 1u}}, "lost left release: its left release still drops the tab once");
+}
+
+// A press whose selection callback hides the pressed tab, or disables the TabControl, holds nothing: no move starts a drag, and the
+// release moves, selects and calls nothing.
+void TestTabControlPressStartsNoGestureOnATabItsCallbackHid()
+{
+    using namespace DxUi;
+    std::string failed;
+    for (const bool reordering : {true, false})
+    {
+        for (const bool disable : {false, true})
+        {
+            TabDragFixture fixture;
+            fixture.tabs->SetTabReorderingEnabled(reordering);
+            size_t selections = 0u;
+            fixture.tabs->SetOnSelectionChanged([&](size_t index)
+            {
+                if (++selections > 1u)
+                    return;
+                if (disable)
+                    fixture.tabs->SetEnabled(false);
+                else
+                    fixture.tabs->SetTabVisible(index, false);
+            });
+            const bool handled   = fixture.tabs->OnMouseDown(fixture.host, fixture.At(fixture.Mid(1u)), false, 0u);
+            const bool captured  = fixture.host.GetCapturedControl() != nullptr;
+            const size_t atPress = selections;
+            const auto selected  = fixture.tabs->GetSelectedIndex();
+            static_cast<void>(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(1u) + 7.0f), MK_LBUTTON));
+            static_cast<void>(fixture.tabs->OnMouseMove(fixture.host, fixture.At(fixture.Mid(3u) + 4.0f), MK_LBUTTON));
+            static_cast<void>(fixture.tabs->OnMouseUp(fixture.host, fixture.At(fixture.Mid(3u) + 4.0f), false, 0u));
+            if (! handled || captured || selections != atPress || fixture.tabs->GetSelectedIndex() != selected || ! fixture.moves.empty() ||
+                fixture.Model() != L"Alpha,Bravo,Charlie,Delta")
+                failed.append(std::format("{}{}, reordering {}: captured {}, {} moves",
+                                          failed.empty() ? "" : "; ",
+                                          disable ? "disabled" : "hidden",
+                                          reordering,
+                                          captured,
+                                          fixture.moves.size()));
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab press, its callback: " << failed << '\n';
+    Require(failed.empty(), "tab press: no gesture starts on a tab the press's callback hid or disabled");
+}
+
+// Another window of the thread holds the capture when a press takes it: that window is told at once (WM_CAPTURECHANGED), where the
+// application may do anything.
+struct TabPressCaptureScene final
+{
+    TabCaptureScene scene;
+    AttachedHostWindow other{DxUi::WindowHost::PresentationMode::HwndSwapChain, true};
+    DxUi::WindowHost live;                             // another host, for a control the application moves
+    std::function<void(TabPressCaptureScene&)> onLost; // run once, inside the message
+    std::wstring closed;
+    bool told = false;
+
+    explicit TabPressCaptureScene(bool reordering = true)
+    {
+        scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+        EqualClosableTabs(*scene.tabs, reordering, closed);
+        other.SetMessageObserver(
+            [](void* context, UINT message, WPARAM, LPARAM)
+        {
+            auto& self = *static_cast<TabPressCaptureScene*>(context);
+            if (message == WM_CAPTURECHANGED)
+            {
+                if (const auto run = std::exchange(self.onLost, nullptr))
+                {
+                    self.told = true;
+                    run(self);
+                }
+            }
+            return false;
+        },
+            this);
+    }
+    TabPressCaptureScene(const TabPressCaptureScene&)            = delete;
+    TabPressCaptureScene& operator=(const TabPressCaptureScene&) = delete;
+    TabPressCaptureScene(TabPressCaptureScene&&)                 = delete;
+    TabPressCaptureScene& operator=(TabPressCaptureScene&&)      = delete;
+    ~TabPressCaptureScene()
+    {
+        other.SetMessageObserver(nullptr, nullptr);
+        if (GetCapture() == other.Hwnd())
+            ReleaseCapture();
+    }
+    // Presses the third tab while the other window holds the capture: by a message to the window, or straight on the control.
+    void Press(bool closeButton, std::function<void(TabPressCaptureScene&)> change, bool direct = false)
+    {
+        SetCapture(other.Hwnd());
+        Require(GetCapture() == other.Hwnd(), "tab press capture: the other window holds the capture");
+        onLost                 = std::move(change);
+        const D2D1_POINT_2F at = HeldPressPoint(*scene.tabs, 2u, closeButton);
+        if (direct)
+            static_cast<void>(scene.tabs->OnMouseDown(scene.window.Host(), at, false, 0u));
+        else
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, at);
+        Require(told, "tab press capture: the other window is told as the press takes the capture");
+    }
+};
+
+void TestTabControlPressReadsTheTabsAfterItsCapture()
+{
+    using namespace DxUi;
+    using Change = void (*)(TabPressCaptureScene&);
+    struct End
+    {
+        const char* what = "";
+        Change change    = nullptr;
+        Change undo      = nullptr; // makes the pressed tab reachable again, where the application can
+    };
+    static constexpr End kEnds[]{
+        {"the pressed tab hidden",
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetTabVisible(2u, false); },
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetTabVisible(2u, true); }},
+        {"the pressed tab removed", [](TabPressCaptureScene& s) { s.scene.tabs->RemoveTab(2u); }},
+        {"every tab removed", [](TabPressCaptureScene& s) { s.scene.tabs->ClearChildren(); }},
+        {"the control disabled",
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetEnabled(false); },
+         [](TabPressCaptureScene& s) { s.scene.tabs->SetEnabled(true); }},
+        {"its parent hidden",
+         [](TabPressCaptureScene& s) { s.scene.window.Host().GetRoot()->SetVisible(false); },
+         [](TabPressCaptureScene& s) { s.scene.window.Host().GetRoot()->SetVisible(true); }},
+        {"the capture taken back", [](TabPressCaptureScene& s) { SetCapture(s.other.Hwnd()); }, [](TabPressCaptureScene&) { ReleaseCapture(); }},
+        {"the control moved to another host",
+         [](TabPressCaptureScene& s) { s.live.SetRoot(static_cast<Panel*>(s.scene.window.Host().GetRoot())->TakeChild(0u)); }},
+    };
+    enum class Gesture
+    {
+        CloseButton,
+        CloseButtonOverflowing, // more tabs than the strip shows, with its scroll buttons
+        Tab,
+        Drag,
+    };
+    static constexpr std::pair<const char*, Gesture> kGestures[]{{"close button", Gesture::CloseButton},
+                                                                 {"close button, overflowing", Gesture::CloseButtonOverflowing},
+                                                                 {"tab", Gesture::Tab},
+                                                                 {"tab that can be dragged", Gesture::Drag}};
+    std::string failed;
+    const auto fail = [&](const char* what, const char* gesture)
+    { failed.append(failed.empty() ? "" : "; ").append(what).append(" (").append(gesture).append(")"); };
+    for (const auto& [name, gesture] : kGestures)
+    {
+        const bool closeButton = gesture == Gesture::CloseButton || gesture == Gesture::CloseButtonOverflowing;
+        for (const End& end : kEnds)
+        {
+            TabPressCaptureScene press(gesture != Gesture::Tab);
+            TabCaptureScene& scene = press.scene;
+            if (gesture == Gesture::CloseButtonOverflowing)
+            {
+                scene.tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 240.0f, 100.0f));
+                scene.tabs->SetSelectedIndex(0u);
+                scene.tabs->SetSelectedIndex(2u); // scrolls the strip to it
+                Require(scene.tabs->DebugGetTabRect(0u).left < 0.0f, "tab press capture: the strip overflows and is scrolled");
+            }
+            // Straight to the control: a window captures for itself any press a control handled, which would hide a capture the
+            // control kept. The control asks its capture with the gesture, so none is held where no gesture started.
+            press.Press(closeButton, end.change, true);
+            const bool held = scene.window.Host().GetCapturedControl() || GetCapture() == scene.window.Hwnd();
+            if (end.undo)
+                end.undo(press);
+            // The pressed tab is reachable again: a gesture that started would act at this release over it.
+            const std::wstring model = scene.Model();
+            scene.tabs->SetSelectedIndex(closeButton ? 2u : 0u); // close buttons show on the selected tab
+            const auto selected = scene.tabs->GetSelectedIndex();
+            ControlHost& host   = press.live.GetRoot() == scene.tabs ? press.live : scene.window.Host();
+            D2D1_POINT_2F over  = D2D1::Point2F(20.0f, 14.0f);
+            if (scene.tabs->GetTabCount() > 2u)
+                over = HeldPressPoint(*scene.tabs, 2u, closeButton);
+            if (gesture == Gesture::Drag)
+            {
+                for (const float x : {200.0f, 260.0f, 20.0f})
+                    static_cast<void>(scene.tabs->OnMouseMove(host, D2D1::Point2F(x, 14.0f), MK_LBUTTON));
+                over = D2D1::Point2F(20.0f, 14.0f);
+            }
+            static_cast<void>(scene.tabs->OnMouseUp(host, over, false, 0u));
+            const bool acted = ! press.closed.empty() || ! scene.moves.empty() || scene.Model() != model ||
+                               (gesture == Gesture::Tab && scene.tabs->GetSelectedIndex() != selected);
+            if (held || acted)
+            {
+                std::cout << "  tab press, " << end.what << " (" << name << "): held " << held << ", acted " << acted << '\n';
+                fail(end.what, name);
+            }
+        }
+    }
+    for (const bool closeButton : {true, false})
+    {
+        // A tab before the pressed one goes: the gesture is the pressed tab's, at its new index.
+        TabPressCaptureScene press;
+        press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.tabs->RemoveTab(0u); });
+        TabCaptureScene& scene = press.scene;
+        const bool held        = scene.window.Host().GetCapturedControl() == scene.tabs && GetCapture() == scene.window.Hwnd();
+        if (closeButton)
+        {
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, HeldPressPoint(*scene.tabs, 1u, true));
+            if (! held || press.closed != L"Tab 3" || scene.Model() != L"Tab 2,Tab 4")
+                fail("a tab before it removed", "close button");
+        }
+        else
+        {
+            const D2D1_POINT_2F first = scene.At(0u, -4.0f);
+            SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, first);
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, first);
+            if (! held || scene.Model() != L"Tab 3,Tab 2,Tab 4" || scene.moves != std::vector<std::pair<size_t, size_t>>{{1u, 0u}})
+                fail("a tab before it removed", "tab");
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab press, its capture: " << failed << '\n';
+    Require(failed.empty(), "tab press: the tabs are read again once the press has taken the capture");
+}
+
+// The same with an application that destroys the TabControl there, or hides the pressed tab there and destroys the TabControl when
+// its own window is told that the press lets its capture go. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures()
+{
+    for (const bool closeButton : {true, false})
+    {
+        for (const bool asItReleases : {false, true})
+        {
+            TabPressCaptureScene press;
+            std::cout << "tab press capture (" << (closeButton ? "close button" : "tab") << (asItReleases ? ", released" : "") << "): " << std::flush;
+            if (asItReleases)
+                press.Press(closeButton,
+                            [](TabPressCaptureScene& s)
+                {
+                    s.scene.onCaptureChanged = [](TabCaptureScene& scene) { scene.Retire(); };
+                    s.scene.tabs->SetTabVisible(2u, false);
+                });
+            else
+                press.Press(closeButton, [](TabPressCaptureScene& s) { s.scene.Retire(); });
+            std::cout << "retired " << ! press.scene.tabs << '\n';
+            Require(! press.scene.tabs && press.closed.empty(), "tab press capture: the application retires the TabControl as the press captures");
+        }
+    }
+}
+
+// A window that calls ReleaseCapture as it is told that it lost the capture lets go of the press's new one: the click does nothing,
+// and the next one, which takes the capture from no window, closes the tab.
+void TestTabControlPressIsLostToAWindowThatReleasesTheCaptureItLost()
+{
+    TabPressCaptureScene press;
+    TabCaptureScene& scene   = press.scene;
+    const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, true);
+    press.Press(true, [](TabPressCaptureScene&) { ReleaseCapture(); });
+    SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+    Require(press.closed.empty() && ! scene.window.Host().GetCapturedControl() && GetCapture() != scene.window.Hwnd(),
+            "tab press capture: a press whose capture another window released does nothing");
+    SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+    SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+    Require(press.closed == L"Tab 3", "tab press capture: the next click closes the tab");
+}
+
+// The application disables or hides the TabControl in the focus callback of a press on a close button, and undoes it before the release:
+// the press ends in the callback with its capture, and nothing closes. A window would end it only at its next message; an embedded host
+// not at all (TestTabReorderGlideClosePressEndsWhenItsFocusCallbackHidesTheTab).
+void TestTabControlClosePressEndsWhenItsFocusCallbackHidesTheTabs()
+{
+    for (const bool disable : {true, false})
+    {
+        TabCaptureScene scene;
+        std::wstring closed;
+        EqualClosableTabs(*scene.tabs, true, closed);
+        const auto reach = [&](bool reachable) { disable ? scene.tabs->SetEnabled(reachable) : scene.tabs->SetVisible(reachable); };
+        bool changed     = false;
+        scene.window.Host().SetOnFocusChanged([&](DxUi::Control*)
+        {
+            if (! std::exchange(changed, true))
+                reach(false);
+        });
+        const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, true);
+        static_cast<void>(scene.tabs->OnMouseDown(scene.window.Host(), over, false, 0u)); // no message: the window takes no focus
+        scene.window.Host().SetOnFocusChanged({});
+        const bool held = scene.window.Host().GetCapturedControl() || GetCapture() == scene.window.Hwnd();
+        SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, over);
+        reach(true);
+        SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+        Require(changed && ! held && closed.empty(), "tab close press: it ends when its focus callback disables or hides the control");
+    }
+}
+
+// The application disables or hides the TabControl, or the control that contains it, while its window is told that the release let
+// the capture go (WM_CAPTURECHANGED): the release closes, selects and drops nothing.
+void TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs()
+{
+    using namespace DxUi;
+    static constexpr std::pair<const char*, void (*)(TabCaptureScene&)> kChanges[]{
+        {"disabled", [](TabCaptureScene& s) { s.tabs->SetEnabled(false); }},
+        {"hidden", [](TabCaptureScene& s) { s.tabs->SetVisible(false); }},
+        {"its parent disabled", [](TabCaptureScene& s) { s.window.Host().GetRoot()->SetEnabled(false); }},
+        {"its parent hidden", [](TabCaptureScene& s) { s.window.Host().GetRoot()->SetVisible(false); }},
+    };
+    static constexpr std::pair<const char*, int> kGestures[]{{"close button", 0}, {"tab", 1}, {"tab that can be dragged", 2}, {"drag", 3}};
+    std::string failed;
+    for (const auto& [what, change] : kChanges)
+    {
+        for (const auto& [gesture, kind] : kGestures)
+        {
+            TabCaptureScene scene;
+            std::wstring closed;
+            size_t selections = 0u;
+            scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+            EqualClosableTabs(*scene.tabs, kind >= 2, closed);
+            const std::wstring model = scene.Model();
+            D2D1_POINT_2F over       = HeldPressPoint(*scene.tabs, 2u, kind == 0);
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+            if (kind == 3)
+            {
+                over = scene.At(0u, -4.0f);
+                SendTabPointer(scene.window, WM_MOUSEMOVE, MK_LBUTTON, over);
+            }
+            else if (kind != 0)
+            {
+                scene.tabs->SetSelectedIndex(0u); // so that a release that selects the pressed tab is seen
+            }
+            Require(GetCapture() == scene.window.Hwnd(), "release: the press holds the capture");
+            scene.tabs->SetOnSelectionChanged([&](size_t) { ++selections; });
+            const auto selected    = scene.tabs->GetSelectedIndex();
+            scene.onCaptureChanged = change;
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+            // At rest again: every tab where the model's order puts it.
+            const bool inOrder = scene.tabs->DebugGetTabRect(0u).left <= scene.tabs->DebugGetTabRect(2u).left;
+            if (scene.onCaptureChanged || ! closed.empty() || selections != 0u || scene.tabs->GetSelectedIndex() != selected || ! scene.moves.empty() ||
+                scene.Model() != model || ! inOrder)
+                failed.append(failed.empty() ? "" : "; ").append(what).append(", ").append(gesture);
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab release, its capture message: " << failed << '\n';
+    Require(failed.empty(), "tab release: nothing happens once the capture message disabled or hid the control");
+}
+
+// The application moves the TabControl to another host while a tab closes, and destroys the host it left: the close goes on
+// without it. What it proves is seen under the sanitizer: no use after free.
+void TestTabControlCloseAsksNothingOfAHostTheControlLeft()
+{
+    using namespace DxUi;
+    static constexpr const char* kWhere[]{"the request, refused", "the request, agreed", "the closed callback"};
+    for (size_t where = 0u; where < std::size(kWhere); ++where)
+    {
+        auto left = std::make_unique<WindowHost>();
+        WindowHost other;
+        auto root              = std::make_unique<Panel>();
+        TabControl* const tabs = root->AddChild<TabControl>();
+        tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 180.0f));
+        for (const wchar_t* title : {L"Alpha", L"Bravo", L"Charlie"})
+            tabs->AddTab<Panel>(title);
+        root->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 180.0f));
+        left->SetRoot(std::move(root));
+        tabs->SetTabClosable(0u, true);
+        const auto leave = [&]
+        {
+            other.SetRoot(static_cast<Panel*>(left->GetRoot())->TakeChild(0u));
+            left.reset();
+        };
+        tabs->SetOnTabCloseRequested([&](size_t)
+        {
+            if (where < 2u)
+                leave();
+            return where == 0u;
+        });
+        size_t closed = 0u;
+        tabs->SetOnTabClosed([&](size_t)
+        {
+            ++closed;
+            if (where == 2u)
+                leave();
+        });
+        const D2D1_POINT_2F over = HeldPressPoint(*tabs, 0u, true);
+        ControlHost& host        = *left;
+        std::cout << "tab close (" << kWhere[where] << "): " << std::flush;
+        Require(tabs->OnMouseDown(host, over, false, 0u), "tab close: the press is handled");
+        static_cast<void>(tabs->OnMouseUp(host, over, false, 0u));
+        std::cout << "left " << ! left << ", closed " << closed << '\n';
+        Require(! left && closed == (where == 0u ? 0u : 1u) && tabs->GetTabCount() == (where == 0u ? 3u : 2u) && other.GetRoot() == tabs,
+                "tab close: the close goes on without the host the control left");
+        other.SetRoot({});
+    }
+}
+
+// The application changes the tabs, not the control, while its window is told that the release let the capture go
+// (WM_CAPTURECHANGED): the release acts on the pressed tab where it is still under the pointer, or on nothing.
+void TestTabControlReleaseReadsTheTabsAfterItsCaptureMessage()
+{
+    using namespace DxUi;
+    struct Case
+    {
+        const char* what = "";
+        size_t removed   = 0u;
+        bool stays       = false; // the pressed tab stays under the pointer
+    };
+    static constexpr Case kCases[]{{"the pressed tab removed", 2u, false}, {"a tab before it removed", 0u, false}, {"a tab after it removed", 3u, true}};
+    std::string failed;
+    for (const Case& at : kCases)
+    {
+        for (const bool closeButton : {true, false})
+        {
+            TabCaptureScene scene;
+            std::wstring closed;
+            std::wstring selected;
+            scene.tabs->SetFocusable(false); // a press that takes no focus on its window
+            EqualClosableTabs(*scene.tabs, false, closed);
+            const D2D1_POINT_2F over = HeldPressPoint(*scene.tabs, 2u, closeButton);
+            SendTabPointer(scene.window, WM_LBUTTONDOWN, MK_LBUTTON, over);
+            scene.onCaptureChanged = [&](TabCaptureScene& s)
+            {
+                s.tabs->RemoveTab(at.removed);
+                // Selected again, so that the close buttons stay and a release that selects a tab is seen.
+                s.tabs->SetSelectedIndex(closeButton ? 2u : 0u);
+                s.tabs->SetOnSelectionChanged([&](size_t index) { selected = s.tabs->GetTabTitle(index); });
+            };
+            SendTabPointer(scene.window, WM_LBUTTONUP, 0u, over);
+            const std::wstring_view expected = at.stays ? L"Tab 3" : L"";
+            if (scene.onCaptureChanged || (closeButton ? closed : selected) != expected || (closeButton ? false : ! closed.empty()))
+                failed.append(failed.empty() ? "" : "; ").append(at.what).append(closeButton ? " (close button)" : " (tab)");
+        }
+    }
+    if (! failed.empty())
+        std::cout << "  tab release, tabs changed: " << failed << '\n';
+    Require(failed.empty(), "tab release: the tabs are read again after the capture message");
+}
+
 #if defined(_DEBUG)
 // C++ heap allocations on this thread while counting (Debug CRT), as the video memory tests count them.
 thread_local uint64_t tabDragAllocations  = 0u;
@@ -4394,6 +5556,30 @@ void RunControlTests()
     DXUI_RUN_TEST(TestTabControlDragFramesAreQuiet);
     DXUI_RUN_TEST(TestTabControlDragAutoScrollsAnOverflowingStrip);
     DXUI_RUN_TEST(TestTabControlDragReorderClearsPreDragPressState);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderMovesTheSelectedTab);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderSkipsHiddenTabsAndStopsAtTheEnds);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderNeedsTheChordAndReorderingEnabled);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesADragAlone);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderCallbackMayChangeTheTabs);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderThroughTheWindowHost);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderReadsTheTabsAfterTheHeldPress);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderWithoutASelectionAndOnACloseButton);
+    DXUI_RUN_TEST(TestTabControlReorderEndsLetTheApplicationRetireTheTabs);
+    DXUI_RUN_TEST(TestTabControlRightClickLeavesATabGestureAlone);
+    DXUI_RUN_TEST(TestTabControlDragEndsWhenItsLeftReleaseIsLost);
+    DXUI_RUN_TEST(TestTabControlChangesThatEndADragLetTheApplicationRetireTheTabs);
+    DXUI_RUN_TEST(TestTabControlChangesThatEndADragReadTheTabsAgain);
+    DXUI_RUN_TEST(TestTabControlReleaseActsOnThePressedTabOrOnNothing);
+    DXUI_RUN_TEST(TestTabControlReleaseReadsTheTabsAfterItsCaptureMessage);
+    DXUI_RUN_TEST(TestTabControlCloseAsksNothingOfAHostTheControlLeft);
+    DXUI_RUN_TEST(TestTabControlReleaseDoesNothingOnceItsCaptureMessageHidTheTabs);
+    DXUI_RUN_TEST(TestTabControlPressStartsNoGestureOnATabItsCallbackHid);
+    DXUI_RUN_TEST(TestTabControlPressReadsTheTabsAfterItsCapture);
+    DXUI_RUN_TEST(TestTabControlPressLetsTheApplicationRetireTheTabsAsItCaptures);
+    DXUI_RUN_TEST(TestTabControlClosePressEndsWhenItsFocusCallbackHidesTheTabs);
+    DXUI_RUN_TEST(TestTabControlPressIsLostToAWindowThatReleasesTheCaptureItLost);
+    DXUI_RUN_TEST(TestTabControlPressNamesItsTabAfterTheSelectionCallback);
+    DXUI_RUN_TEST(TestTabControlKeyboardReorderLeavesAHostItLeft);
     DXUI_RUN_TEST(TestToggleMouseActivationOnlyFiresToggledCallbackWithUpdatedState);
     DXUI_RUN_TEST(TestToggleMouseActivationCanReplaceRootSafely);
     DXUI_RUN_TEST(TestMenuBarActivationCanReplaceRootSafely);

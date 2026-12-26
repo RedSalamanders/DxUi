@@ -1,10 +1,14 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.AnimatedAssignment.h"
 #include "Embedded.Tests.TooltipHoverPath.h"
 #include "GraphicsFixture.h"
 #include "Support/AnimationDispatcher.h"
+#include "Support/Motion.h"
 #include "Support/WorkCounters.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <iostream>
 #include <utility>
@@ -921,6 +925,14 @@ void TestTooltipDeadlinesWakeOnlyAtShowAndHideInRealTime()
         waiting = scope.Delta();
     }
     Require(host.GetTooltipText() == tooltipText, "the shown tooltip has its text");
+    // The show fades the picture in under curve.fade (W5.4): the host gives it frames until it lands, counted apart.
+    WorkCounters fadeIn{};
+    {
+        const WorkCounterScope scope;
+        Require(PumpWithoutLeaveUntil(window.Hwnd(), 3'000u, [&host] { return host.DebugGetFrameScheduleWakeForTest().kind != 1u; }),
+                "the shown tooltip's fade lands");
+        fadeIn = scope.Delta();
+    }
     Require(host.DebugGetFrameScheduleWakeForTest().kind == 2u, "the shown tooltip waits for its hide deadline, not every frame");
     WorkCounters shown{};
     {
@@ -934,6 +946,8 @@ void TestTooltipDeadlinesWakeOnlyAtShowAndHideInRealTime()
               << " periodic wakes, " << waiting.frame.tooltipDeadlineTicks << " tooltip ticks, " << waiting.frame.tickCalls << " Tick calls; shown "
               << shown.wakes.deadlineTimer << " deadline wakes, " << shown.wakes.animationTimer << " periodic wakes, " << shown.frame.tooltipDeadlineTicks
               << " tooltip ticks, " << shown.frame.tickCalls << " Tick calls\n";
+    std::cout << "    [W5.4] native, real time: the show's fade " << fadeIn.frame.tooltipFadeTicks << " fade ticks, " << fadeIn.wakes.deadlineTimer
+              << " deadline wakes, " << fadeIn.wakes.animationTimer << " periodic wakes, " << fadeIn.frame.renders << " renders\n";
     Require(waiting.wakes.animationTimer == 0u && shown.wakes.animationTimer == 0u, "no periodic wake while waiting or while shown");
     Require(waiting.frame.tooltipDeadlineTicks == 1u && shown.frame.tooltipDeadlineTicks == 1u, "the tooltip is ticked once at each deadline");
     Require(waiting.frame.tickCalls == 0u && shown.frame.tickCalls == 0u, "no control is ticked between the deadlines");
@@ -941,6 +955,15 @@ void TestTooltipDeadlinesWakeOnlyAtShowAndHideInRealTime()
         Require(delta->frame.treeVisitsTick == 0u && delta->frame.tickDiscoveryWalks == 0u && delta->frame.tickLegacyTreeWalks == 0u,
                 "no wake walks the tree to tick");
     Require(TooltipTimerWakes(waiting) + TooltipTimerWakes(shown) <= 2u, "G1: at most 2 wakes per tooltip shown, one show and one hide");
+    // The hide fades the picture out (W5.4): its frames, counted apart, until it lands.
+    {
+        const WorkCounterScope fadeOut;
+        Require(PumpWithoutLeaveUntil(window.Hwnd(), 3'000u, [&host] { return host.DebugGetFrameScheduleWakeForTest().kind != 1u; }),
+                "the hidden tooltip's fade lands");
+        const WorkCounters delta = fadeOut.Delta();
+        std::cout << "    [W5.4] native, real time: the hide's fade " << delta.frame.tooltipFadeTicks << " fade ticks, " << delta.wakes.deadlineTimer
+                  << " deadline wakes, " << delta.wakes.animationTimer << " periodic wakes, " << delta.frame.renders << " renders\n";
+    }
     {
         const WorkCounterScope after;
         static_cast<void>(PumpWithoutLeaveUntil(window.Hwnd(), 1'000u, [] { return false; }));
@@ -968,6 +991,14 @@ void TestTooltipDeadlinesFollowTheWaitingModes()
         static_cast<void>(host.DebugAnimationTickForTest(now));
     };
     const auto wake = [&host] { return host.DebugGetFrameScheduleWakeForTest(); };
+    // A show or a hide fades the picture under curve.fade (W5.4): every frame until it lands, on 16 ms frames of the test's
+    // clock. The deadlines are read once it has landed.
+    const auto landFade = [&]
+    {
+        for (int frame = 0; frame < 64 && wake().kind == 1u; ++frame)
+            tickAt(now + 16u);
+        Require(wake().kind != 1u, "the tooltip's fade lands");
+    };
 
     Require(wake().kind == 0u, "Hidden: nothing is armed");
     Require(host.SetTooltipDelayed(L"First", D2D1::Point2F(20.0f, 20.0f)), "Hidden -> ShowScheduled");
@@ -996,16 +1027,20 @@ void TestTooltipDeadlinesFollowTheWaitingModes()
         Require(host.HasTooltip() && host.GetTooltipText() == L"Third" && show.Delta().frame.tooltipDeadlineTicks == 1u,
                 "ShowScheduled -> VisiblePassive at the deadline");
     }
+    landFade();
     Require(wake().kind == 2u && wake().dueTickMs == showDue + 5'000u, "VisibleHideScheduled arms the 5 s hide deadline");
     Require(host.BeginTooltipHideDelay(100u), "a pointer leave shortens the hide");
     Require(wake().dueTickMs == now + 100u, "the leave's hide delay replaces the display lifetime");
     Require(host.SetTooltip(L"Third", D2D1::Point2F(60.0f, 60.0f)), "a tracking update returns to VisiblePassive");
     Require(wake().kind == 0u, "a tracking tooltip has no hide deadline");
     Require(host.BeginTooltipHideDelay(100u) && wake().kind == 2u, "VisiblePassive -> VisibleHideScheduled");
-    Require(host.ClearTooltip() && wake().kind == 0u, "a dismissal (click, capture, leave of the host) withdraws the hide deadline");
+    Require(host.ClearTooltip() && wake().kind != 2u, "a dismissal (click, capture, leave of the host) withdraws the hide deadline");
+    landFade();
+    Require(wake().kind == 0u, "nothing is armed once the dismissed tooltip's fade has landed");
 
     Require(host.SetTooltipDelayed(L"Fourth", D2D1::Point2F(30.0f, 30.0f)), "ShowScheduled once more");
     Require(host.InspectTooltip(L"Inspection", D2D1::Point2F(30.0f, 30.0f)), "an inspection replaces the pending tooltip");
+    landFade(); // the inspection fades the picture in
     Require(wake().kind == 0u, "an inspection waits for no deadline");
     Require(host.HandleTooltipInspectionKey(VK_ESCAPE) && ! host.HasTooltip() && wake().kind == 0u, "Escape ends the inspection, nothing armed");
 
@@ -1089,6 +1124,12 @@ void TestTooltipDeadlinesAreSafeAcrossLifetimeChanges()
         host.DebugSetAnimationClockForTest(400'000u);
         Require(host.SetTooltipDelayed(L"Detached", D2D1::Point2F(20.0f, 20.0f)) && host.DebugAdvanceTooltipDelayForTest() && host.HasTooltip(),
                 "the tooltip is shown and waits for its hide");
+        // The show fades the picture in under curve.fade (W5.4): every frame until it lands, then the hide deadline alone.
+        for (uint64_t frame = 1u; frame <= 64u && host.DebugGetFrameScheduleWakeForTest().kind == 1u; ++frame)
+        {
+            host.DebugSetAnimationClockForTest(400'000u + frame * 16u);
+            static_cast<void>(host.DebugAnimationTickForTest(400'000u + frame * 16u));
+        }
         Require(host.DebugHasActiveAnimationSubscription() && host.DebugGetFrameScheduleWakeForTest().kind == 2u, "the hide deadline is armed");
         host.Detach();
         Require(! host.HasTooltip() && ! host.DebugHasActiveAnimationSubscription() && host.DebugGetFrameScheduleWakeForTest().kind == 0u,
@@ -1152,6 +1193,10 @@ void TestTooltipDeadlinesOnHiddenHosts()
     {
         Require(host.SetTooltipDelayed(L"Held hide", D2D1::Point2F(20.0f, 20.0f)) && host.DebugAdvanceTooltipDelayForTest() && host.HasTooltip(),
                 "a tooltip is shown");
+        // The show fades the picture in under curve.fade (W5.4): every frame until it lands, then the hide deadline alone.
+        for (int frame = 0; frame < 64 && host.DebugGetFrameScheduleWakeForTest().kind == 1u; ++frame)
+            tickAt(now + 16u);
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 2u, "the shown tooltip's fade lands");
         const uint64_t hideDue = host.DebugGetFrameScheduleWakeForTest().dueTickMs;
         Require(host.SetNativePresentationVisible(false) == S_OK, "the presentation is hidden while the hide waits");
         tickAt(hideDue + 100u);
@@ -1159,8 +1204,11 @@ void TestTooltipDeadlinesOnHiddenHosts()
         const WorkCounterScope shown;
         Require(host.SetNativePresentationVisible(true) == S_OK && shown.Delta().frame.tickHeldWhileHidden == 1u, "the expired hide was held");
         tickAt(now + 16u);
-        Require(! host.HasTooltip() && shown.Delta().frame.tooltipDeadlineTicks == 1u && host.DebugGetFrameScheduleWakeForTest().kind == 0u,
+        Require(! host.HasTooltip() && shown.Delta().frame.tooltipDeadlineTicks == 1u && host.DebugGetFrameScheduleWakeForTest().kind != 2u,
                 "and hides the tooltip at the first wake after the show");
+        for (int frame = 0; frame < 64 && host.DebugGetFrameScheduleWakeForTest().kind == 1u; ++frame)
+            tickAt(now + 16u);
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is armed once the hidden tooltip's fade has landed");
     }
     host.DebugSetAnimationClockForTest(std::nullopt);
     host.DebugSetTooltipHoverTimeForTest(std::nullopt);
@@ -1192,8 +1240,179 @@ void TestTooltipDeadlinesOnHiddenHosts()
     static_cast<void>(view.AdvanceAnimation(60'000u)); // the timeline does not count the hidden time: this sets its baseline
     Require(view.Controls().HasTooltip(), "the hide keeps its place on the view's timeline");
     static_cast<void>(view.AdvanceAnimation(60'000u + 5'000u));
-    Require(! view.Controls().HasTooltip() && ! AnimationRequested(view.GetAnimationRequest()), "the hide fires when the timeline reaches it");
+    Require(! view.Controls().HasTooltip(), "the hide fires when the timeline reaches it");
+    // The hide fades the picture out under curve.fade (W5.4): frames until it lands, then nothing is requested.
+    for (uint64_t frame = 1u; frame <= 64u && AnimationRequested(view.GetAnimationRequest()); ++frame)
+        static_cast<void>(view.AdvanceAnimation(65'000u + frame * 16u));
+    Require(! AnimationRequested(view.GetAnimationRequest()), "nothing is requested once the hidden tooltip's fade has landed");
     view.Controls().DebugSetTooltipHoverTimeForTest(std::nullopt);
+}
+
+// W5.4, the tooltip's fade (curve.fade) on the window host: the host's own layer is no control of the tree, so the control
+// motion catalog cannot drive it (Embedded.Tests.ControlMotionCatalog.h, TestTooltipFadeOnTheEmbeddedHost, says why and proves
+// the same on the embedded host, with the allocation count this binary does not keep). A WARP window shown without
+// activation, its wakes and frames driven by the test's clock: for the show and the hide, the state changes at once and the
+// change makes one start under curve.fade; at 30, 60, 144 and 240 Hz the opacity is where the token puts it; a later frame
+// repaints the tooltip's rectangle alone; 0 fade ticks and no wake once it has landed; under reduced motion no start, one
+// landing, no tick; a host whose presentation is off or whose window is hidden lands it.
+void TestTooltipFadeOnTheWindowHost()
+{
+    using namespace DxUi;
+    AttachedHostWindow window(WindowHost::PresentationMode::HwndSwapChain, true);
+    auto& host = window.Host();
+    auto root  = std::make_unique<Panel>();
+    root->AddChild<Button>(L"Under the tooltip")->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+    host.SetRoot(std::move(root));
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+    uint64_t now = GetTickCount64() + 600'000u; // beyond the dispatcher's real wakes for the test's length
+    host.DebugSetAnimationClockForTest(now);
+    host.DebugSetAnimationClockOwnsWakesForTest(true);
+    const auto restoreClock = wil::scope_exit([&host]() noexcept
+    {
+        host.DebugSetAnimationClockOwnsWakesForTest(false);
+        host.DebugSetAnimationClockForTest(std::nullopt);
+    });
+    // One frame at `at`: the wake (its ticks), then the paint it asked for; the test judges counts, never time.
+    const auto frameAt = [&](uint64_t at)
+    {
+        now = at;
+        host.DebugSetAnimationClockForTest(now);
+        static_cast<void>(host.DebugAnimationTickForTest(now));
+        const uint64_t startedMs = GetTickCount64();
+        for (;;)
+        {
+            window.PumpMessages();
+            if (GetUpdateRect(window.Hwnd(), nullptr, FALSE) == FALSE && ! host.DebugGetFramePacerStateForTest().deferred)
+                return;
+            Require(GetTickCount64() - startedMs < 120'000u, "the tooltip fade frame is painted (a hang, not a slow machine, fails this)");
+            static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 20u, QS_ALLINPUT));
+        }
+    };
+    const auto settle = [&](uint64_t ms)
+    {
+        for (uint64_t elapsed = 0u; elapsed < ms; elapsed += 16u)
+            frameAt(now + 16u);
+    };
+    Detail::MotionProbe probe;
+    Detail::MotionProbe* const previous = Detail::InstallMotionProbe(&probe);
+    const auto restoreProbe             = wil::scope_exit([previous]() noexcept { Detail::InstallMotionProbe(previous); });
+    const auto fadeRecords              = [&probe](bool landed) noexcept
+    {
+        size_t found = 0u;
+        for (size_t index = 0u; index < (std::min)(probe.count, Detail::MotionProbe::kCapacity); ++index)
+            found += probe.starts[index].token == Detail::MotionToken::CurveFade && probe.starts[index].landed == landed ? 1u : 0u;
+        return found;
+    };
+    const D2D1_POINT_2F origin{40.0f, 30.0f};
+    const std::wstring text = L"Fading help";
+    std::cout << "    [W5.4] sizeof TooltipLayer " << sizeof(TooltipLayer) << ", ControlHost " << sizeof(ControlHost) << ", WindowHost " << sizeof(WindowHost)
+              << ", EmbeddedHost " << sizeof(EmbeddedHost) << '\n';
+    settle(100u);
+
+    // Warm: a show and a hide, each left to land.
+    Require(host.SetTooltip(text, origin), "warm: the tooltip shows");
+    const D2D1_RECT_F boundsDip = host.DebugGetTooltipBoundsDip();
+    settle(300u);
+    Require(host.ClearTooltip(), "warm: the tooltip hides");
+    settle(300u);
+    const float scale         = static_cast<float>(GetDpiForWindow(window.Hwnd())) / 96.0f;
+    const uint64_t rectPixels = static_cast<uint64_t>(std::ceil(boundsDip.right * scale) - std::floor(boundsDip.left * scale)) *
+                                static_cast<uint64_t>(std::ceil(boundsDip.bottom * scale) - std::floor(boundsDip.top * scale));
+
+    for (const unsigned rate : {30u, 60u, 144u, 240u})
+        for (const bool show : {true, false})
+        {
+            probe.Clear();
+            Require(show ? host.SetTooltip(text, origin) : host.ClearTooltip(), "the change");
+            Require(host.HasTooltip() == show && host.GetTooltipText() == (show ? text : std::wstring()), "the state changes at once");
+            Require(fadeRecords(false) == 1u && fadeRecords(true) == 0u, "the change makes exactly one start under curve.fade");
+            const Detail::MotionProbe::Start* start = nullptr;
+            for (size_t index = 0u; index < (std::min)(probe.count, Detail::MotionProbe::kCapacity); ++index)
+                if (probe.starts[index].token == Detail::MotionToken::CurveFade && ! probe.starts[index].landed)
+                    start = &probe.starts[index];
+            Require(start != nullptr && start->field != nullptr && start->kind == Detail::MotionFieldKind::Value, "of the layer's opacity");
+            Require(host.DebugGetFrameScheduleWakeForTest().kind == 1u, "the fade asks for every frame");
+            const auto* const field = static_cast<const Detail::MotionValue*>(start->field);
+            Require(field->Target() == (show ? 1.0f : 0.0f), "toward the picture shown or gone");
+            Detail::MotionValue reference(field->SampleAt(start->nowUs).value, Detail::MotionToken::CurveFade);
+            reference.Retarget(field->Target(), start->nowUs, MotionPolicy{false});
+            const uint64_t startMs = now;
+            float worst            = 0.0f;
+            size_t frames          = 0u;
+            for (uint64_t step = 1u; start->field != nullptr && step < 64u; ++step)
+            {
+                const WorkCounterScope work;
+                frameAt(startMs + step * 1'000u / rate);
+                if (rate == 60u && step == 3u && start->field != nullptr)
+                {
+                    const WorkCounters delta = work.Delta();
+                    std::cout << "    [W5.4] window host, tooltip fade " << (show ? "in" : "out") << " @60 Hz, frame 3: " << delta.frame.tooltipFadeTicks
+                              << " fade ticks, " << delta.frame.renders << " renders, " << delta.frame.pixelsPainted << " pixels painted (the tooltip's "
+                              << rectPixels << "), " << delta.frame.presentsPartial << " partial presents of " << delta.frame.presentPixels << " pixels\n";
+                    // The dispatcher's own wake may also come while the test pumps; on the test's clock it moves nothing.
+                    Require(delta.frame.tooltipFadeTicks >= 1u, "the frame advances the fade");
+                    Require(delta.frame.renders >= 1u && delta.frame.pixelsPainted == delta.frame.renders * rectPixels &&
+                                delta.frame.presentPixels == delta.frame.presentsPartial * rectPixels,
+                            "each frame of the fade repaints and presents the tooltip's rectangle alone");
+                }
+                const uint64_t nowUs = Detail::AnimationClockUs(host.GetAnimationTickMs());
+                const float value    = start->field != nullptr ? field->SampleAt(nowUs).value : reference.Target();
+                worst                = (std::max)(worst, std::fabs(value - reference.SampleAt(nowUs).value));
+                ++frames;
+            }
+            std::cout << "    [W5.4] window host, tooltip fade " << (show ? "in" : "out") << " @" << rate << " Hz: " << frames
+                      << " frames, |opacity - token| <= " << worst << '\n';
+            Require(start->field == nullptr && frames >= 2u, "the fade spans frames, lands and releases its block");
+            Require(worst <= 1e-5f, "G14: every frame's opacity is where curve.fade puts it, whatever the rate");
+            const WorkCounterScope rest;
+            settle(160u);
+            Require(rest.Delta().frame.tooltipFadeTicks == 0u && rest.Delta().frame.tickCalls == 0u && host.DebugGetFrameScheduleWakeForTest().kind == 0u,
+                    "0 ticks and no wake once the fade has landed");
+        }
+
+    // Reduced motion: the picture shows and goes at once, with no start and no tick.
+    ThemePalette theme  = host.GetTheme();
+    theme.reducedMotion = true;
+    host.SetTheme(theme);
+    settle(100u);
+    for (const bool show : {true, false})
+    {
+        probe.Clear();
+        const WorkCounterScope reduced;
+        Require(show ? host.SetTooltip(text, origin) : host.ClearTooltip(), "the reduced-motion change");
+        Require(fadeRecords(false) == 0u && fadeRecords(true) == 1u, "reduced motion: no start, one landing");
+        Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "reduced motion: nothing is asked for");
+        settle(160u);
+        Require(reduced.Delta().frame.tooltipFadeTicks == 0u, "reduced motion: 0 fade ticks");
+    }
+    theme.reducedMotion = false;
+    host.SetTheme(theme);
+    settle(100u);
+
+    // A host whose presentation is turned off, or whose window is hidden, while the picture fades lands it at the wake that
+    // sees it, and nothing ticks for it after.
+    for (const bool presentationOff : {true, false})
+        for (const bool show : {true, false})
+        {
+            Require(show ? host.SetTooltip(text, origin) : host.ClearTooltip(), "the change before the hide");
+            Require(host.DebugGetFrameScheduleWakeForTest().kind == 1u, "the fade asks for every frame");
+            if (presentationOff)
+                Require(host.SetNativePresentationVisible(false) == S_OK, "the presentation is turned off");
+            else
+                ShowWindow(window.Hwnd(), SW_HIDE);
+            now += 16u;
+            host.DebugSetAnimationClockForTest(now);
+            static_cast<void>(host.DebugAnimationTickForTest(now));
+            if (presentationOff)
+                Require(host.SetNativePresentationVisible(true) == S_OK, "the presentation is turned on");
+            else
+                ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+            Require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "the hidden host landed the fade");
+            const WorkCounterScope after;
+            settle(160u);
+            Require(after.Delta().frame.tooltipFadeTicks == 0u && host.HasTooltip() == show, "no fade tick for a picture nobody saw");
+        }
 }
 
 // The show delay is the user's mouse hover time, read once per host, clamped to 100-2,500 ms and read again on a settings
@@ -1332,6 +1551,9 @@ void TestTooltipFollowsItsTargetBetweenDeadlinesInRealTime()
             if (shown)
             {
                 Require(PumpWithoutLeaveUntil(window.Hwnd(), 3'000u, [&host] { return host.HasTooltip(); }), "the tooltip shows");
+                // The show fades the picture in under curve.fade (W5.4); its frames end before the change.
+                Require(PumpWithoutLeaveUntil(window.Hwnd(), 3'000u, [&host] { return host.DebugGetFrameScheduleWakeForTest().kind != 1u; }),
+                        "the shown tooltip's fade lands");
                 Require(host.DebugGetFrameScheduleWakeForTest().kind == 2u, "the shown tooltip waits for its hide deadline");
                 // A retitled target schedules its new text with the longest delay, so it stays pending while this test looks.
                 host.DebugSetTooltipHoverTimeForTest(2'500u);
@@ -1347,9 +1569,13 @@ void TestTooltipFollowsItsTargetBetweenDeadlinesInRealTime()
             Require(change == TooltipTargetChange::TooltipText || host.DebugGetFrameScheduleWakeForTest().kind == 0u,
                     "nothing stays armed for a retired target");
             std::cout << "    [W3.3 F1] native, " << (shown ? "shown" : "pending") << ", target " << TooltipTargetChangeName(change) << ": "
-                      << TooltipTimerWakes(delta) << " timer wakes, " << delta.frame.tooltipTargetValidations << " target validations\n";
+                      << TooltipTimerWakes(delta) << " timer wakes, " << delta.frame.tooltipTargetValidations << " target validations, "
+                      << delta.frame.tooltipFadeTicks << " fade ticks\n";
             Require(followed, "the tooltip follows a change of its target at the next wake, not at its next deadline");
-            Require(TooltipTimerWakes(delta) == 1u && delta.wakes.animationTimer == 0u && delta.frame.tooltipTargetValidations == 1u &&
+            // A change that hides the shown tooltip at once (an ancestor hidden ends the hover) fades its picture out (W5.4):
+            // the fade's first frame, which the host gives anyway, resolves the target, and no timer wake is needed.
+            const bool resolvedByFadeFrame = TooltipTimerWakes(delta) == 0u && delta.frame.tooltipFadeTicks != 0u;
+            Require((TooltipTimerWakes(delta) == 1u || resolvedByFadeFrame) && delta.wakes.animationTimer == 0u && delta.frame.tooltipTargetValidations == 1u &&
                         delta.frame.tooltipDeadlineTicks == 0u,
                     "one deadline wake, due at once, resolves the target again");
             host.DebugSetTooltipHoverTimeForTest(std::nullopt);
@@ -1392,6 +1618,10 @@ void TestTooltipFollowsItsTargetBetweenDeadlinesEmbedded()
             {
                 static_cast<void>(view.AdvanceAnimation(clock += 400u));
                 Require(host.HasTooltip(), "the embedded tooltip shows");
+                // The show fades the picture in under curve.fade (W5.4); its frames end before the change.
+                for (int frame = 0; frame < 64 && host.DebugGetFrameScheduleWakeForTest().kind == 1u; ++frame)
+                    static_cast<void>(view.AdvanceAnimation(clock += 16u));
+                Require(host.DebugGetFrameScheduleWakeForTest().kind == 2u, "the shown tooltip's fade lands");
             }
             ApplyTooltipTargetChange(scene, change);
             const auto due                         = host.DebugGetFrameScheduleWakeForTest();
@@ -1508,6 +1738,14 @@ public:
     {
         return _now;
     }
+    // A show or a hide fades the tooltip's picture under curve.fade (W5.4): 16 ms wakes until it lands, so the next change
+    // is read on the deadlines alone.
+    void LandFade()
+    {
+        for (int frame = 0; frame < 64 && _window.Host().DebugGetFrameScheduleWakeForTest().kind == 1u; ++frame)
+            TickAt(_now + 16u);
+        Require(_window.Host().DebugGetFrameScheduleWakeForTest().kind != 1u, "the tooltip's fade lands");
+    }
 
 private:
     AttachedHostWindow _window;
@@ -1530,6 +1768,7 @@ void TestGridTooltipFollowsRowsAndVisibilityBetweenDeadlines()
     const GridCellLayoutMetrics metrics = grid->GetCellLayoutMetrics(window.Host(), 0u, 0u);
     window.MoveTo(D2D1::Point2F((metrics.cellRect.left + metrics.cellRect.right) * 0.5f, (metrics.cellRect.top + metrics.cellRect.bottom) * 0.5f));
     Require(window.Host().HasTooltip() && window.Host().GetTooltipText() == L"First row help", "the hovered Grid cell shows its tooltip");
+    window.LandFade();
 
     model.SetRows({L"Second row help"});
     grid->NotifyDataChanged();
@@ -1558,6 +1797,7 @@ void TestTreeTooltipFollowsRowsAndEnabledStateBetweenDeadlines()
     const TreeItemLayoutMetrics metrics = tree->GetItemLayoutMetrics(window.Host(), 0u);
     window.MoveTo(D2D1::Point2F(metrics.textRect.left + 12.0f, (metrics.rowRect.top + metrics.rowRect.bottom) * 0.5f));
     Require(window.Host().HasTooltip() && window.Host().GetTooltipText() == L"First row help", "the hovered Tree row shows its tooltip");
+    window.LandFade();
 
     model.SetVisibleItems({TreeItemData{.id = 2u, .text = L"Viewers", .tooltipText = L"Second row help"}});
     tree->NotifyDataChanged();
@@ -1588,10 +1828,12 @@ void TestTabControlTooltipFollowsTabsAndVisibilityBetweenDeadlines()
     Require(window.Host().DebugGetPendingTooltipText() == L"First tab help", "the hovered tab schedules its tooltip");
     window.TickAt(window.Now() + 1'000u);
     Require(window.Host().HasTooltip() && window.Host().GetTooltipText() == L"First tab help", "the tab tooltip shows");
+    window.LandFade();
 
     tabs->RemoveTab(0u);
     Require(window.ResolveDueChange() == 1u && ! window.Host().HasTooltip() && window.Host().DebugGetPendingTooltipText() == L"Second tab help",
             "the hovered tab removed: the next wake schedules the tooltip of the tab now there");
+    window.LandFade();
     tabs->SetVisible(false);
     static_cast<void>(window.ResolveDueChange());
     Require(! window.Host().HasTooltip() && window.Host().DebugGetPendingTooltipText().empty(), "the TabControl hidden: the next wake drops its tooltip");
@@ -1692,6 +1934,7 @@ void RunTooltipTests()
     DXUI_RUN_TEST(TestTooltipDeadlinesFollowTheWaitingModes);
     DXUI_RUN_TEST(TestTooltipDeadlinesAreSafeAcrossLifetimeChanges);
     DXUI_RUN_TEST(TestTooltipDeadlinesOnHiddenHosts);
+    DXUI_RUN_TEST(TestTooltipFadeOnTheWindowHost);
     DXUI_RUN_TEST(TestTooltipHoverTimeIsReadOnceAndRefreshedOnSettingChange);
     DXUI_RUN_TEST(TestChildHostRefreshesUserSettingsOnlyWhenTheApplicationRelaysThem);
     DXUI_RUN_TEST(TestTooltipDeadlinesWakeOnlyAtShowAndHideInRealTime);

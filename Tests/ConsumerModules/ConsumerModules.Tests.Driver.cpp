@@ -3,6 +3,7 @@
 #include "Support.Tests.DumpReader.h"
 #include "Support.Tests.FailureReports.h"
 #include "Support/Failure.Tests.Hooks.h"
+#include <DxUi/Diagnostics.h>
 #include <DxUi/DxUi.h>
 #include <objbase.h>
 
@@ -383,6 +384,7 @@ bool FatalModuleChild(int kind)
 
 int wmain(int argc, wchar_t** argv)
 {
+    DxUi::Diagnostics::paintBoundsMark.store(false); // controls laid out tiny on purpose, and pictures compared
     DxUiTestFailureReports::RouteAwayFromDialogs();
     wil::unique_handle fatalExitMarker;
     const auto clearMarker = wil::scope_exit([]() noexcept { DxUi::Failure::Detail::SetFatalExitEventForTest(nullptr); });

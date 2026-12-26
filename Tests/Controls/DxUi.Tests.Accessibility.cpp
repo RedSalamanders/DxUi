@@ -9512,7 +9512,7 @@ void TestAccessibilityClippedMultilineGridCellBoundsFollowTheViewport()
     const D2D1_RECT_F thumb  = grid->DebugGetScrollbarVisualState(window.Host().GetTheme()).verticalThumbRect;
     const D2D1_POINT_2F grab = D2D1::Point2F((thumb.left + thumb.right) * 0.5f, (thumb.top + thumb.bottom) * 0.5f);
     Require(grid->OnMouseDown(window.Host(), grab, false, 0u), "the vertical scrollbar thumb is grabbed");
-    Require(grid->OnMouseMove(window.Host(), D2D1::Point2F(grab.x, grab.y + 9.0f), 0u), "the thumb is dragged");
+    Require(grid->OnMouseMove(window.Host(), D2D1::Point2F(grab.x, grab.y + 9.0f), MK_LBUTTON), "the thumb is dragged");
     Require(verifyCells("under a dragged thumb") > 0u, "the dragged thumb cuts a cell at its top");
     static_cast<void>(grid->OnMouseUp(window.Host(), D2D1::Point2F(grab.x, grab.y + 9.0f), false, 0u));
 }
@@ -10425,6 +10425,250 @@ void TestTreeExpansionReachesAClientSubscribedToTheWindow()
     hear(false);
 }
 
+// The Expander (W5.15) on a window host: a section header that the user toggles with a click, Enter or Space; the Tab order
+// skips its content while it is collapsed; focus in the content moves to the header when it collapses. The header is a group
+// named from its title, with ExpandCollapse alone: a client sees the state change from its element, and the content as its
+// child only while expanded. The Expander sits in a StackPanel whose layout transition is on (the application lays nothing
+// out: the bounds are set by hand), so its collapse moves, as it does only in a parent that glides.
+struct ExpanderWindow
+{
+    AttachedHostWindow window;
+    DxUi::Expander* expander = nullptr;
+    DxUi::Button* inside     = nullptr;
+    DxUi::Button* after      = nullptr;
+    std::vector<bool> changes;
+
+    ExpanderWindow()
+    {
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* const stack = root->AddChild<DxUi::StackPanel>();
+        stack->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 140.0f));
+        stack->SetLayoutTransitionEnabled(true);
+        expander = stack->AddChild<DxUi::Expander>(L"Advanced options");
+        expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip));
+        RequireSucceeded(expander->SetContentHeight(80.0f), "expander content height");
+        auto* const content = expander->SetContent<DxUi::Panel>();
+        inside              = content->AddChild<DxUi::Button>(L"Inside the section");
+        inside->SetBounds(D2D1::RectF(12.0f, 48.0f, 200.0f, 80.0f));
+        after = root->AddChild<DxUi::Button>(L"After the section");
+        after->SetBounds(D2D1::RectF(0.0f, 140.0f, 200.0f, 172.0f));
+        expander->SetOnExpandedChanged([this](bool expanded) { changes.push_back(expanded); });
+        window.Host().SetRoot(std::move(root));
+        window.PumpMessages(50);
+    }
+    ExpanderWindow(const ExpanderWindow&)            = delete;
+    ExpanderWindow& operator=(const ExpanderWindow&) = delete;
+    ExpanderWindow(ExpanderWindow&&)                 = delete;
+    ExpanderWindow& operator=(ExpanderWindow&&)      = delete;
+    ~ExpanderWindow()                                = default;
+    // Returns whether the host handled the message (a message it leaves goes to DefWindowProc in a real window).
+    bool Message(UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        bool handled = false;
+        static_cast<void>(window.Host().HandleMessage(window.Hwnd(), message, wParam, lParam, handled));
+        return handled;
+    }
+};
+
+// Counts the ExpandCollapse state events a host raises (where it raises them, not where a client hears them: UI Automation may
+// deliver one twice).
+struct ExpanderStateEvents
+{
+    size_t count = 0u;
+    static void Record(const DxUi::AccessibilityRaisedEventForTest& event, void* context) noexcept
+    {
+        if (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_ExpandCollapseExpandCollapseStatePropertyId)
+            ++static_cast<ExpanderStateEvents*>(context)->count;
+    }
+};
+
+void TestExpanderPointerKeyboardAndFocus()
+{
+    using namespace DxUi;
+    ExpanderWindow test;
+    Expander* const expander = test.expander;
+    // Pointer: a press and release on the header toggles it, and calls the changed callback with the new state.
+    test.Message(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+    Require(expander->IsExpanded() && test.changes == std::vector<bool>{true}, "a click on the header expands the section and reports it");
+    Require(test.window.Host().GetFocusControl() == expander, "the click focuses the header");
+    // A release outside the header does not toggle.
+    test.Message(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_LBUTTONUP, 0, MAKELPARAM(10, 300));
+    Require(expander->IsExpanded() && test.changes.size() == 1u, "a press released outside the header toggles nothing");
+    // Tab from the header reaches the content while expanded.
+    test.Message(WM_KEYDOWN, VK_TAB, 0);
+    Require(test.window.Host().GetFocusControl() == test.inside, "Tab from the expanded header reaches its content");
+    // Focus in the content moves to the header when the section collapses.
+    expander->SetExpanded(false);
+    Require(test.window.Host().GetFocusControl() == expander, "focused content collapsing moves the focus to the header");
+    // Tab order skips the collapsed content.
+    test.Message(WM_KEYDOWN, VK_TAB, 0);
+    Require(test.window.Host().GetFocusControl() == test.after, "Tab from the collapsed header skips its content");
+    test.window.Host().SetFocusControl(expander, false);
+    // Keyboard: Enter and Space toggle at the key press, as a Toggle does; a key held down toggles at each repeat, as a Toggle's.
+    test.Message(WM_KEYDOWN, VK_RETURN, 0);
+    Require(expander->IsExpanded() && test.changes.size() == 2u && test.changes.back(), "Enter expands the focused header");
+    test.Message(WM_KEYDOWN, VK_SPACE, 0);
+    Require(! expander->IsExpanded() && test.changes.size() == 3u && ! test.changes.back(), "Space toggles at the key press");
+    test.Message(WM_KEYUP, VK_SPACE, 0);
+    Require(! expander->IsExpanded() && test.changes.size() == 3u, "the release of Space toggles nothing");
+    // Space pressed, then the focus leaves while it is held: the release toggles nothing.
+    test.Message(WM_KEYDOWN, VK_SPACE, 0);
+    test.window.Host().SetFocusControl(test.after, false);
+    test.Message(WM_KEYUP, VK_SPACE, 0);
+    Require(expander->IsExpanded() && test.changes.size() == 4u, "Space released after the focus left toggles nothing more");
+    test.window.Host().SetFocusControl(expander, false);
+    // Alt+Space is the system's (the window menu): the focused header neither toggles nor reports the press handled.
+    const bool altSpaceHandled = test.Message(WM_SYSKEYDOWN, VK_SPACE, LPARAM{1} << 29);
+    static_cast<void>(test.Message(WM_SYSKEYUP, VK_SPACE, LPARAM{1} << 29));
+    Require(! altSpaceHandled && expander->IsExpanded() && test.changes.size() == 4u, "Alt+Space on the header toggles nothing and is left to the system");
+    // The right button toggles nothing; a press whose capture is lost toggles nothing at the release.
+    test.Message(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_RBUTTONUP, 0, MAKELPARAM(10, 10));
+    Require(expander->IsExpanded() && test.changes.size() == 4u, "the right button toggles nothing");
+    test.Message(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(10, 10));
+    test.Message(WM_CAPTURECHANGED, 0, 0);
+    test.Message(WM_LBUTTONUP, 0, MAKELPARAM(10, 10));
+    Require(expander->IsExpanded() && test.changes.size() == 4u, "a press whose capture was lost toggles nothing");
+    // A disabled section takes no toggle and is not hit (no hover, tooltip or wheel reaches it).
+    expander->SetEnabled(false);
+    Require(! expander->RequestExpanded(test.window.Host(), false) && expander->IsExpanded(), "a disabled section refuses a toggle");
+    Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 20.0f)) != expander, "a disabled header is not hit");
+    expander->SetEnabled(true);
+    // The hit test finds the header, never the collapsed content, whose place lies inside the Expander's bounds here: while the
+    // collapse moves, and after an expand, a collapse and a new arrangement.
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip + 80.0f));
+    test.window.PumpMessages(50);
+    MarkPaintedForTest(*expander); // a state change moves only on a control painted on its host; the test does not wait for one
+    expander->SetExpanded(false);
+    Require(expander->DebugIsRevealMoving(), "the collapse moves in a parent that glides");
+    Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 60.0f)) != test.inside, "the collapsing content takes no input");
+    expander->SetExpanded(true);
+    test.window.PumpMessages(50);
+    expander->SetExpanded(false);
+    expander->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, DxUi::Expander::kHeaderHeightDip + 81.0f));
+    test.window.PumpMessages(50);
+    Require(test.window.Host().DebugHitTestControl(D2D1::Point2F(40.0f, 60.0f)) != test.inside, "the collapsed content takes no input");
+    test.window.PumpMessages(50);
+}
+
+void TestExpanderUiaStateAndEvents()
+{
+    using namespace DxUi;
+    ExpanderWindow test;
+    UiaTest::Subscription subscription;
+    subscription.properties = {UIA_ExpandCollapseExpandCollapseStatePropertyId};
+    subscription.structure  = true;
+    SingleControlClient walk(test.window, std::move(subscription));
+    const auto header = [&]() -> UiaTest::ElementId
+    {
+        for (const UiaTest::ElementId element : walk.client.Children(walk.root))
+        {
+            if (walk.Name(element) == L"Advanced options")
+                return element;
+        }
+        return 0u;
+    };
+    const UiaTest::ElementId element = header();
+    walk.Expect(element != 0u, "the client finds the section header by its title");
+    walk.Expect(walk.client.Describe(element).controlType == UIA_GroupControlTypeId, "the header is a group");
+    // The tree is flat below the window: the content's elements follow the header's while the section is expanded.
+    const auto contentListed = [&]
+    {
+        const auto names = walk.Names(walk.client.Children(walk.root));
+        return std::ranges::find(names, std::wstring(L"Inside the section")) != names.end();
+    };
+    walk.Expect(! contentListed(), "the collapsed content has no element");
+    // Each toggle makes the host raise the state event exactly once; a refused request raises none.
+    ExpanderStateEvents raised;
+    DebugSetAccessibilityEventRecorderForTest(&ExpanderStateEvents::Record, &raised);
+    const auto clearRecorder = wil::scope_exit([] { DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto raisedBy      = [&](auto&& change) -> size_t
+    {
+        static_cast<void>(walk.client.WaitOutTheStream());
+        const size_t before = raised.count;
+        change();
+        test.window.PumpMessages(50);
+        static_cast<void>(walk.client.WaitOutTheStream());
+        return raised.count - before;
+    };
+    const auto hear = [&](bool expanded)
+    {
+        static_cast<void>(walk.client.WaitOutTheStream());
+        const size_t before = raised.count;
+        const size_t mark   = walk.client.Mark();
+        const auto heardAll = [&]
+        {
+            const auto events = walk.client.DistinctSince(mark);
+            return std::ranges::any_of(events,
+                                       [&](const UiaTest::HeardEvent& heard)
+            {
+                return heard.kind == UiaTest::EventKind::Property && heard.id == UIA_ExpandCollapseExpandCollapseStatePropertyId &&
+                       heard.controlType == UIA_GroupControlTypeId && heard.name == L"Advanced options" &&
+                       heard.value == std::to_wstring(expanded ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed);
+            });
+        };
+        static_cast<void>(test.expander->RequestExpanded(test.window.Host(), expanded));
+        walk.Expect(walk.client.WaitUntil(UiaTest::Client::kNotificationDeadlineMs, heardAll),
+                    expanded ? "the client hears the section expand" : "the client hears the section collapse");
+        test.window.PumpMessages(50);
+        static_cast<void>(walk.client.WaitOutTheStream());
+        walk.Expect(raised.count - before == 1u, expanded ? "the expand raises the state event once" : "the collapse raises the state event once");
+    };
+    hear(true);
+    walk.Expect(header() != 0u && contentListed(), "the expanded content has its elements");
+    hear(false);
+    walk.Expect(header() != 0u && ! contentListed(), "the collapsed content leaves the tree");
+
+    // The provider: ExpandCollapse alone, idempotent, refused while disabled.
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(CreateWindowHostAccessibilityProvider(test.window.Hwnd()));
+    Require(rootProvider != nullptr, "the section's root provider exists");
+    auto provider = GetProviderAtDipPoint(test.window.Hwnd(), test.window.Host(), *rootProvider.get(), 20.0f, 20.0f, "the section header by point");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+    RequireSucceeded(provider.query_to(simple.put()), "the header's simple provider");
+    wil::com_ptr_nothrow<IUnknown> pattern, invoke;
+    RequireSucceeded(simple->GetPatternProvider(UIA_ExpandCollapsePatternId, pattern.put()), "ExpandCollapse lookup");
+    RequireSucceeded(simple->GetPatternProvider(UIA_InvokePatternId, invoke.put()), "Invoke lookup");
+    Require(pattern != nullptr && invoke == nullptr, "the header exposes ExpandCollapse only");
+    wil::com_ptr_nothrow<IExpandCollapseProvider> expand;
+    RequireSucceeded(pattern.query_to(expand.put()), "the ExpandCollapse interface");
+    const size_t before       = test.changes.size();
+    const size_t expandEvents = raisedBy([&]
+    {
+        RequireSucceeded(expand->Expand(), "Expand");
+        RequireSucceeded(expand->Expand(), "a repeated Expand");
+    });
+    Require(test.expander->IsExpanded() && test.changes.size() == before + 1u, "a repeated Expand toggles once");
+    Require(expandEvents == 1u, "a repeated Expand raises the state event once");
+    test.expander->SetEnabled(false);
+    const size_t disabledEvents =
+        raisedBy([&] { Require(expand->Collapse() == UIA_E_ELEMENTNOTENABLED && test.expander->IsExpanded(), "a disabled section refuses Collapse"); });
+    test.expander->SetEnabled(true);
+    // Caller-acknowledged mode: the request reaches the application, which refuses it.
+    test.expander->SetCallerAcknowledged(true);
+    const size_t refusedEvents = raisedBy([&] { RequireSucceeded(expand->Collapse(), "Collapse in the acknowledged mode"); });
+    Require(test.expander->IsExpanded() && test.changes.size() == before + 2u && ! test.changes.back(),
+            "in the acknowledged mode the request is reported and the state stays until the application sets it");
+    Require(disabledEvents == 0u && refusedEvents == 0u, "a refused request raises no state event");
+    // A second toggle made from inside the first: the focus leaves the content as it collapses, and the application's
+    // focus-changed callback toggles the section again (a collapse too). One state is reached, and announced once.
+    test.expander->SetCallerAcknowledged(false);
+    test.window.Host().SetFocusControl(test.inside, false);
+    bool once = true;
+    test.window.Host().SetOnFocusChanged([&](Control* focused)
+    {
+        if (focused != test.inside && std::exchange(once, false))
+            static_cast<void>(test.expander->RequestExpanded(test.window.Host(), ! test.expander->IsExpanded()));
+    });
+    const size_t nestedEvents = raisedBy([&] { static_cast<void>(test.expander->RequestExpanded(test.window.Host(), false)); });
+    test.window.Host().SetOnFocusChanged(nullptr);
+    Require(! once && ! test.expander->IsExpanded() && test.window.Host().GetFocusControl() == test.expander,
+            "a toggle made from the focus move of a collapse ends collapsed, the focus on the header");
+    Require(nestedEvents == 1u, "a toggle made from inside the first raises the state event once");
+}
+
 // A tree whose rows come from a prepared source says the same when its focused item expands or collapses. The diff never
 // traverses a prepared source, so it reads the focused item from both sources; such a tree raised the structure change
 // alone.
@@ -11329,6 +11573,80 @@ void TestGridBesideAnotherControlRowAndCellEventsReachAClientSubscribedToTheWind
 {
     SelectionGridWindow test(false);
     ExpectClientHearsGridSelectionEvents(test);
+}
+
+// W5.4: a Grid's selection change moves its rows' looks (spring.micro) after the change; the selection events are raised at the
+// change, as before the fade, and the frames of the fade and its landing raise none. A client subscribed to the window counts
+// them: a click on a row of an empty selection, then a click on another row, then Down. Each change is heard with exactly the
+// events it raised before the fade, its look moving right after it; the host's own frames may run part of the fade while the
+// client waits out the event stream, and the frames left run on the host's test clock, each painted, while the client hears
+// nothing.
+void TestGridSelectionFadeRaisesSelectionEventsAtTheChangeOnly()
+{
+    SelectionGridWindow test(true);
+    DxUi::WindowHost& host = test.window.Host();
+    ShowWindow(test.window.Hwnd(), SW_SHOWNOACTIVATE);
+    test.window.PumpMessages();
+    uint64_t clockMs = 10'000u;
+    host.DebugSetAnimationClockForTest(clockMs);
+    const auto clearClock = wil::scope_exit([&host] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    DxUi::WindowHostBitmapCapture capture;
+    Require(host.DebugCaptureBitmap(capture), "the grid paints once before its selection changes");
+    SingleControlClient walk(test.window, UiaTest::SelectionEventsSubscription());
+    DxUi::Grid& grid     = *test.grid;
+    size_t movedAtChange = 0u;
+    const auto change    = [&](const std::function<void()>& action)
+    {
+        return [&, action]
+        {
+            action();
+            movedAtChange = grid.DebugGetFadingSelectionRowCount();
+            Require(movedAtChange != 0u, "the selection change moves its rows' looks");
+        };
+    };
+    const auto click = [&](size_t number)
+    {
+        const std::optional<size_t> rowIndex  = test.model.FindRowByStableId(NumberedRowsGridModel::IdOf(number));
+        const std::optional<D2D1_RECT_F> cell = rowIndex ? grid.GetVisibleCellRect(rowIndex.value(), 0u) : std::nullopt;
+        Require(cell.has_value(), "the row to click is on screen");
+        SendClick(test.window, D2D1::Point2F((cell->left + cell->right) * 0.5f, (cell->top + cell->bottom) * 0.5f));
+    };
+    // The fade's frames left at 60 Hz on the test clock, each painted, until no row's look moves (at most two seconds).
+    size_t fadeFrames = 0u;
+    const auto fade   = [&]
+    {
+        for (size_t frame = 0u; frame < 120u && grid.DebugGetFadingSelectionRowCount() != 0u; ++frame)
+        {
+            clockMs += 16u;
+            host.DebugSetAnimationClockForTest(clockMs);
+            static_cast<void>(host.DebugAnimationTickForTest(clockMs));
+            static_cast<void>(host.DebugCaptureBitmap(capture));
+            ++fadeFrames;
+        }
+        Require(grid.DebugGetFadingSelectionRowCount() == 0u, "the selection looks land");
+    };
+    const auto row = [](std::wstring_view what, size_t number) { return std::wstring(what) + L" DataItem 'Ligne " + std::to_wstring(number) + L"'"; };
+    ExpectHeard(walk,
+                UiaTest::HearSelectionEvents(walk.client, 2u, change([&] { click(1u); })),
+                {row(L"Selected", 1u), row(L"IsSelected:true", 1u)},
+                "a click on a row of an empty selection");
+    Require(movedAtChange == 1u, "the first click moves one row's look");
+    ExpectHeard(walk, UiaTest::HearSelectionEvents(walk.client, 0u, fade), {}, "the fade of the first click");
+    ExpectHeard(walk,
+                UiaTest::HearSelectionEvents(walk.client, 3u, change([&] { click(2u); })),
+                {row(L"Selected", 2u), row(L"IsSelected:true", 2u), row(L"IsSelected:false", 1u)},
+                "a click on another row");
+    Require(movedAtChange == 2u, "the second click moves two rows' looks");
+    ExpectHeard(walk, UiaTest::HearSelectionEvents(walk.client, 0u, fade), {}, "the fade of the second click");
+    host.SetFocusControl(&grid);
+    ExpectHeard(walk,
+                UiaTest::HearSelectionEvents(walk.client, 3u, change([&] { SendKey(test.window, VK_DOWN); })),
+                {row(L"Selected", 3u), row(L"IsSelected:true", 3u), row(L"IsSelected:false", 2u)},
+                "Down");
+    Require(movedAtChange == 2u, "Down moves two rows' looks");
+    ExpectHeard(walk, UiaTest::HearSelectionEvents(walk.client, 0u, fade), {}, "the fade of Down");
+    std::cerr << "    [Grid selection fade] three changes, each moving its rows' looks; " << fadeFrames
+              << " fade frames on the test clock after them, no selection event among them\n";
 }
 
 // When the grid whose queued selection events are being raised is hidden or replaced, or its host detached, the raising ends
@@ -12552,6 +12870,194 @@ void TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow()
     Require(recorded.events.empty(), std::format("with the focus elsewhere an arrival raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// An arrival of Grid rows in view declares its repaint and marks the Grid's name: the next publication re-reads the Grid from the
+// previous generation instead of building the whole window, and names the arrived rows by their cells.
+void TestAccessibilityGridArrivalInViewIsPublishedIncrementally()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "row 1 is pending");
+    fixture.window.PumpMessages(200u);
+    const DxUi::Detail::WorkCounterScope work;
+    const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+    model.SetState(0u, 3u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(0u, 3u, fixture.grid->GetRowRequestGeneration()), "rows 0 to 2 arrive");
+    fixture.window.PumpMessages(200u);
+    for (size_t row = 0u; row < 3u; ++row)
+    {
+        const std::optional<std::wstring> name = ReadPendingStringProperty(*fixture.Row(row).get(), UIA_NamePropertyId);
+        Require(name.has_value() && name->find(std::format(L"Row {} 0", row)) != std::wstring::npos,
+                std::format("arrived row {} is named by its cells", row).c_str());
+    }
+    const auto delta     = work.Delta().accessibility;
+    const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+    Require(built == 0u && delta.undeclaredInvalidations == 0u && delta.incrementalPublications >= 1u,
+            std::format("an arrival in view is published from the previous generation ({} marks, {} whole builds, {} incremental, {} undeclared "
+                        "invalidations)",
+                        delta.recordsMarked,
+                        built,
+                        delta.incrementalPublications,
+                        delta.undeclaredInvalidations)
+                .c_str());
+}
+
+// A focused ready row that goes back to pending, or fails, announces its change by its Name alone (it says what is on the
+// screen), and so does its return: exactly one Name change each time, nothing else.
+void TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 6u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused");
+    fixture.Attach();
+    const std::optional<std::wstring> readyName = ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId);
+    Require(readyName.has_value() && readyName->find(L"Row 1 0") != std::wstring::npos, "the focused row is ready");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto change        = [&](DxUi::ModelRowState state, const std::wstring& oldName, const std::wstring& newName, const char* what)
+    {
+        recorded.events.clear();
+        model.SetState(1u, 1u, state);
+        Require(fixture.grid->NotifyRowStatesChanged(1u, 1u, fixture.grid->GetRowRequestGeneration()), "the row changes state");
+        fixture.window.PumpMessages(200u);
+        Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == newName, std::format("{}: the row's new name", what).c_str());
+        Require(recorded.events.size() == 1u && recorded.events[0].kind == DxUi::AccessibilityRaisedEventKindForTest::Property &&
+                    recorded.events[0].id == UIA_NamePropertyId && recorded.events[0].oldValue == oldName && recorded.events[0].newValue == newName,
+                std::format("{} raises the focused row's Name change alone (events:{})", what, recorded.Describe()).c_str());
+    };
+    change(DxUi::ModelRowState::Pending, *readyName, L"Loading", "ready to pending");
+    change(DxUi::ModelRowState::Ready, L"Loading", *readyName, "pending to ready");
+    change(DxUi::ModelRowState::Failed, *readyName, L"Unavailable", "ready to failed");
+    change(DxUi::ModelRowState::Ready, L"Unavailable", *readyName, "failed to ready");
+}
+
+// A model whose GetRowRun answers a run longer than the count asked for (here always to the end of the model). The record's
+// cursor asks the rows it publishes in increasing order; a run it trusts past what it asked would cover a selected row far
+// below the view, which the model reports Ready.
+class OverReportingGridAvailability final : public PendingAccessibilityGridModel, public DxUi::IGridRowAvailability
+{
+public:
+    explicit OverReportingGridAvailability(size_t rows) : PendingAccessibilityGridModel(rows)
+    {
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        ++runCalls;
+        if (maxCount == 0u || first >= _states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        return {_states[first], _states.size() - first};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
+// A run longer than the count asked for is cut to that count, as the paint's cursor cuts it: a selected ready row out of view
+// is published with the state the model gives it, not the state of the run that began in view.
+void TestAccessibilityGridRowStateCursorClampsAnOverReportedRun()
+{
+    OverReportingGridAvailability model(100u);
+    model.SetState(60u, 1u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model);
+    fixture.grid->SetSelectionMode(DxUi::GridSelectionMode::Extended);
+    fixture.grid->GetSelectionModel().SetSingle(1001u);
+    fixture.grid->GetSelectionModel().Toggle(1060u);
+    fixture.AttachAndRebuild(model);
+    const auto selection = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    DxUi::unique_safearray selected;
+    RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+    Require(selected != nullptr, "the selection is an array");
+    LONG last = -1;
+    RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+    Require(last == 1, "two rows are selected");
+    std::optional<std::wstring> farName;
+    for (LONG index = 0; index <= last; ++index)
+    {
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(SafeArrayGetElement(selected.get(), &index, unknown.put()), "a selected row is read");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> row;
+        RequireSucceeded(unknown.query_to(row.put()), "a selected row has a simple provider");
+        const std::optional<std::wstring> name = ReadPendingStringProperty(*row.get(), UIA_NamePropertyId);
+        if (name != L"Loading")
+            farName = name;
+    }
+    Require(farName.has_value() && farName->find(L"Row 60 0") != std::wstring::npos,
+            "the selected ready row out of view is published ready, not with the over-reported run's state");
+    Require(model.pendingCellReads == 0u, "no cell of a pending row is read");
+}
+
+// A row the Grid publishes outside the view (here the focused, selected row, scrolled away) is published with its new state
+// after an arrival out of view: a client reading the selection reads the new name, and the focused row raises its Name change.
+void TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    fixture.window.Host().SetFocusControl(fixture.grid, false);
+    Require(fixture.grid->RequestSelectRow(1u, 0u) && fixture.grid->GetFocusedRowId() == 1001u, "row 1 is focused and selected");
+    fixture.Attach();
+    const auto selection    = fixture.GridPattern<ISelectionProvider>(UIA_SelectionPatternId);
+    const auto selectedName = [&]
+    {
+        DxUi::unique_safearray selected;
+        RequireSucceeded(selection->GetSelection(std::out_ptr(selected)), "the selection lists its rows");
+        Require(selected != nullptr, "the selection is an array");
+        LONG last = -1;
+        RequireSucceeded(SafeArrayGetUBound(selected.get(), 1, &last), "the selection has an upper bound");
+        Require(last == 0, "one row is selected");
+        LONG index = 0;
+        wil::com_ptr_nothrow<IUnknown> unknown;
+        RequireSucceeded(SafeArrayGetElement(selected.get(), &index, unknown.put()), "the selected row is read");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> row;
+        RequireSucceeded(unknown.query_to(row.put()), "the selected row has a simple provider");
+        return ReadPendingStringProperty(*row.get(), UIA_NamePropertyId);
+    };
+    Require(selectedName() == L"Loading", "the selected row is pending");
+    uint64_t clockMs        = 1000u;
+    const auto releaseClock = wil::scope_exit([&] { fixture.window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+    fixture.grid->EnsureRowVisible(60u);
+    for (int attempt = 0; attempt < 50 && fixture.grid->GetVisibleCellRect(1u, 0u).has_value(); ++attempt)
+    {
+        clockMs += 200u;
+        fixture.window.Host().DebugSetAnimationClockForTest(clockMs);
+        fixture.window.PumpMessages(50u);
+    }
+    Require(! fixture.grid->GetVisibleCellRect(1u, 0u).has_value(), "row 1 is scrolled out of view");
+    Require(selectedName() == L"Loading", "the selected row out of view is still pending");
+    fixture.window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    model.ResetCounts();
+    model.SetState(1u, 1u, DxUi::ModelRowState::Ready);
+    Require(fixture.grid->NotifyRowStatesChanged(1u, 1u, fixture.grid->GetRowRequestGeneration()), "row 1 arrives out of view");
+    Require(model.runCalls == 0u, "the arrival reads nothing from the model");
+    fixture.window.PumpMessages(200u);
+    const std::optional<std::wstring> arrivedName = selectedName();
+    Require(arrivedName.has_value() && arrivedName->find(L"Row 1 0") != std::wstring::npos,
+            std::format("a client reading the selection reads the arrived row's new name (still pending: {})", arrivedName == L"Loading").c_str());
+    const auto names = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
+        return event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId;
+    });
+    Require(names == 1 && recorded.events.size() == 1u && recorded.events[0].oldValue == L"Loading" && recorded.events[0].newValue == *arrivedName,
+            std::format("the focused selected row out of view raises its Name change alone (events:{})", recorded.Describe()).c_str());
+}
+
 // A failed-state text set on a Grid whose model is no availability is kept through a model change, as the pending-state text
 // is, and names the failed rows of the availability assigned later.
 void TestAccessibilityFailedStateTextOutlivesAPlainModel()
@@ -12625,6 +13131,273 @@ void TestAccessibilityFailedGridRowNamesTheFocusedRowOnly()
     Require(recorded.events.empty(), std::format("with the focus elsewhere a retry raises nothing (events:{})", recorded.Describe()).c_str());
 }
 
+// W10.3, the Tree: ten rows (ids 100 to 109, "Item <n>", no badge) whose states the test sets.
+class PendingAccessibilityTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return states.size();
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        item.id   = 100u + visibleIndex;
+        item.text = std::format(L"Item {}", visibleIndex);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        if (maxCount == 0u || first >= states.size())
+            return {DxUi::ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+        asksAtRow1 += first == 1u ? 1u : 0u;
+        asksAtRow20 += first == 20u ? 1u : 0u;
+        if (overReportFrom && first >= overReportFrom.value())
+            return {states[first], (std::numeric_limits<size_t>::max)()};
+        size_t count = 1u;
+        while (count < maxCount && first + count < states.size() && states[first + count] == states[first])
+            ++count;
+        return {states[first], count};
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+    std::vector<DxUi::ModelRowState> states = std::vector<DxUi::ModelRowState>(10u, DxUi::ModelRowState::Pending);
+    std::optional<size_t> overReportFrom; // from this row on, a run answers SIZE_MAX rows (a model in breach)
+    mutable size_t asksAtRow1  = 0u;
+    mutable size_t asksAtRow20 = 0u;
+};
+
+// The Tree's twin of TestAccessibilityGridRowStateCursorClampsAnOverReportedRun: row 0 is ready, the rows after it answer a pending
+// run whose count wraps past the end. The record cuts it to the count asked, so it asks once per run and never again at row 20.
+void TestAccessibilityTreeRecordClampsAnOverReportedRun()
+{
+    PendingAccessibilityTreeModel model;
+    model.states.assign(40u, DxUi::ModelRowState::Pending);
+    model.states[0]      = DxUi::ModelRowState::Ready;
+    model.overReportFrom = 1u;
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* tree = root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(1u);
+    Require(rect.has_value(), "the pending row is in view");
+    const auto fragment = GetProviderAtDipPoint(
+        window.Hwnd(), window.Host(), *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+    wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+    RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+    Require(ReadPendingStringProperty(*simple.get(), UIA_NamePropertyId) == L"Loading", "a pending row is named by the pending-state text");
+    std::cout << std::format(
+        "    the Tree's record, an over-reported run from row 1: asked at row 1 {} times, at row 20 {} times\n", model.asksAtRow1, model.asksAtRow20);
+    Require(model.asksAtRow1 != 0u && model.asksAtRow20 == 0u, "the record asks once per run, whatever count the model answers");
+}
+// A pending or failed Tree row is named, and given its ItemStatus, by the pending-state or failed-state text. Only the focused row
+// of a focused Tree raises its changes of state (pending to failed, failed to pending, failed to ready, and a ready row evicted back
+// to pending), by its Name change alone; a row that is not focused, or any row with the focus elsewhere, raises nothing.
+void TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityTreeModel model;
+    model.states.assign(40u, DxUi::ModelRowState::Pending);
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root    = std::make_unique<DxUi::Panel>();
+    auto* tree   = root->AddChild<DxUi::Tree>();
+    auto* button = root->AddChild<DxUi::Button>(L"Elsewhere");
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    button->SetBounds(D2D1::RectF(0.0f, 210.0f, 100.0f, 234.0f));
+    tree->SetModel(&model);
+    tree->SetFailedStateText(L"Could not load");
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    window.Host().SetFocusControl(tree, false);
+    tree->SetFocusedItemId(101u);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const auto item = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        const auto fragment = GetProviderAtDipPoint(
+            window.Hwnd(), window.Host(), *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+        return simple;
+    };
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId) == L"Loading", "a pending row is named by the pending-state text");
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_ItemStatusPropertyId) == L"Loading", "and that is its status");
+    window.PumpMessages(200u);
+
+    PendingGridRecordedEvents recorded;
+    DxUi::DebugSetAccessibilityEventRecorderForTest(&PendingGridRecordedEvents::Record, &recorded);
+    const auto clearRecorder = wil::scope_exit([] { DxUi::DebugSetAccessibilityEventRecorderForTest(nullptr, nullptr); });
+    const auto change        = [&](size_t row, DxUi::ModelRowState state)
+    {
+        recorded.events.clear();
+        model.states[row] = state;
+        Require(tree->NotifyRowStatesChanged(row, 1u, tree->GetRowRequestGeneration()), "the row changes state");
+        window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*item(row).get(), UIA_NamePropertyId));
+    };
+    const auto requireNameChange = [&](const std::wstring& oldName, const std::wstring& newName, const char* what)
+    {
+        const auto names = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
+            return event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId;
+        });
+        // As the Grid's focused row: the Name change alone, so a screen reader speaks once (the ItemStatus keeps its value).
+        const auto other = std::ranges::count_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) {
+            return ! (event.kind == DxUi::AccessibilityRaisedEventKindForTest::Property && event.id == UIA_NamePropertyId);
+        });
+        const auto name =
+            std::ranges::find_if(recorded.events, [](const DxUi::AccessibilityRaisedEventForTest& event) { return event.id == UIA_NamePropertyId; });
+        Require(names == 1 && other == 0 && name != recorded.events.end() && name->oldValue == oldName && name->newValue == newName,
+                std::format("{} raises the focused row's Name change alone (events:{})", what, recorded.Describe()).c_str());
+    };
+
+    change(1u, DxUi::ModelRowState::Failed);
+    requireNameChange(L"Loading", L"Could not load", "pending to failed");
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_ItemStatusPropertyId) == L"Could not load", "a failed row's status is the failed-state text");
+    change(1u, DxUi::ModelRowState::Pending);
+    requireNameChange(L"Could not load", L"Loading", "failed to pending");
+    change(1u, DxUi::ModelRowState::Failed);
+    change(1u, DxUi::ModelRowState::Ready);
+    requireNameChange(L"Could not load", L"Item 1", "failed to ready");
+    change(1u, DxUi::ModelRowState::Pending);
+    requireNameChange(L"Item 1", L"Loading", "ready to pending (evicted)");
+    change(1u, DxUi::ModelRowState::Ready);
+    requireNameChange(L"Loading", L"Item 1", "pending to ready");
+    change(2u, DxUi::ModelRowState::Ready);
+    Require(recorded.events.empty(), std::format("a row that is not focused raises nothing (events:{})", recorded.Describe()).c_str());
+    Require(ReadPendingStringProperty(*item(2u).get(), UIA_NamePropertyId) == L"Item 2", "and is named by its text once ready");
+    {
+        // More rows than the publication's limit of item changes (20) change state at once, none of them focused: they raise
+        // nothing and count for nothing, so the limit does not turn them into a structure change.
+        recorded.events.clear();
+        for (size_t row = 4u; row < 34u; ++row)
+            model.states[row] = DxUi::ModelRowState::Ready;
+        Require(tree->NotifyRowStatesChanged(4u, 30u, tree->GetRowRequestGeneration()), "thirty rows arrive");
+        window.PumpMessages(200u);
+        Require(ReadPendingStringProperty(*item(4u).get(), UIA_NamePropertyId) == L"Item 4", "an arrived row is named by its text");
+        Require(recorded.events.empty(),
+                std::format("thirty rows that are not focused raise nothing, no structure change either (events:{})", recorded.Describe()).c_str());
+    }
+
+    window.Host().SetFocusControl(button, false);
+    window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId));
+    change(1u, DxUi::ModelRowState::Pending);
+    Require(recorded.events.empty(), std::format("with the focus elsewhere a state change raises nothing (events:{})", recorded.Describe()).c_str());
+}
+
+// Every arrival of Tree rows marks the Tree's name, and the next publication re-reads it from the previous generation instead of
+// building the whole window: the Tree's record holds every visible row of the model, so a row out of view is published with its
+// new state too. Only an arrival that meets the rows in view repaints.
+void TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityTreeModel model;
+    model.states.assign(100u, DxUi::ModelRowState::Pending);
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* tree = root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const auto item = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        const auto fragment = GetProviderAtDipPoint(
+            window.Hwnd(), window.Host(), *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+        return simple;
+    };
+    // A row out of view, reached as a client reaches it: the Tree's children in order (the model's rows are all top level).
+    const auto itemByNavigation = [&](size_t row)
+    {
+        wil::com_ptr_nothrow<IRawElementProviderFragment> fragment;
+        RequireSucceeded(item(3u).query_to(fragment.put()), "row 3 is a fragment");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> treeElement;
+        RequireSucceeded(fragment->Navigate(NavigateDirection_Parent, treeElement.put()), "the row has the Tree as its parent");
+        Require(treeElement != nullptr, "the Tree element exists");
+        wil::com_ptr_nothrow<IRawElementProviderFragment> current;
+        RequireSucceeded(treeElement->Navigate(NavigateDirection_FirstChild, current.put()), "the Tree has a first item");
+        for (size_t index = 0u; index < row; ++index)
+        {
+            Require(current != nullptr, "the Tree has the item");
+            wil::com_ptr_nothrow<IRawElementProviderFragment> next;
+            RequireSucceeded(current->Navigate(NavigateDirection_NextSibling, next.put()), "the next item is found");
+            current = std::move(next);
+        }
+        Require(current != nullptr, "the Tree has the item");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(current.query_to(simple.put()), "the item has a simple provider");
+        return simple;
+    };
+    Require(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId) == L"Loading", "row 3 is pending");
+    Require(! tree->GetVisibleItemHitRect(60u).has_value(), "row 60 is out of view");
+    Require(ReadPendingStringProperty(*itemByNavigation(60u).get(), UIA_NamePropertyId) == L"Loading", "row 60 is published pending");
+    window.PumpMessages(200u);
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds        = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        const uint64_t invalidations = window.Host().DebugGetInvalidateCount();
+        model.states[60u]            = DxUi::ModelRowState::Ready;
+        Require(tree->NotifyRowStatesChanged(60u, 1u, tree->GetRowRequestGeneration()), "row 60 arrives");
+        const uint64_t repaints = window.Host().DebugGetInvalidateCount() - invalidations;
+        window.PumpMessages(200u);
+        const std::optional<std::wstring> name = ReadPendingStringProperty(*itemByNavigation(60u).get(), UIA_NamePropertyId);
+        const auto delta                       = work.Delta().accessibility;
+        const uint64_t built                   = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        Require(name == L"Item 60",
+                std::format("the row that arrived out of view is published with its text (it is still pending: {})", name == L"Loading").c_str());
+        Require(delta.recordsMarked == 1u && built == 0u && repaints == 0u && work.Delta().frame.invalidations == 0u,
+                std::format("an arrival out of view marks the Tree's name once, builds nothing whole and repaints nothing ({} marks, {} whole builds, "
+                            "{} invalidations)",
+                            delta.recordsMarked,
+                            built,
+                            repaints)
+                    .c_str());
+    }
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        model.states[3u]      = DxUi::ModelRowState::Ready;
+        Require(tree->NotifyRowStatesChanged(3u, 1u, tree->GetRowRequestGeneration()), "row 3 arrives");
+        window.PumpMessages(200u);
+        Require(ReadPendingStringProperty(*item(3u).get(), UIA_NamePropertyId) == L"Item 3", "the arrived row is named by its text");
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        Require(delta.recordsMarked == 1u && built == 0u && delta.incrementalPublications >= 1u,
+                std::format("an arrival in view marks the Tree's name and is published from the previous generation ({} marks, {} whole builds, {} "
+                            "incremental, {} undeclared invalidations)",
+                            delta.recordsMarked,
+                            built,
+                            delta.incrementalPublications,
+                            delta.undeclaredInvalidations)
+                    .c_str());
+    }
+}
+
 // Scrolling pending rows into view raises no Name, ItemStatus or structure change for them.
 void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
 {
@@ -12689,6 +13462,255 @@ void TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem()
             std::format("pending rows scrolled into view raise no Name, ItemStatus or structure change (events:{})", recorded.Describe()).c_str());
 }
 
+// The placeholders' pulse repaints the rows whose bars pulse, 20 times a second; nothing changed for a screen reader, so each
+// repaint is a declared one: a pulse step makes no undeclared invalidation and the next publication is no whole build.
+void TestAccessibilityGridPulseStepIsADeclaredRepaint()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    PendingAccessibilityGridWindow fixture(model, true);
+    auto& host = fixture.window.Host();
+    ShowWindow(fixture.window.Hwnd(), SW_SHOWNOACTIVATE);
+    fixture.Attach();
+    Require(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId) == L"Loading", "row 1 is pending");
+    const auto releaseClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto paint        = [&]
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture), "the pending Grid paints");
+    };
+    // The grace (150 ms) ends: the bars show from the paint after it, which is the pulse's origin.
+    host.DebugSetAnimationClockForTest(1'000u);
+    paint();
+    host.DebugSetAnimationClockForTest(1'150u);
+    static_cast<void>(host.DebugAnimationTickForTest(1'150u));
+    paint();
+    Require(! fixture.grid->DebugGetPlaceholderRowRects().empty(), "past the grace the pending rows show their placeholders");
+    fixture.window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+
+    for (uint64_t step = 1u; step <= 2u; ++step)
+    {
+        const uint64_t at = 1'150u + 50u * step;
+        host.DebugSetAnimationClockForTest(at);
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds        = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        const uint64_t invalidations = host.DebugGetInvalidateCount();
+        static_cast<void>(host.DebugAnimationTickForTest(at));
+        Require(host.DebugGetInvalidateCount() > invalidations, "the pulse step repaints the bars");
+        paint();
+        fixture.window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        std::cout << std::format("    [W10.3] Grid pulse step {}: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                                 step,
+                                 delta.recordsMarked,
+                                 built,
+                                 delta.incrementalPublications,
+                                 delta.undeclaredInvalidations);
+        Require(delta.undeclaredInvalidations == 0u && built == 0u,
+                std::format("a pulse step is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
+                            delta.undeclaredInvalidations,
+                            built)
+                    .c_str());
+    }
+}
+
+// Every frame of a Grid's row hover fade or selection fade repaints the rows that fade. A hover is no property UI Automation
+// reads and the selection change itself is published when it happens, so each frame is a declared repaint: over the frames of
+// the fade there is no undeclared invalidation and no whole publication.
+void RunGridFadeFramesAreDeclaredRepaints(bool selection)
+{
+    const char* const kind       = selection ? "selection" : "hover";
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityGridAvailability model(100u);
+    model.SetState(0u, 100u, DxUi::ModelRowState::Ready);
+    PendingAccessibilityGridWindow fixture(model, true);
+    auto& host = fixture.window.Host();
+    ShowWindow(fixture.window.Hwnd(), SW_SHOWNOACTIVATE);
+    host.SetFocusControl(fixture.grid, false);
+    fixture.Attach();
+    static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+    // The test clock owns the wakes: a wake at the dispatcher's real time while a publication is pumped would land the fade at once.
+    host.DebugSetAnimationClockOwnsWakesForTest(true);
+    const auto releaseClock = wil::scope_exit([&]
+    {
+        host.DebugSetAnimationClockForTest(std::nullopt);
+        host.DebugSetAnimationClockOwnsWakesForTest(false);
+    });
+    const auto paint        = [&]
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture), "the Grid paints");
+    };
+    uint64_t clockMs = 1'000u;
+    host.DebugSetAnimationClockForTest(clockMs);
+    paint();
+    const auto publish = [&]
+    {
+        paint();
+        fixture.window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*fixture.Row(1u).get(), UIA_NamePropertyId));
+    };
+    const auto moveTo = [&](size_t row)
+    {
+        if (selection)
+        {
+            Require(fixture.grid->RequestSelectRow(row, 0u), "the row is selected");
+            return;
+        }
+        const std::optional<D2D1_RECT_F> rect = fixture.grid->GetVisibleCellRect(row, 0u);
+        Require(rect.has_value(), "the row is in view");
+        static_cast<void>(fixture.grid->OnMouseMove(host, D2D1::Point2F(rect->left + 20.0f, (rect->top + rect->bottom) * 0.5f), 0u));
+    };
+    const auto fadeProgress = [&](size_t row)
+    { return selection ? fixture.grid->DebugGetSelectionProgress(1000u + row) : fixture.grid->DebugGetHoverFillProgress(1000u + row); };
+    const auto fadeFrames = [&]
+    {
+        size_t frames = 0u;
+        bool waiting  = true;
+        while (waiting && frames < 200u)
+        {
+            clockMs += 16u;
+            host.DebugSetAnimationClockForTest(clockMs);
+            waiting = host.DebugAnimationTickForTest(clockMs);
+            publish();
+            ++frames;
+        }
+        return frames;
+    };
+    // A first change and its fade, so that the second one measured fades one row out and another in.
+    moveTo(1u);
+    publish();
+    static_cast<void>(fadeFrames());
+    {
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        moveTo(3u);
+        const std::optional<float> entering = fadeProgress(3u);
+        publish();
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        Require(entering.has_value() && *entering < 1.0f, std::format("the {} change starts a fade", kind).c_str());
+        std::cout << std::format("    [W5.4] Grid {} change: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                                 kind,
+                                 delta.recordsMarked,
+                                 built,
+                                 delta.incrementalPublications,
+                                 delta.undeclaredInvalidations);
+    }
+    const DxUi::Detail::WorkCounterScope work;
+    const uint64_t builds = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+    const size_t frames   = fadeFrames();
+    const auto delta      = work.Delta().accessibility;
+    const uint64_t built  = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+    std::cout << std::format("    [W5.4] Grid {} fade over {} frames: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                             kind,
+                             frames,
+                             delta.recordsMarked,
+                             built,
+                             delta.incrementalPublications,
+                             delta.undeclaredInvalidations);
+    // A spring.micro fade at 16 ms steps takes 14 frames; fewer than 10 means it landed early and was not measured whole.
+    Require(frames >= 10u && frames < 200u, std::format("the {} fade is measured whole ({} frames)", kind, frames).c_str());
+    Require(delta.undeclaredInvalidations == 0u && built == 0u,
+            std::format("a {} fade frame is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
+                        kind,
+                        delta.undeclaredInvalidations,
+                        built)
+                .c_str());
+}
+
+void TestAccessibilityGridHoverFadeFramesAreDeclaredRepaints()
+{
+    RunGridFadeFramesAreDeclaredRepaints(false);
+}
+
+void TestAccessibilityGridSelectionFadeFramesAreDeclaredRepaints()
+{
+    RunGridFadeFramesAreDeclaredRepaints(true);
+}
+
+// The same for the Tree.
+void TestAccessibilityTreePulseStepIsADeclaredRepaint()
+{
+    const auto previousListening = DxUi::DebugGetAccessibilitySystemListenersForTest();
+    const auto restoreListening  = wil::scope_exit([&] { DxUi::DebugSetAccessibilitySystemListenersForTest(previousListening); });
+    DxUi::DebugSetAccessibilitySystemListenersForTest(true);
+    PendingAccessibilityTreeModel model;
+    model.states.assign(40u, DxUi::ModelRowState::Pending);
+    AttachedHostWindow window;
+    window.SetMessageObserver([](void*, UINT message, WPARAM, LPARAM) noexcept { return message == WM_GETOBJECT; }, nullptr);
+    SetWindowPos(window.Hwnd(), nullptr, 0, 0, 420, 320, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    auto root  = std::make_unique<DxUi::Panel>();
+    auto* tree = root->AddChild<DxUi::Tree>();
+    tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 220.0f, 200.0f));
+    tree->SetModel(&model);
+    window.Host().SetRoot(std::move(root));
+    window.PumpMessages(200u);
+    auto& host = window.Host();
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    wil::com_ptr_nothrow<IRawElementProviderFragmentRoot> rootProvider;
+    rootProvider.attach(DxUi::CreateWindowHostAccessibilityProvider(window.Hwnd()));
+    Require(rootProvider != nullptr, "the Tree's window has a provider");
+    const auto item = [&](size_t row)
+    {
+        const std::optional<D2D1_RECT_F> rect = tree->GetVisibleItemHitRect(row);
+        Require(rect.has_value(), "the row is in view");
+        const auto fragment = GetProviderAtDipPoint(
+            window.Hwnd(), host, *rootProvider.get(), rect->left + 60.0f, (rect->top + rect->bottom) * 0.5f, "the row's provider is found by point");
+        wil::com_ptr_nothrow<IRawElementProviderSimple> simple;
+        RequireSucceeded(fragment.query_to(simple.put()), "the row has a simple provider");
+        return simple;
+    };
+    Require(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId) == L"Loading", "row 1 is pending");
+    const auto releaseClock = wil::scope_exit([&] { host.DebugSetAnimationClockForTest(std::nullopt); });
+    const auto paint        = [&]
+    {
+        DxUi::WindowHostBitmapCapture capture;
+        Require(host.DebugCaptureBitmap(capture), "the pending Tree paints");
+    };
+    host.DebugSetAnimationClockForTest(1'000u);
+    paint();
+    host.DebugSetAnimationClockForTest(1'150u);
+    static_cast<void>(host.DebugAnimationTickForTest(1'150u));
+    paint();
+    window.PumpMessages(200u);
+    static_cast<void>(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId));
+
+    for (uint64_t step = 1u; step <= 2u; ++step)
+    {
+        const uint64_t at = 1'150u + 50u * step;
+        host.DebugSetAnimationClockForTest(at);
+        const DxUi::Detail::WorkCounterScope work;
+        const uint64_t builds        = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest();
+        const uint64_t invalidations = host.DebugGetInvalidateCount();
+        static_cast<void>(host.DebugAnimationTickForTest(at));
+        Require(host.DebugGetInvalidateCount() > invalidations, "the pulse step repaints the bars");
+        paint();
+        window.PumpMessages(200u);
+        static_cast<void>(ReadPendingStringProperty(*item(1u).get(), UIA_NamePropertyId));
+        const auto delta     = work.Delta().accessibility;
+        const uint64_t built = DxUi::DebugGetAccessibilitySnapshotBuildCountForTest() - builds;
+        std::cout << std::format("    [W10.3] Tree pulse step {}: {} marks, {} whole builds, {} incremental, {} undeclared invalidations\n",
+                                 step,
+                                 delta.recordsMarked,
+                                 built,
+                                 delta.incrementalPublications,
+                                 delta.undeclaredInvalidations);
+        Require(delta.undeclaredInvalidations == 0u && built == 0u,
+                std::format("a pulse step is a declared repaint: no undeclared invalidation and no whole build ({} undeclared, {} whole builds)",
+                            delta.undeclaredInvalidations,
+                            built)
+                    .c_str());
+    }
+}
+
 } // namespace
 
 #include "Controls.Tests.PreparedTreeAccessibilityEvents.h"
@@ -12715,7 +13737,18 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityOnDemandPendingGridCellReadsNothing);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowsSayTheFailedStateText);
     DXUI_RUN_TEST(TestAccessibilityPendingGridArrivalNamesOnlyTheFocusedRow);
+    DXUI_RUN_TEST(TestAccessibilityGridArrivalInViewIsPublishedIncrementally);
+    DXUI_RUN_TEST(TestAccessibilityGridPulseStepIsADeclaredRepaint);
+    DXUI_RUN_TEST(TestAccessibilityGridHoverFadeFramesAreDeclaredRepaints);
+    DXUI_RUN_TEST(TestAccessibilityGridSelectionFadeFramesAreDeclaredRepaints);
+    DXUI_RUN_TEST(TestAccessibilityTreePulseStepIsADeclaredRepaint);
+    DXUI_RUN_TEST(TestAccessibilityGridArrivalOutOfViewPublishesTheSelectedRow);
+    DXUI_RUN_TEST(TestAccessibilityFocusedReadyGridRowAnnouncesItsEviction);
+    DXUI_RUN_TEST(TestAccessibilityGridRowStateCursorClampsAnOverReportedRun);
+    DXUI_RUN_TEST(TestAccessibilityTreeRecordClampsAnOverReportedRun);
     DXUI_RUN_TEST(TestAccessibilityFailedGridRowNamesTheFocusedRowOnly);
+    DXUI_RUN_TEST(TestAccessibilityPendingTreeRowsNameOnlyTheFocusedRow);
+    DXUI_RUN_TEST(TestAccessibilityTreeArrivalMarksItsNameAndRepaintsOnlyInView);
     DXUI_RUN_TEST(TestAccessibilityFailedStateTextOutlivesAPlainModel);
     DXUI_RUN_TEST(TestAccessibilityScrollingPendingGridRowsIntoViewRaisesNothingForThem);
     DXUI_RUN_TEST(TestAccessibilityToggleCallbacksDoNotBlockSnapshotQueries);
@@ -12742,6 +13775,8 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestTreeBesideAnotherControlItemEventsReachAClientSubscribedToTheWindow);
     DXUI_RUN_TEST(TestTreeBadgeStatusUpdatesReachSubscribedClientWithoutStructureChange);
     DXUI_RUN_TEST(TestTreeExpansionReachesAClientSubscribedToTheWindow);
+    DXUI_RUN_TEST(TestExpanderPointerKeyboardAndFocus);
+    DXUI_RUN_TEST(TestExpanderUiaStateAndEvents);
     DXUI_RUN_TEST(TestPreparedTreeExpansionOfTheFocusedItemReachesAClient);
     DXUI_RUN_TEST(TestAccessibilityRadioButtonsAreSelectionItems);
     DXUI_RUN_TEST(TestAccessibilityRadioButtonsAsCollapsedRoot);
@@ -12749,6 +13784,7 @@ void RunAccessibilityTests()
     DXUI_RUN_TEST(TestAccessibilityPageIndicatorIsAPageSlider);
     DXUI_RUN_TEST(TestSingleGridWindowRowAndCellEventsReachAClientSubscribedToTheWindow);
     DXUI_RUN_TEST(TestGridBesideAnotherControlRowAndCellEventsReachAClientSubscribedToTheWindow);
+    DXUI_RUN_TEST(TestGridSelectionFadeRaisesSelectionEventsAtTheChangeOnly);
     DXUI_RUN_TEST(TestQueuedSelectionEventsStopWhenControlLeavesDuringRaise);
     DXUI_RUN_TEST(TestTreeSelectionPublishReplacementFollowsRequests);
     DXUI_RUN_TEST(TestTreeSelectionPublishReplacementFollowsPointerHandlers);

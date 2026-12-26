@@ -333,6 +333,13 @@ GridPlaceholderVisualStyle ResolveGridPlaceholderVisualStyle(
     return style;
 }
 
+D2D1_COLOR_F ResolveFailedRowTextColor(const ThemePalette& theme, const D2D1_COLOR_F& opaqueRowFill, const D2D1_COLOR_F& rowText, bool selected) noexcept
+{
+    if (selected)
+        return rowText;
+    return ContrastRatio(CompositeOverBackground(theme.errorText, opaqueRowFill), opaqueRowFill) >= 4.5 ? theme.errorText : rowText;
+}
+
 ButtonVisualStyle ResolveButtonAppearanceVisualStyle(const ThemePalette& theme,
                                                      ButtonVisualStyle style,
                                                      ButtonAppearance appearance,
@@ -418,6 +425,7 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
                                            float focusStrength,
                                            bool toggled) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     ButtonVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -437,8 +445,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
         style.showFocus                                              = enabled && showFocusChrome;
         if (enabled && pressed)
         {
-            style.textOffsetXDip = 1.0f;
-            style.textOffsetYDip = 1.0f;
+            style.textOffsetXDip = kButtonPressedTextOffsetDip;
+            style.textOffsetYDip = kButtonPressedTextOffsetDip;
         }
         return style;
     }
@@ -458,8 +466,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
             style.border = ScaleAlpha(style.border, ClampUnit(hoverAmount + focusAmount - (hoverAmount * focusAmount)));
         if (enabled && pressed)
         {
-            style.textOffsetXDip = 1.0f;
-            style.textOffsetYDip = 1.0f;
+            style.textOffsetXDip = kButtonPressedTextOffsetDip;
+            style.textOffsetYDip = kButtonPressedTextOffsetDip;
         }
         return style;
     }
@@ -489,8 +497,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
             {
                 style.showBorder     = true;
                 style.border         = BlendColor(theme.buttonBorder, style.text, theme.dark ? 0.34f : 0.26f);
-                style.textOffsetXDip = 1.0f;
-                style.textOffsetYDip = 1.0f;
+                style.textOffsetXDip = kButtonPressedTextOffsetDip;
+                style.textOffsetYDip = kButtonPressedTextOffsetDip;
             }
             else
             {
@@ -528,8 +536,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
             style.fill           = pressedFill;
             style.showBorder     = true;
             style.border         = BlendColor(theme.buttonBorder, theme.selectionText, theme.dark ? 0.34f : 0.26f);
-            style.textOffsetXDip = 1.0f;
-            style.textOffsetYDip = 1.0f;
+            style.textOffsetXDip = kButtonPressedTextOffsetDip;
+            style.textOffsetYDip = kButtonPressedTextOffsetDip;
         }
         else
         {
@@ -567,8 +575,8 @@ ButtonVisualStyle ResolveButtonVisualStyle(const ThemePalette& theme,
         style.fill           = theme.buttonPressedFill;
         style.showBorder     = true;
         style.border         = BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.24f : 0.18f);
-        style.textOffsetXDip = 1.0f;
-        style.textOffsetYDip = 1.0f;
+        style.textOffsetXDip = kButtonPressedTextOffsetDip;
+        style.textOffsetYDip = kButtonPressedTextOffsetDip;
     }
     else
     {
@@ -604,6 +612,7 @@ ToggleVisualStyle ResolveToggleVisualStyle(const ThemePalette& theme,
                                            float hoverStrength,
                                            float focusStrength) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     ToggleVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -684,6 +693,7 @@ CheckboxVisualStyle ResolveCheckboxVisualStyle(const ThemePalette& theme,
                                                float hoverStrength,
                                                float focusStrength) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     CheckboxVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -743,6 +753,7 @@ RadioButtonVisualStyle ResolveRadioButtonVisualStyle(const ThemePalette& theme,
                                                      float hoverStrength,
                                                      float focusStrength) noexcept
 {
+    ++Detail::Work().frame.styleResolutions;
     RadioButtonVisualStyle style{};
     const float hoverAmount    = ClampUnit(hoverStrength);
     const bool showFocusChrome = focused && (keyboardFocused || theme.highContrast);
@@ -777,19 +788,10 @@ RadioButtonVisualStyle ResolveRadioButtonVisualStyle(const ThemePalette& theme,
     // Checked: accent fill for outer circle, inner dot
     if (checked)
     {
-        style.circleFill   = enabled ? theme.selectionFill : BlendColor(style.circleFill, theme.selectionFill, theme.dark ? 0.28f : 0.18f);
-        style.circleBorder = enabled ? BlendColor(theme.selectionFill, theme.selectionText, theme.highContrast ? 0.24f : 0.08f) : style.circleBorder;
-        style.dotFill      = theme.selectionText;
-        // Inner dot size: rest 8 DIP, pressed 6 DIP, hover 10 DIP (spec §3.3), continuous with the hover amount (W5.4: the
-        // hover progress grows the dot as the Toggle's grows its knob, with no jump half way).
-        if (pressed)
-        {
-            style.dotDiameterDip = 6.0f;
-        }
-        else
-        {
-            style.dotDiameterDip = 8.0f + 2.0f * std::clamp(hoverAmount, 0.0f, 1.0f);
-        }
+        style.circleFill     = enabled ? theme.selectionFill : BlendColor(style.circleFill, theme.selectionFill, theme.dark ? 0.28f : 0.18f);
+        style.circleBorder   = enabled ? BlendColor(theme.selectionFill, theme.selectionText, theme.highContrast ? 0.24f : 0.08f) : style.circleBorder;
+        style.dotFill        = theme.selectionText;
+        style.dotDiameterDip = RadioButtonDotDiameterDip(pressed, hoverAmount);
     }
 
     style.showFocus = focusAmount > 0.0f;
@@ -877,6 +879,13 @@ TooltipVisualStyle ResolveTooltipVisualStyle(const ThemePalette& theme) noexcept
     return style;
 }
 
+// The outline of a hovered field in High Contrast: the text colour, whole. A focused field keeps the focus stroke, which
+// MakeThemePalette mixes from the selection colour and its text, so that the two do not look alike.
+[[nodiscard]] static D2D1_COLOR_F ResolveHighContrastFieldHoverBorder(const ThemePalette& theme) noexcept
+{
+    return theme.text;
+}
+
 TextFieldVisualStyle ResolveTextFieldVisualStyle(
     const ThemePalette& theme, bool enabled, bool hovered, bool focused, bool keyboardFocused, std::optional<D2D1_COLOR_F> caretColorOverride) noexcept
 {
@@ -893,7 +902,13 @@ TextFieldVisualStyle ResolveTextFieldVisualStyle(
     style.caret           = caretColorOverride.value_or(theme.focusStroke);
     style.showFocus       = showFocusChrome;
 
-    if (enabled && hovered)
+    if (enabled && hovered && theme.highContrast)
+    {
+        // No mix: the fill stays the field's own and the border alone shows the hover (W5.14).
+        if (! focused)
+            style.border = ResolveHighContrastFieldHoverBorder(theme);
+    }
+    else if (enabled && hovered)
     {
         style.fill = BlendColor(style.fill, D2D1::ColorF(theme.hoverFill.r, theme.hoverFill.g, theme.hoverFill.b, 1.0f), theme.dark ? 0.05f : 0.025f);
         if (! focused)
@@ -1035,7 +1050,13 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
     style.buttonBorder = enabled ? theme.buttonBorder : BlendColor(theme.windowBackground, theme.buttonBorder, theme.dark ? 0.60f : 0.44f);
     style.splitStroke  = style.fieldBorder;
 
-    if (enabled && hovered && ! focused)
+    // In High Contrast a hovered box mixes nothing: its fill stays its own and its outlines alone show the hover (W5.14).
+    const bool highContrastHover = theme.highContrast && enabled && hovered;
+    if (highContrastHover && ! focused)
+    {
+        style.fieldBorder = ResolveHighContrastFieldHoverBorder(theme);
+    }
+    else if (enabled && hovered && ! focused)
     {
         style.fieldFill = BlendColor(style.fieldFill, D2D1::ColorF(theme.hoverFill.r, theme.hoverFill.g, theme.hoverFill.b, 1.0f), theme.dark ? 0.05f : 0.025f);
         style.fieldBorder = BlendColor(style.fieldBorder, theme.focusStroke, theme.dark ? 0.32f : 0.24f);
@@ -1047,15 +1068,20 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
         {
             style.showButtonSplit = true;
             style.cornerRadiusDip = 4.0f;
-            if (popupOpen)
+            if (popupOpen && ! highContrastHover)
             {
                 style.buttonFill = theme.buttonPressedFill;
             }
-            else if (hovered)
+            else if (hovered && ! highContrastHover) // the hot and pressed fills are mixes: High Contrast keeps the button's own
             {
                 style.buttonFill = theme.buttonHotFill;
             }
-            if (enabled)
+            if (highContrastHover)
+            {
+                style.buttonBorder = ResolveHighContrastFieldHoverBorder(theme);
+                style.splitStroke  = style.buttonBorder; // drawn over the button's left stroke
+            }
+            else if (enabled)
             {
                 style.buttonBorder = popupOpen ? BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.24f : 0.18f)
                                                : (hovered ? BlendColor(theme.buttonBorder, theme.focusStroke, theme.dark ? 0.16f : 0.12f) : theme.buttonBorder);
@@ -1068,6 +1094,10 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
             style.cornerRadiusDip = 4.0f;
             style.buttonFill      = style.fieldFill;
             style.buttonBorder    = style.fieldBorder;
+            if (highContrastHover)
+            {
+                style.splitStroke = style.buttonBorder; // drawn over the button's left stroke
+            }
             break;
         }
         case ComboBoxVariant::Modern:
@@ -1078,13 +1108,18 @@ ComboBoxVisualStyle ResolveComboBoxVisualStyle(
             style.showLeftFocusAccent  = focused && (keyboardFocused || theme.highContrast);
             style.cornerRadiusDip      = 6.0f;
             style.fieldBorder          = focused ? BlendColor(theme.inputBorder, theme.focusStroke, theme.dark ? 0.60f : 0.72f) : theme.inputBorder;
-            if (popupOpen)
+            if (popupOpen && ! highContrastHover)
             {
                 style.buttonFill = theme.buttonPressedFill;
             }
-            else if (hovered)
+            else if (hovered && ! highContrastHover) // the hot and pressed fills are mixes: High Contrast keeps the button's own
             {
                 style.buttonFill = theme.buttonHotFill;
+            }
+            if (highContrastHover)
+            {
+                style.buttonBorder = ResolveHighContrastFieldHoverBorder(theme);
+                style.fieldBorder  = focused ? theme.focusStroke : theme.inputBorder;
             }
             break;
         }

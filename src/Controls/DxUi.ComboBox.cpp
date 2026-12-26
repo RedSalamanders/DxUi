@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 #include "DxUi.ScrollMotion.h"
 #include "DxUi.TextEditHistory.h"
@@ -301,7 +302,10 @@ void ComboBox::SettlePreview(const ControlHost* host) noexcept
     // The preview the composition left is now the text: filter and select by it.
     _committedText.reset();
     SyncEditableSelectionFromText();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RebuildPopupItems(host);
+    if (lifetime.expired())
+        return;
     EnsurePopupSelectionVisible(host);
     RequestInvalidate();
 }
@@ -421,8 +425,9 @@ void ComboBox::SetMinimumPopupItemHeight(float heightDip) noexcept
                          Affects::Paint | Affects::Hit,
                          [this]() noexcept
     {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         ResetPopupLayout();
-        if (_open)
+        if (! lifetime.expired() && _open)
         {
             _hoveredPopupIndex.reset();
             _dragPopupScrollbar = false;
@@ -493,8 +498,11 @@ void ComboBox::SetItems(std::vector<Item> items)
     {
         _popupScrollIndex = 0u;
         // New items: their widths are measured again at the next placement of the open popup.
-        _popupItemWidthCache.valid = false;
+        _popupItemWidthCache.valid        = false;
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         RebuildPopupItems();
+        if (lifetime.expired())
+            return;
         if (_editable)
         {
             SyncEditableSelectionFromText();
@@ -593,6 +601,8 @@ void ComboBox::SetText(std::wstring text)
     {
         SyncEditableSelectionFromText();
         RebuildPopupItems();
+        if (lifetime.expired())
+            return;
         EnsurePopupSelectionVisible();
     }
     if (_editable)
@@ -668,39 +678,482 @@ void ComboBox::SetOnPopupRequested(std::function<bool()> onPopupRequested)
     ReplaceControlCallback(_onPopupRequested, std::move(onPopupRequested));
 }
 
+// The ComboBox's motion (W5.4): one spring.micro progress per ComboBox::MotionField (hover, open, focus) for the field's frame:
+// its fill and border, the drop button's fill and border, the split line and the left focus accent. The text, the caret, the
+// selection, the chevron and the popup do not move with them. The open popup's item highlights move too, each a progress from no
+// highlight (0) to the highlight (1) under spring.micro in one of kHighlightSlots slots with its item (an index into the items).
+// Only a moving highlight holds a slot; a change that finds every slot busy lands the highlight nearest its landing and takes its
+// slot, so the block never grows and a frame allocates nothing.
+struct ComboBox::Motion final
+{
+    // Four highlights, as the Tree's and the Grid's row hover: a highlight fades for about 220 ms, so a pointer or a held key
+    // that reaches a new row every few frames leaves the row it reached and about three rows still fading out; a faster sweep
+    // lands the highlight nearest its landing (the faintest) first.
+    static constexpr size_t kHighlightSlots = 4u;
+
+    std::array<Detail::AnimatedFloat, static_cast<size_t>(MotionField::Count)> fields{};
+    std::array<Detail::AnimatedFloat, kHighlightSlots> highlight{};
+    std::array<size_t, kHighlightSlots> highlightItem{};
+    // The popup row (its list index) a highlight was last laid on (at its start, then by each paint that draws it), which its
+    // frames repaint, and whether the last paint drew it (W3.4: a highlight whose row the list scrolled away asks for no frames).
+    std::array<size_t, kHighlightSlots> highlightRow{};
+    std::array<bool, kHighlightSlots> highlightPainted{};
+
+    // When the last of the moving highlights the last paint did not draw settles, in whole milliseconds of the animation clock; 0
+    // for none.
+    [[nodiscard]] uint64_t UnseenHighlightSettleMs() const noexcept
+    {
+        uint64_t settleMs = 0u;
+        for (size_t slot = 0u; slot < kHighlightSlots; ++slot)
+            if (! highlight[slot].IsAtRest() && ! highlightPainted[slot])
+                settleMs = (std::max)(settleMs, (highlight[slot].SettleUs() + 999u) / 1'000u);
+        return settleMs;
+    }
+
+    // Every field: landings, the release at rest.
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2], highlight[0], highlight[1], highlight[2], highlight[3]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2], highlight[0], highlight[1], highlight[2], highlight[3]);
+    }
+    // The field's frame alone: its fields advance and ask their wake through the motion core. The highlights do not (W3.4),
+    // ComboBox::Tick advances them.
+    template <typename Function> decltype(auto) ApplyFields(Function&& function)
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    template <typename Function> decltype(auto) ApplyFields(Function&& function) const
+    {
+        return function(fields[0], fields[1], fields[2]);
+    }
+    static_assert(static_cast<size_t>(MotionField::Count) == 3u && kHighlightSlots == 4u, "Apply passes three fields and four highlight slots");
+};
+
+void ComboBox::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+float ComboBox::MotionRestProgress(MotionField field) const noexcept
+{
+    return (_motionRest >> static_cast<size_t>(field)) & 1u ? 1.0f : 0.0f;
+}
+
+float ComboBox::MotionProgress(const ControlHost& host, MotionField field) const noexcept
+{
+    const float rest = MotionRestProgress(field);
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), _motion->fields[static_cast<size_t>(field)].Value(host), rest) : rest;
+}
+
+void ComboBox::MoveMotion(MotionField field, bool on) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const auto index                    = static_cast<size_t>(field);
+    const auto bit                      = static_cast<uint8_t>(1u << index);
+    const bool wasOn                    = (_motionRest & bit) != 0u;
+    ControlHost* const host             = GetHost();
+    // While the host resets its interaction state (it detaches, replaces its root, or ResetInteractionState runs) a look of the
+    // box that changes lands (the one the reset takes from it, or one a handler gives a box from inside the reset), and with it
+    // every other look of that box still in flight: such a box is at rest at once.
+    const bool resetting = host && ControlModelQueryAccess::IsResettingInteractionState(*host);
+    // The Edit variant draws no open look.
+    const bool land = resetting || Detail::ColorChangeLandsAtOnce(host, *this) || (field == MotionField::Open && _variant == ComboBoxVariant::Edit);
+    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    if (! _motion)
+    {
+        // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
+        // the other fields at rest on their targets and this one where it was.
+        if (wasOn == on)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            RouteAffects(Affects::Paint);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        for (size_t other = 0u; other < _motion->fields.size(); ++other)
+            _motion->fields[other] = Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    // At a reset the other looks land first. The paint that the changed look routes shows them at rest; one whose own look was
+    // already there routes it for them.
+    const bool othersLanded = resetting && _motion->ApplyFields([](const auto&... fields) noexcept { return (! fields.IsAtRest() || ...); });
+    if (resetting)
+        _motion->ApplyFields([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    if (! Detail::MoveAnimated(*this, _motion->fields[index], on ? 1.0f : 0.0f, token, land, Affects::Paint) && othersLanded)
+        RouteAffects(Affects::Paint);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void ComboBox::LandMotion() noexcept
+{
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::PropagateHost(ControlHost* host) noexcept
+{
+    // A motion in flight lands where it goes (no host ticks it there); its block goes at the next tick on the new host.
+    if (GetHost() != host && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Control::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::OnHidden() noexcept
+{
+    // A hidden box is not ticked: its hover, open and focus motion lands.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    Control::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    Control::OnHoverChanged(host, hovered);
+    MoveMotion(MotionField::Hover, hovered);
+    if (! lifetime.expired())
+        TagPickerHoverAccess::InnerHoverChanged(GetParent(), *this, host);
+}
+
+ComboBoxVisualStyle ComboBox::ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept
+{
+    const ThemePalette& theme = host.GetTheme();
+    const bool keyboardFocus  = host.IsKeyboardFocusVisible();
+    ComboBoxVisualStyle style = ResolveComboBoxVisualStyle(theme, variant, enabled, IsHovered(), _open, HasFocus(), HasFocus() && keyboardFocus);
+    if (! _motion)
+        return style;
+    // The frame follows the hover, open and focus progress: each progress mixes the style resolved at its two ends, each color
+    // in the space of its ends at rest (every other field at its target), and a part drawn at one end only (the Modern drop
+    // button's background, its left focus accent) fades from or to its transparent form. In High Contrast none of them fades:
+    // each is drawn at its target.
+    const auto resolve = [&](bool hovered, bool opened, bool focused) noexcept
+    { return ResolveComboBoxVisualStyle(theme, variant, enabled, hovered, opened, focused, focused && keyboardFocus); };
+    const auto mix = [](const ComboBoxVisualStyle& from,
+                        const ComboBoxVisualStyle& to,
+                        float t,
+                        const ComboBoxVisualStyle& restFrom,
+                        const ComboBoxVisualStyle& restTo) noexcept
+    {
+        ComboBoxVisualStyle mixed = t < 0.5f ? from : to;
+        const auto pair           = [&](D2D1_COLOR_F ComboBoxVisualStyle::* color, bool ComboBoxVisualStyle::* shown) noexcept
+        {
+            const auto end = [&](const ComboBoxVisualStyle& at) noexcept { return shown ? Detail::ShownColor(at.*color, at.*shown) : at.*color; };
+            mixed.*color   = Detail::MixMotionColor(end(from), end(to), t, end(restFrom), end(restTo));
+        };
+        pair(&ComboBoxVisualStyle::fieldFill, nullptr);
+        pair(&ComboBoxVisualStyle::fieldBorder, nullptr);
+        pair(&ComboBoxVisualStyle::buttonFill, &ComboBoxVisualStyle::showButtonBackground);
+        pair(&ComboBoxVisualStyle::buttonBorder, &ComboBoxVisualStyle::showButtonBackground);
+        pair(&ComboBoxVisualStyle::splitStroke, nullptr);
+        pair(&ComboBoxVisualStyle::focusAccent, &ComboBoxVisualStyle::showLeftFocusAccent);
+        mixed.showButtonBackground = from.showButtonBackground || to.showButtonBackground;
+        mixed.showLeftFocusAccent  = from.showLeftFocusAccent || to.showLeftFocusAccent;
+        return mixed;
+    };
+    const float hoverRest = MotionRestProgress(MotionField::Hover);
+    const bool focusRest  = MotionRestProgress(MotionField::Focus) >= 0.5f;
+    const float focus     = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    // Hover then open at one end of focus; then focus between its two ends.
+    const auto atFocus = [&](bool focusEnd)
+    {
+        return Detail::ResolveMixed(
+            [&](bool hovered, bool opened) noexcept { return resolve(hovered, opened, focusEnd); }, [&](bool hovered, bool opened) noexcept {
+            return resolve(hovered, opened, focusRest);
+        }, mix, MotionProgress(host, MotionField::Hover), hoverRest, MotionProgress(host, MotionField::Open));
+    };
+    ComboBoxVisualStyle frame{};
+    if (focus <= 0.0f)
+        frame = atFocus(false);
+    else if (focus >= 1.0f)
+        frame = atFocus(true);
+    else
+    {
+        const bool hoverEnd = hoverRest >= 0.5f;
+        const bool openEnd  = MotionRestProgress(MotionField::Open) >= 0.5f;
+        frame               = mix(atFocus(false), atFocus(true), focus, resolve(hoverEnd, openEnd, false), resolve(hoverEnd, openEnd, true));
+    }
+    // Only the frame moves: the text, caret, selection and chevron colors, and the text's inset, stay the resolved style's.
+    style.fieldFill            = frame.fieldFill;
+    style.fieldBorder          = frame.fieldBorder;
+    style.buttonFill           = frame.buttonFill;
+    style.buttonBorder         = frame.buttonBorder;
+    style.splitStroke          = frame.splitStroke;
+    style.focusAccent          = frame.focusAccent;
+    style.showButtonBackground = frame.showButtonBackground;
+    style.showLeftFocusAccent  = frame.showLeftFocusAccent;
+    return style;
+}
+
+void ComboBox::InvalidateFieldFrame(ControlHost& host) const noexcept
+{
+    // Moved to another host by the wake's application code: a whole repaint there (the field is in `host`'s terms).
+    if (GetHost() != &host)
+    {
+        RequestInvalidate();
+        return;
+    }
+    // What the motion moves is the field's frame, drawn inside the box's bounds and reach; the popup over it does not change.
+    const D2D1_RECT_F bounds = GetBounds();
+    InvalidateOverlayRect(host,
+                          D2D1::RectF(bounds.left - kLibraryPaintReachDip,
+                                      bounds.top - kLibraryPaintReachDip,
+                                      bounds.right + kLibraryPaintReachDip,
+                                      bounds.bottom + kLibraryPaintReachDip));
+}
+
+void ComboBox::InvalidateOverlayRect(ControlHost& host, D2D1_RECT_F rect) const noexcept
+{
+    const AttestedInvalidation reported(&host);
+    if (! _open)
+    {
+        PaintExtentAccess::InvalidateInk(host, *this, rect);
+        return;
+    }
+    // The open popup makes the box's painted reach unbounded (W4.10), where InvalidateInk repaints the whole view: the rectangle
+    // is mapped to the view here as InvalidateInk maps an ink rectangle, and what the popup draws over it repaints inside it.
+    RenderEffectsAccess::Apply(*this, false, rect);
+    if (! Detail::PaintRegionsEnabled() || ! PaintExtentAccess::MapToView(host, GetParent(), false, rect))
+    {
+        Invalidate(host); // the box's own repaint, as before the highlight faded
+        return;
+    }
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    PaintExtentAccess::AddDip(host, rect);
+    // The region frame, attested: the field's look and the popup's highlight are drawn, never published.
+    PaintExtentAccess::RequestHoverFrame(host);
+}
+
+namespace
+{
+// W5.4: the popup's material blurs the view behind it (Mica, MicaAlt or Acrylic with a backdrop) as its paint resolves it
+// (ResolveComboBoxPopupMaterialStyle: High Contrast and a theme without backdrop are the Solid material). Under a blurred material a
+// row's repaint grows to what the pane's backdrop reads, up to the whole view under Acrylic, so the highlight lands at once there.
+// A paint whose blur cannot be made shows the Solid look for that paint only; the highlight still lands then.
+[[nodiscard]] bool PopupMaterialBlurs(const ThemePalette& theme) noexcept
+{
+    const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, ComboBoxVisualStyle{});
+    return material.backdropOpacity > 0.0f && material.backdropBlurDip > 0.0f;
+}
+} // namespace
+
+// W5.4: a highlight change lands at once (no fade) as any state change of a box that moves nothing does (reduced motion, before
+// the first paint, no host, disabled or hidden), on a closed popup or one not yet painted since it opened (nothing fades on a list
+// not shown), in High Contrast (Detail::ColorsNeverMix) and in rainbow mode (the text follows its fill), where the Tree's and the Grid's row hover lands too,
+// and under a blurred popup material (PopupMaterialBlurs: lifting that limit is removing its one term).
+bool ComboBox::HighlightLandsAtOnce(const ControlHost& host) const noexcept
+{
+    const ThemePalette& theme = host.GetTheme();
+    return Detail::ColorChangeLandsAtOnce(&host, *this) || ! _open || ! _popupPainted || theme.rainbowMode || PopupMaterialBlurs(theme);
+}
+
+void ComboBox::LandHighlights() noexcept
+{
+    if (! _motion)
+        return;
+    for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
+    {
+        _motion->highlight[slot].Land();
+        _motion->highlightPainted[slot] = false;
+    }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void ComboBox::InvalidatePopupItemRow(ControlHost& host, size_t itemIndex) const noexcept
+{
+    if (const std::optional<size_t> row = FindPopupListIndexForItem(itemIndex))
+        InvalidatePopupRow(host, row.value());
+}
+
+void ComboBox::InvalidatePopupRow(ControlHost& host, size_t popupListIndex) const noexcept
+{
+    if (! _open)
+        return;
+    // The row as the popup shows it: a row the list scrolled away repaints nothing.
+    const D2D1_RECT_F rect  = GetPopupItemRect(popupListIndex, &host);
+    const D2D1_RECT_F popup = GetPopupBounds();
+    const D2D1_RECT_F shown = D2D1::RectF(
+        (std::max)(rect.left, popup.left), (std::max)(rect.top, popup.top), (std::min)(rect.right, popup.right), (std::min)(rect.bottom, popup.bottom));
+    if (shown.right > shown.left && shown.bottom > shown.top)
+        InvalidateOverlayRect(host, shown);
+}
+
+void ComboBox::RequestHighlightFrames(ControlHost& host) const noexcept
+{
+    if (! _motion)
+        return;
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
+        if (_motion->highlightPainted[slot])
+            Detail::StateAnimatedMotion(loop, settleTickMs, _motion->highlight[slot]);
+    if (loop || settleTickMs != 0u)
+        MotionScheduleAccess::RequestMotion(host, *this, loop, settleTickMs == 0u ? 0u : (std::max)(settleTickMs, host.GetAnimationTickMs()));
+}
+
+// W5.4: the item the highlight left fades out and the item it reached fades in, each a progress under spring.micro in a slot with
+// its item: the item's own slot while it moves (an item highlighted again continues from the highlight it shows, with its
+// velocity), else a free one starting from the state before, else the slot nearest its landing, landed first (its row repaints
+// once at its end), so the block never grows. The rows of both items repaint alone, as each frame of their fade does.
+void ComboBox::MoveHighlight(ControlHost& host, std::optional<size_t> before) noexcept
+{
+    const std::optional<size_t> after = GetHighlightedPopupIndex();
+    if (before == after || ! _open)
+        return;
+    UpdatePopupLayout(&host); // the rows' rectangles below are the placed popup's (a leave comes with no placement of its own)
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    std::array<std::optional<size_t>, 2u> landedItems{};
+    if (HighlightLandsAtOnce(host))
+    {
+        LandHighlights();
+        if (lifetime.expired())
+            return;
+        // Under the core's rule (reduced motion, hidden, disabled, before the first paint) one landing per row the change moves,
+        // as each would have started; a landing by the popup's own rule (High Contrast, rainbow mode, a blurred material, a popup
+        // not yet painted) is one landing for the change, as the catalog's "lands at once by rule: one landing" asks of a row
+        // that never starts ("ComboBox popup item highlight in High Contrast (no fade)").
+        if (Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Fade))
+        {
+            for (const std::optional<size_t>& changed : {before, after})
+                if (changed)
+                    Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+        }
+        else
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+        }
+        // A change that lands repaints as it did before the highlight faded: the box, and with the popup open the whole view.
+        Invalidate(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return;
+        Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+        return;
+    }
+    else
+    {
+        constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+        const uint64_t nowUs                = Detail::AnimationClockUs(host.GetAnimationTickMs());
+        const MotionPolicy policy           = Detail::HostMotionPolicy(host);
+        if (Detail::EnsureMotionBlock(_motion))
+        {
+            // A new block: the field's frame at rest on its targets.
+            for (size_t field = 0u; field < _motion->fields.size(); ++field)
+                _motion->fields[field] = Detail::AnimatedFloat(MotionRestProgress(static_cast<MotionField>(field)), token);
+        }
+        Motion& motion  = *_motion;
+        const auto fade = [&](std::optional<size_t> item, float target, std::optional<size_t>& landedItem) noexcept
+        {
+            if (! item)
+                return;
+            size_t slot = Motion::kHighlightSlots;
+            for (size_t index = 0u; index < Motion::kHighlightSlots && slot == Motion::kHighlightSlots; ++index)
+                if (! motion.highlight[index].IsAtRest() && motion.highlightItem[index] == *item)
+                    slot = index;
+            for (size_t index = 0u; index < Motion::kHighlightSlots && slot == Motion::kHighlightSlots; ++index)
+                if (motion.highlight[index].IsAtRest())
+                    slot = index;
+            if (slot == Motion::kHighlightSlots)
+            {
+                slot = 0u;
+                for (size_t index = 1u; index < Motion::kHighlightSlots; ++index)
+                    if (motion.highlight[index].SettleUs() < motion.highlight[slot].SettleUs())
+                        slot = index;
+                if (motion.highlightPainted[slot])
+                    landedItem = motion.highlightItem[slot];
+                motion.highlight[slot].Land();
+            }
+            Detail::AnimatedFloat& highlight = motion.highlight[slot];
+            if (highlight.IsAtRest() || motion.highlightItem[slot] != *item)
+                highlight.Snap(1.0f - target);
+            const std::optional<size_t> row = FindPopupListIndexForItem(*item);
+            motion.highlightItem[slot]      = *item;
+            motion.highlightRow[slot]       = row.value_or(0u);
+            motion.highlightPainted[slot]   = row.has_value(); // taken as drawn until a paint says otherwise
+            if (highlight.StartsAfter(nowUs))
+                highlight.Land();
+            highlight.Retarget(target, token, nowUs, policy);
+            Detail::NoteMotion(*this, &highlight, &highlight, token, nowUs, highlight.IsAtRest(), Detail::MotionFieldKind::Scalar);
+        };
+        fade(before, 0.0f, landedItems[0]);
+        fade(after, 1.0f, landedItems[1]);
+        RequestHighlightFrames(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return;
+    }
+    // The rows of the two items, and of a highlight landed to free its slot (each an item).
+    for (const std::optional<size_t>& item : {before, after, landedItems[0], landedItems[1]})
+    {
+        if (! item)
+            continue;
+        InvalidatePopupItemRow(host, *item);
+        if (lifetime.expired() || GetHost() != &host)
+            return;
+    }
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+ComboBoxMotionAccess::ShownFocus ComboBoxMotionAccess::Focus(const ComboBox& comboBox, const ControlHost& host) noexcept
+{
+    ShownFocus focus{};
+    focus.rest     = comboBox.MotionRestProgress(ComboBox::MotionField::Focus);
+    focus.progress = focus.rest;
+    if (! comboBox._motion)
+        return focus;
+    const Detail::AnimatedFloat& field = comboBox._motion->fields[static_cast<size_t>(ComboBox::MotionField::Focus)];
+    // As ResolveShownStyle reads it.
+    focus.progress = Detail::ClampProgress(comboBox.MotionProgress(host, ComboBox::MotionField::Focus));
+    focus.moving   = field.IsAtRest() ? nullptr : &field;
+    return focus;
+}
+
 void ComboBox::Paint(ControlHost& host) const
 {
-    _caretInkKnown            = false; // known again only where this paint works the caret's ink out
+    _caretInkKnown = false; // known again only where this paint works the caret's ink out
+    // A hover, open or focus change in flight (W5.4) draws its in-between frame colors through the host's transition brushes.
+    const TransitionBrushScope transition(host,
+                                          _motion && _motion->ApplyFields([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }),
+                                          TransitionBrushScope::NotedColors{});
     const ThemePalette& theme = host.GetTheme();
     const ComboBoxVisualStyle style =
         ResolveComboBoxVisualStyle(theme, _variant, IsEnabled(), IsHovered(), _open, HasFocus(), HasFocus() && host.IsKeyboardFocusVisible());
-    const D2D1_RECT_F bounds       = SnapRectToPixel(host, GetBounds());
-    const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+    // The frame as shown (W5.4): the resolved style at rest, its colors in between while the hover, open or focus moves.
+    const ComboBoxVisualStyle frame = _motion ? ResolveShownStyle(host, _variant, IsEnabled()) : style;
+    const D2D1_RECT_F bounds        = SnapRectToPixel(host, GetBounds());
+    const D2D1_COLOR_F transparent  = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     if (_chromeVisible)
     {
-        DrawRoundedRect(host, bounds, style.fieldFill, style.showOuterBorder ? style.fieldBorder : transparent, style.cornerRadiusDip);
+        DrawRoundedRect(host, bounds, frame.fieldFill, frame.showOuterBorder ? frame.fieldBorder : transparent, frame.cornerRadiusDip);
     }
 
     const D2D1_RECT_F buttonRect = GetDropButtonRect();
-    if (_chromeVisible && style.showButtonBackground)
+    if (_chromeVisible && frame.showButtonBackground)
     {
-        DrawRoundedRect(host, buttonRect, style.buttonFill, style.buttonBorder, std::max(3.0f, style.cornerRadiusDip - 1.0f));
+        DrawRoundedRect(host, buttonRect, frame.buttonFill, frame.buttonBorder, std::max(3.0f, frame.cornerRadiusDip - 1.0f));
     }
-    if (_chromeVisible && style.showButtonSplit)
+    if (_chromeVisible && frame.showButtonSplit)
     {
         if (auto* dc = host.GetDeviceContext())
         {
-            if (auto* brush = host.GetSolidBrush(style.splitStroke))
+            if (auto* brush = host.GetSolidBrush(frame.splitStroke))
             {
                 const float splitX = HairlineCenterDip(host, buttonRect.left);
                 dc->DrawLine(D2D1::Point2F(splitX, GetBounds().top + 3.0f), D2D1::Point2F(splitX, GetBounds().bottom - 3.0f), brush, HairlineWidthDip(host));
             }
         }
     }
-    if (_chromeVisible && style.showLeftFocusAccent)
+    if (_chromeVisible && frame.showLeftFocusAccent)
     {
         const D2D1_RECT_F accentRect = D2D1::RectF(GetBounds().left + 3.0f, GetBounds().top + 3.0f, GetBounds().left + 6.0f, GetBounds().bottom - 3.0f);
-        DrawRoundedRect(host, accentRect, style.focusAccent, style.focusAccent, 1.5f);
+        if (accentRect.bottom > accentRect.top) // a box too low for it shows none (Direct2D would draw it inverted)
+            DrawRoundedRect(host, accentRect, frame.focusAccent, frame.focusAccent, 1.5f);
     }
 
     const std::wstring_view text =
@@ -780,13 +1233,15 @@ void ComboBox::PaintOverlay(ControlHost& host) const
         return;
     }
 
+    // A frame verifier's paints write nothing of the box's own state and ask nothing.
+    const bool verifierPaint = Detail::VerifierPaintDropsRequests();
     UpdatePopupLayout(&host);
     const ThemePalette& theme = host.GetTheme();
     const ComboBoxVisualStyle style =
         ResolveComboBoxVisualStyle(theme, GetVariant(), IsEnabled(), IsHovered(), true, HasFocus(), host.IsKeyboardFocusVisible());
     const D2D1_RECT_F popup                   = SnapRectToPixel(host, GetPopupBounds());
     const ComboBoxPopupMaterialStyle material = ResolveComboBoxPopupMaterialStyle(theme, style);
-    if (! _popupSurfaceCache && ! Detail::g_paintVerificationActive) // a verifier's reference paint keeps nothing
+    if (! _popupSurfaceCache && ! verifierPaint)
     {
         try
         {
@@ -820,6 +1275,37 @@ void ComboBox::PaintOverlay(ControlHost& host) const
     const float y                              = popup.top + kComboBoxPopupPaddingDip; // the no-matches row's top: it shows only with no row
     const Detail::ListExtents rows             = MakeComboPopupRows(GetPopupItemCount(), itemHeightDip);
     const Detail::ListExtents::Range shownRows = ComboPopupShownRows(rows, _popupScrollIndex, GetPopupVisibleItemCount());
+    // W5.4: an item's highlight (0 none, 1 the highlight): the highlight moving for the item while it moves toward the row's own
+    // state, that state otherwise (and always under reduced motion, in High Contrast and in rainbow mode, where it lands at once).
+    // A highlight in flight mixes the row's fill and its text between their looks without and with the highlight (the text turns
+    // with its fill), drawn through the paint's transition brushes. This paint records the row it lays each moving highlight on
+    // (its frames repaint that row) and whether it drew it, and asks the frames of a highlight it shows again (W3.4).
+    const bool highlightsMove = ! Detail::ColorChangesLand(theme) && ! theme.rainbowMode && ! PopupMaterialBlurs(theme) && _motion &&
+                                std::ranges::any_of(_motion->highlight, [](const Detail::AnimatedFloat& highlight) noexcept { return ! highlight.IsAtRest(); });
+    bool highlightPaintedBefore = false;
+    if (_motion && ! verifierPaint)
+        for (bool& painted : _motion->highlightPainted)
+            highlightPaintedBefore = std::exchange(painted, false) || highlightPaintedBefore;
+    const TransitionBrushScope highlightTransition(host, highlightsMove, TransitionBrushScope::NotedColors{});
+    const auto highlightOf = [&](size_t itemIndex, size_t popupListIndex, bool highlighted) noexcept
+    {
+        const float rest = highlighted ? 1.0f : 0.0f;
+        if (! highlightsMove)
+            return rest;
+        for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
+        {
+            const Detail::AnimatedFloat& highlight = _motion->highlight[slot];
+            if (highlight.IsAtRest() || _motion->highlightItem[slot] != itemIndex || highlight.Target() != rest)
+                continue;
+            if (! verifierPaint)
+            {
+                _motion->highlightRow[slot]     = popupListIndex;
+                _motion->highlightPainted[slot] = true;
+            }
+            return Detail::ShownValue(&host, highlight);
+        }
+        return rest;
+    };
     for (size_t popupListIndex = static_cast<size_t>(shownRows.first); popupListIndex < static_cast<size_t>(shownRows.end); ++popupListIndex)
     {
         const std::optional<size_t> itemIndex = GetPopupItemIndexAt(popupListIndex);
@@ -830,12 +1316,23 @@ void ComboBox::PaintOverlay(ControlHost& host) const
         const D2D1_RECT_F itemRect = GetPopupItemRect(popupListIndex, &host);
         const bool highlighted     = highlightedPopupIndex && highlightedPopupIndex.value() == itemIndex.value();
         const bool selected        = _selectedIndex && _selectedIndex.value() == itemIndex.value();
-        if (highlighted || selected)
+        const float shown          = highlightOf(itemIndex.value(), popupListIndex, highlighted);
+        D2D1_COLOR_F fill          = highlighted ? style.popupActiveFill : style.popupSelectedFill;
+        D2D1_COLOR_F text          = highlighted ? style.popupActiveText : (selected ? style.popupSelectedText : style.popupText);
+        bool drawFill              = highlighted || selected;
+        if (shown != (highlighted ? 1.0f : 0.0f))
+        {
+            // In between: from the row's look without the highlight (the selected fill, or no fill) to the highlight.
+            fill = Detail::MixMotionColor(selected ? style.popupSelectedFill : Detail::ShownColor(style.popupActiveFill, false), style.popupActiveFill, shown);
+            text = Detail::MixMotionColor(selected ? style.popupSelectedText : style.popupText, style.popupActiveText, shown);
+            drawFill = fill.a > 0.0f;
+        }
+        if (drawFill)
         {
             const D2D1_ROUNDED_RECT rounded = D2D1::RoundedRect(itemRect, 4.0f, 4.0f);
             if (auto* dc = host.GetDeviceContext())
             {
-                if (auto* brush = host.GetSolidBrush(highlighted ? style.popupActiveFill : style.popupSelectedFill))
+                if (auto* brush = host.GetSolidBrush(fill))
                 {
                     dc->FillRoundedRectangle(&rounded, brush);
                 }
@@ -845,7 +1342,7 @@ void ComboBox::PaintOverlay(ControlHost& host) const
                          _items[itemIndex.value()].display,
                          GetPopupItemTextRect(popupListIndex, &host),
                          FontRole::Body,
-                         highlighted ? style.popupActiveText : (selected ? style.popupSelectedText : style.popupText),
+                         text,
                          DWRITE_TEXT_ALIGNMENT_LEADING,
                          DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
@@ -872,6 +1369,17 @@ void ComboBox::PaintOverlay(ControlHost& host) const
             }
         }
     }
+    if (verifierPaint)
+        return;
+    _popupPainted = true;
+    // A moving highlight shown again (its row scrolled back into the list) asks for the frames it went without.
+    if (! highlightPaintedBefore && _motion && std::ranges::any_of(_motion->highlightPainted, [](bool painted) noexcept { return painted; }))
+        RequestHighlightFrames(host);
+    // A moving highlight this paint does not draw (its row scrolled out of the list) asks no frames (W3.4) but one tick at its
+    // settle, which lands it unseen so that the block goes.
+    const uint64_t unseenSettleMs = _motion ? _motion->UnseenHighlightSettleMs() : 0u;
+    if (unseenSettleMs != 0u)
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
 }
 
 bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
@@ -934,7 +1442,8 @@ bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
                 ResetEditableCaretBlink(host);
             }
             ClosePopup();
-            Invalidate(host);
+            if (! lifetime.expired())
+                Invalidate(host);
             return true;
         }
 
@@ -970,6 +1479,8 @@ bool ComboBox::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightBut
         else
         {
             ClosePopup();
+            if (lifetime.expired())
+                return true;
         }
     }
     else
@@ -1049,7 +1560,10 @@ bool ComboBox::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifi
         UpdatePopupLayout(&host);
         DragPopupScrollbarThumb(point);
         _hoveredPopupIndex.reset();
-        Invalidate(host);
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        LandHighlights(); // a drag scrolls the list: the whole view repaints, nothing fades
+        if (! lifetime.expired())
+            Invalidate(host);
         return true;
     }
 
@@ -1075,11 +1589,26 @@ bool ComboBox::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifi
     const std::optional<size_t> hoveredPopupIndex           = HitTestPopupItem(point);
     const std::optional<size_t> highlightedPopupIndexBefore = GetHighlightedPopupIndex();
     _hoveredPopupIndex                                      = hoveredPopupIndex;
-    if (GetHighlightedPopupIndex() != highlightedPopupIndexBefore)
-    {
-        Invalidate(host);
-    }
+    // W5.4: the highlight fades from row to row; the two rows repaint alone.
+    MoveHighlight(host, highlightedPopupIndexBefore);
     return true;
+}
+
+size_t ComboBox::DebugGetFadingPopupHighlightCount() const noexcept
+{
+    if (! _motion)
+        return 0u;
+    return static_cast<size_t>(
+        std::ranges::count_if(_motion->highlight, [](const Detail::AnimatedFloat& highlight) noexcept { return ! highlight.IsAtRest(); }));
+}
+
+std::optional<float> ComboBox::DebugGetPopupHighlightProgress(size_t itemIndex) const noexcept
+{
+    if (_motion)
+        for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
+            if (! _motion->highlight[slot].IsAtRest() && _motion->highlightItem[slot] == itemIndex)
+                return Detail::ShownValue(GetHost(), _motion->highlight[slot]);
+    return std::nullopt;
 }
 
 std::optional<size_t> ComboBox::DebugGetHoveredPopupIndex() const noexcept
@@ -1211,10 +1740,11 @@ bool ComboBox::OnMouseLeave(ControlHost& host)
     {
         const std::optional<size_t> highlightedPopupIndexBefore = GetHighlightedPopupIndex();
         _hoveredPopupIndex.reset();
-        if (GetHighlightedPopupIndex() != highlightedPopupIndexBefore)
-        {
-            Invalidate(host);
-        }
+        // W5.4: the highlight fades back to the keyboard's row; the two rows repaint alone.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        MoveHighlight(host, highlightedPopupIndexBefore);
+        if (lifetime.expired())
+            return true;
     }
     return _open;
 }
@@ -1230,7 +1760,8 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     if (virtualKey == VK_ESCAPE && _open)
     {
         ClosePopup();
-        Invalidate(host);
+        if (! lifetime.expired())
+            Invalidate(host);
         return true;
     }
 
@@ -1490,11 +2021,15 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         UpdatePopupLayout(&host);
     }
 
-    if ((virtualKey == VK_F4 || (! _editable && (virtualKey == VK_SPACE || virtualKey == VK_RETURN))) && ! _items.empty())
+    // F4, Space and Enter with Alt held are the system's or the application's (Alt+F4 closes the window, Alt+Space opens the
+    // window menu): never a toggle of the list. Alt+Down and Alt+Up stay the box's.
+    if (! ModifiersContainAlt(modifiers) && (virtualKey == VK_F4 || (! _editable && (virtualKey == VK_SPACE || virtualKey == VK_RETURN))) && ! _items.empty())
     {
         if (_open)
         {
             ClosePopup();
+            if (lifetime.expired())
+                return true;
         }
         else
         {
@@ -1523,7 +2058,8 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     if (ModifiersContainAlt(modifiers) && virtualKey == VK_UP && _open)
     {
         ClosePopup();
-        Invalidate(host);
+        if (! lifetime.expired())
+            Invalidate(host);
         return true;
     }
 
@@ -1555,6 +2091,7 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
     {
         if (const std::optional<size_t> itemIndex = GetPopupItemIndexAt(popupListIndex))
         {
+            const std::optional<size_t> highlightedBefore = GetHighlightedPopupIndex();
             CommitSelection(host, itemIndex.value(), false);
             if (lifetime.expired() || GetHost() != originalHost)
             {
@@ -1565,6 +2102,12 @@ bool ComboBox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
                 _activePopupIndex = itemIndex.value();
                 _hoveredPopupIndex.reset();
                 EnsurePopupSelectionVisible(&host);
+                // W5.4: the highlight fades from row to row (the selection, and the box with it, repaints whole below).
+                MoveHighlight(host, highlightedBefore);
+                if (lifetime.expired() || GetHost() != originalHost)
+                {
+                    return true;
+                }
             }
             Invalidate(host);
             return true;
@@ -1733,6 +2276,7 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
 
         if (const std::optional<size_t> matchIndex = FindTypeaheadMatch(_typeaheadBuffer))
         {
+            const std::optional<size_t> highlightedBefore = GetHighlightedPopupIndex();
             CommitSelection(host, matchIndex.value(), false);
             if (lifetime.expired() || GetHost() != originalHost)
             {
@@ -1743,6 +2287,11 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
                 _activePopupIndex = matchIndex.value();
                 _hoveredPopupIndex.reset();
                 EnsurePopupSelectionVisible(&host);
+                MoveHighlight(host, highlightedBefore); // W5.4: the highlight fades from row to row
+                if (lifetime.expired() || GetHost() != originalHost)
+                {
+                    return true;
+                }
             }
             Invalidate(host);
             return true;
@@ -1751,6 +2300,7 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
         _typeaheadBuffer.assign(1u, ch);
         if (const std::optional<size_t> matchIndex = FindTypeaheadMatch(_typeaheadBuffer))
         {
+            const std::optional<size_t> highlightedBefore = GetHighlightedPopupIndex();
             CommitSelection(host, matchIndex.value(), false);
             if (lifetime.expired() || GetHost() != originalHost)
             {
@@ -1761,6 +2311,11 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
                 _activePopupIndex = matchIndex.value();
                 _hoveredPopupIndex.reset();
                 EnsurePopupSelectionVisible(&host);
+                MoveHighlight(host, highlightedBefore); // W5.4: the highlight fades from row to row
+                if (lifetime.expired() || GetHost() != originalHost)
+                {
+                    return true;
+                }
             }
             Invalidate(host);
             return true;
@@ -1803,8 +2358,12 @@ bool ComboBox::OnChar(ControlHost& host, wchar_t ch, UINT modifiers)
     InvalidateSingleLineLayoutCache();
     SyncEditableSelectionFromText();
     RebuildPopupItems(&host);
+    if (lifetime.expired())
+        return true;
     EnsurePopupSelectionVisible(&host);
     MaybeAutoOpenPopup(host);
+    if (lifetime.expired())
+        return true;
     if (! NotifyTextChanged())
     {
         return true;
@@ -1842,14 +2401,73 @@ bool ComboBox::DebugIsPopupOpen() const noexcept
 
 bool ComboBox::Tick(ControlHost& host, uint64_t nowTickMs)
 {
-    // Only the caret blinks; an open list has nothing that moves on its own, so it keeps no frames ticking. The host's
+    // The caret keeps its own clock; an open list has nothing that moves on its own, so it keeps no frames ticking. The host's
     // caret clock flips the phase and arms the next flip.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (_editable && HasFocus() && CaretClockAccess::Tick(host, *this, nowTickMs))
     {
         // Only a blink-phase flip changes pixels, and only the caret's (W4.7); a tick within one phase leaves the surface clean.
         InvalidateCaretFlip(host, *this, _caretInkKnown ? &_caretInkDip : nullptr);
+        if (lifetime.expired())
+            return false;
     }
-    return false;
+    // The field's hover, open and focus motion (W5.4), while its block is held: once every field has landed the block is
+    // released (_motionRest holds each field's target). Each frame repaints the field alone (InvalidateFieldFrame).
+    if (! _motion)
+        return false;
+    _motion->ApplyFields([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
+    const bool more = _motion->ApplyFields([&](auto&... fields) noexcept
+    { return Detail::AnimatedAssignmentDetail::AdvanceAndRepaint(*this, host, nowTickMs, [&]() noexcept { InvalidateFieldFrame(host); }, fields...); });
+    if (lifetime.expired())
+        return false;
+    // W5.4: the popup's highlights advance (they land at once under reduced motion, in High Contrast, in rainbow mode and on a
+    // closed popup). A highlight the last paint drew repaints its row alone on each frame it moves and once more at its landing,
+    // then asks nothing.
+    std::array<size_t, Motion::kHighlightSlots> rows{};
+    size_t rowCount = 0u;
+    bool fading     = false;
+    if (_motion && GetHost() == &host)
+    {
+        const ThemePalette& theme = host.GetTheme();
+        const MotionPolicy policy = Detail::HostMotionPolicy(host);
+        const bool lands          = Detail::ColorChangesLand(theme) || theme.rainbowMode || PopupMaterialBlurs(theme) || ! _open;
+        const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
+        for (size_t slot = 0u; slot < Motion::kHighlightSlots; ++slot)
+        {
+            Detail::AnimatedFloat& highlight = _motion->highlight[slot];
+            if (highlight.IsAtRest())
+                continue;
+            if (lands || highlight.StartsAfter(nowUs))
+                highlight.Land();
+            else
+                static_cast<void>(highlight.Advance(nowUs, policy));
+            if (_motion->highlightPainted[slot])
+            {
+                rows[rowCount++] = _motion->highlightRow[slot];
+                fading           = fading || ! highlight.IsAtRest();
+            }
+            if (highlight.IsAtRest())
+                _motion->highlightPainted[slot] = false;
+        }
+    }
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    // A highlight the last paint did not draw asks one tick at its settle, which lands it unseen and lets the block go; a frame
+    // asked for anything that still moves ticks it before that.
+    const uint64_t unseenSettleMs = _motion && ! more && ! fading && GetHost() == &host ? _motion->UnseenHighlightSettleMs() : 0u;
+    if (unseenSettleMs != 0u)
+    {
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
+        if (lifetime.expired())
+            return false;
+    }
+    // The rows of the highlights that moved or landed: their rectangles alone, inside the popup.
+    for (size_t at = 0u; at < rowCount; ++at)
+    {
+        InvalidatePopupRow(host, rows[at]);
+        if (lifetime.expired())
+            return false;
+    }
+    return more || fading;
 }
 
 bool ComboBox::OnSelectAll(ControlHost& host)
@@ -2078,6 +2696,8 @@ bool ComboBox::ImportTextInputText(ControlHost& host, std::shared_ptr<const std:
     {
         SyncEditableSelectionFromText();
         RebuildPopupItems(&host);
+        if (lifetime.expired())
+            return false;
         EnsurePopupSelectionVisible(&host);
     }
     ResetEditableCaretBlink(host);
@@ -2170,7 +2790,10 @@ void ComboBox::RefreshEditableTextAfterMutation(ControlHost& host)
 {
     InvalidateSingleLineLayoutCache();
     SyncEditableSelectionFromText();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RebuildPopupItems(&host);
+    if (lifetime.expired())
+        return;
     EnsurePopupSelectionVisible(&host);
     if (! NotifyTextChanged())
     {
@@ -2305,8 +2928,10 @@ bool ComboBox::DismissOverlayOnPointerDown(ControlHost& host, D2D1_POINT_2F poin
         return false;
     }
 
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ClosePopup();
-    Invalidate(host);
+    if (! lifetime.expired())
+        Invalidate(host);
     return true;
 }
 
@@ -2377,6 +3002,12 @@ void ComboBox::ResetEditableCaretBlink(ControlHost& host) noexcept
 void ComboBox::OnEnabledChanged(bool enabled) noexcept
 {
     Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled box (W5.4): its hover, open and focus motion lands.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (! enabled)
+        LandMotion();
+    if (lifetime.expired())
+        return;
     // A focused editable box disabled or enabled again: its caret stops blinking, or blinks again from now.
     if (ControlHost* const host = GetHost(); host && _editable && HasFocus())
         ResetEditableCaretBlink(*host);
@@ -2405,15 +3036,29 @@ void ComboBox::OnFocusChanged(ControlHost& host, bool focused)
     }
     if (! focused && _open)
     {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         ClosePopup();
+        if (lifetime.expired())
+            return;
         Invalidate(host);
+        if (lifetime.expired())
+            return;
     }
+    // The field's border and focus accent move toward the new focus look (W5.4), after the caret and popup work above, in their
+    // order. It moves toward the focus the box has now: a handler that focused it again already moved it there.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    MoveMotion(MotionField::Focus, HasFocus());
+    // While the host resets its interaction state the box's looks land, and a TagPicker's frame lands with them: also when the
+    // reset takes the focus alone and the frame's own hover still moves, or waits for its tick, from a pointer just gone.
+    if (! lifetime.expired() && ControlModelQueryAccess::IsResettingInteractionState(host))
+        TagPickerHoverAccess::InnerHoverChanged(GetParent(), *this, host);
 }
 
 void ComboBox::OnBoundsChanged() noexcept
 {
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ResetPopupLayout();
-    if (! _editable)
+    if (lifetime.expired() || ! _editable)
     {
         return;
     }
@@ -2467,6 +3112,8 @@ void ComboBox::ResetPopupLayout() noexcept
     _popupScrollbarDragOffsetDip = 0.0f;
     // A closed popup keeps nothing of its surface (W2.4).
     _popupSurfaceCache.reset();
+    // W5.4: a popup closed or placed again shows its highlight at rest (the whole popup repaints).
+    LandHighlights();
 }
 
 void ComboBox::OpenPopup(ControlHost& host) noexcept
@@ -2476,8 +3123,12 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
         return;
     }
 
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     RebuildPopupItems(&host);
+    if (lifetime.expired())
+        return;
     _open                = true;
+    _popupPainted        = false; // W5.4: a highlight change before the popup's first paint lands at once
     _popupWheelRemainder = 0.0f;
     // W4.10: the open popup makes the painted reach unbounded (GetPaintOverhang): the panels above extend again.
     PaintExtentAccess::ExtentChanged(*this);
@@ -2485,6 +3136,9 @@ void ComboBox::OpenPopup(ControlHost& host) noexcept
     _activePopupIndex = (_selectedIndex && FindPopupListIndexForItem(_selectedIndex.value())) ? _selectedIndex : GetPopupItemIndexAt(0u);
     _hoveredPopupIndex.reset();
     EnsurePopupSelectionVisible(&host);
+    // The field's open look (the drop button's pressed fill and border) moves in under spring.micro (W5.4); the popup itself
+    // shows at once.
+    MoveMotion(MotionField::Open, true);
 }
 
 bool ComboBox::RequestPopup(ControlHost& host)
@@ -2505,7 +3159,7 @@ bool ComboBox::RequestPopup(ControlHost& host)
     }
 
     OpenPopup(host);
-    return _open;
+    return ! lifetime.expired() && _open;
 }
 
 void ComboBox::ClosePopup() noexcept
@@ -2517,11 +3171,19 @@ void ComboBox::ClosePopup() noexcept
         if (ControlHost* const host = GetHost())
             PaintExtentAccess::MarkFull(*host);
     }
-    _open = false;
+    // The landing of the highlights and the start of the open look ask the host for ticks, in which the application may destroy
+    // the box: every caller checks its lifetime.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    _open                             = false;
+    _popupPainted                     = false;
     PaintExtentAccess::ExtentChanged(*this);
     _activePopupIndex.reset();
     _hoveredPopupIndex.reset();
     ResetPopupLayout();
+    if (lifetime.expired())
+        return;
+    // The field's open look moves out under spring.micro (W5.4); the popup itself goes at once.
+    MoveMotion(MotionField::Open, false);
 }
 
 void ComboBox::MaybeAutoOpenPopup(ControlHost& host) noexcept
@@ -2781,6 +3443,12 @@ bool ComboBox::HasPopupScrollbar() const noexcept
 void ComboBox::RebuildPopupItems(const ControlHost* host) noexcept
 {
     ++Detail::Work().popups.comboBoxPopupRebuilds;
+    // W5.4: the rows change (new items, a new filter): a fading highlight lands (the whole popup repaints).
+    // The landing asks the host for a tick, in which the application may destroy the box: every caller checks its lifetime.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    LandHighlights();
+    if (lifetime.expired())
+        return;
     _popupItemWidthCache.filteredValid = false;                 // the maximum over the filtered items follows the new filter
     NoteHitTestChange(*this, HitRevisionSite::ComboBoxRebuild); // the filtered rows size the popup, which GetHitBounds and HitTestOverlay read
     _popupItemIndices.clear();
@@ -2875,6 +3543,8 @@ void ComboBox::CommitSelection(ControlHost& host, size_t itemIndex, bool closePo
     if (closePopup)
     {
         ClosePopup();
+        if (lifetime.expired())
+            return;
     }
     // Snapshot the state the rest of this method needs before notifying: the
     // selection-changed callback may re-enter and mutate this control (e.g.

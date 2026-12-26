@@ -8,6 +8,7 @@
 // the determinism gate for every catalog fixture whose hosts include the window host, and the window receipt command.
 void TestPerformanceFixtureFrameworkOnWindowHost();
 void TestPerformanceFixturesAreDeterministicOnWindowHost();
+void TestReducedMotionGatesOnWindowFx11();
 void TestFrameScheduleGatesOnWindowFixtures();
 // W2.8 (Specs/Core/Core_PerformanceAndResources.md, "Format and brush caches") on the window host.
 void TestFormatBrushCacheGatesOnWindowFixtures();

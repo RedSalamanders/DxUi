@@ -29,9 +29,18 @@
 //   inserted ones, never drawn). The merged band starts at the change's index and its motion is their sum (the sum of two
 //   springs of one token is that spring from the summed state). Any other earlier band stays a band of its own, so after every
 //   change each item is drawn at the place, with the velocity and the fades it had just before it.
-// - Reduced motion: the motion contract has one level on this base ("remove", ThemePalette::reducedMotion): every change lands
-//   at once and nothing asks for a frame. W5.14 adds "reduce" (a cross-fade only); this recorder has no spatial motion to keep
-//   there and will land its offsets and keep only the fades.
+// - Reduced motion: under MotionMode::Remove every change lands at once and nothing asks for a frame. Under MotionMode::Reduce
+//   what moves in space lands and the fade of an item that appears plays: every item is at its layout from the change on (no
+//   translation, no band), an item that appears fades in at its place with its scale at 1, and frames are asked until the last
+//   of these fades lands. An item that leaves is gone at once and keeps no ghost: the items that take its place are there
+//   already, over the picture an adopter draws of it, so its fade would show under them or not at all. A stagger is a delay,
+//   not a movement: it holds a fade back, and an item whose move landed keeps its step in the order. When the theme turns to
+//   Reduce, the next Advance lands the translations, the bands, the ghosts and the scale; a change of items (CommitChange)
+//   lands the translations, the ghosts and the scale and leaves the bands, and ChangeBands lands the bands alone. The fades in
+//   flight go on from their opacity. The samples do not know the theme: an adopter that paints between the turn and that call
+//   draws no movement itself (the panels do). A turn away from Reduce starts nothing, and a fade begun at the item's size ends
+//   at it: while one is in flight, an item's or a ghost's, an item that appears or leaves under full motion keeps its size too,
+//   so a chain of changes each made during such a fade grows and shrinks nothing until one comes after the last of them.
 // - Time is the host's animation clock in microseconds; every call is made on the owning thread.
 #include "Support/Motion.h"
 
@@ -40,11 +49,22 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace DxUi::Detail
 {
+// The progress the layout glide seam freezes the recorder's samples at; below 0, none (always, without DXUI_ENABLE_DIAGNOSTICS).
+[[nodiscard]] float LayoutGlideFrozenProgress() noexcept;
+#if DXUI_ENABLE_DIAGNOSTICS
+// Test seam (no public API; W5.5's gallery tile of a panel mid-glide): while a progress in [0, 1] is set on this thread, the
+// panels' layout glides animate whatever the theme's reduced motion says, every motion this recorder samples reads
+// start + progress * (target - start) (as the motion probe's frozen progress does: a moved child half way at 0.5, a removed
+// child's picture at half its opacity), and a panel's glide neither advances, lands nor asks for frames. nullopt restores.
+void SetLayoutGlideFrozenForTest(std::optional<float> progress) noexcept;
+#endif
+
 struct LayoutRect
 {
     float left   = 0.0f;
@@ -148,7 +168,7 @@ public:
     // An item the adopter shows after the change, at its new layout rectangle, in the adopter's order (the stagger order).
     void RecordAfter(uint64_t id, const LayoutRect& layout) noexcept;
     // Starts the motions: a moved item glides from its before place to its layout, an item only after appears, an item only
-    // before becomes a ghost. Under reduced motion every item lands at once and no ghost is kept.
+    // before becomes a ghost. Under reduced motion: "Reduced motion" above.
     void CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options = {}) noexcept;
     // Where item `id` is drawn at nowUs relative to its layout rectangle; at rest for an item that does not move.
     [[nodiscard]] LayoutItemVisual ItemVisual(uint64_t id, uint64_t nowUs) const noexcept;
@@ -193,7 +213,8 @@ public:
     }
     // The next frame while anything moves; nothing at rest.
     [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept;
-    // Lands everything once nowUs reaches the settle instant (or at once under reduced motion); returns whether it still moves.
+    // Lands everything once nowUs reaches the settle instant (at once, what the reduced-motion form lands); returns whether
+    // anything still moves or fades.
     bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept;
     // At rest at once; the buffers keep their storage.
     void Land() noexcept;
@@ -240,6 +261,8 @@ private:
     [[nodiscard]] const Moving* FindMoving(uint64_t id) const noexcept;
     [[nodiscard]] const LayoutGhost* FindGhost(uint64_t id) const noexcept;
     void NoteSettle(const MotionValue& motion) noexcept;
+    // Every translation, band, ghost and scale lands; the fades of the items that appear stay in flight.
+    void LandMovements() noexcept;
     void RemoveBand(size_t index) noexcept;
     // M3: lands every band that has reached its rest at nowUs (its offset crossed 0 from where it started, or it settled):
     // an adopter that draws no overshoot shows it at rest, so a later change neither sums nor shows that overshoot. With
@@ -258,8 +281,8 @@ private:
     uint64_t _changeUs     = 0u;
     uint64_t _itemSettleUs = 0u;
     uint64_t _bandSettleUs = 0u;
-    uint64_t _settleUs     = 0u; // the later of the two
-    float _appearScaleFrom = 0.92f;
+    uint64_t _settleUs     = 0u;    // the later of the two
+    float _appearScaleFrom = 0.92f; // 1 while the fades in flight, ghosts included, began or went on where sizes land
 };
 } // namespace DxUi::Detail
 
@@ -320,5 +343,32 @@ struct TreeTransitionAccess final
     // Row `index`'s offset and velocity along the vertical axis at nowUs (DIPs, DIPs per second); 0 at rest.
     [[nodiscard]] static Detail::MotionSample RowMotion(const Tree& tree, uint64_t index, uint64_t nowUs) noexcept;
     [[nodiscard]] static size_t BandCount(const Tree& tree) noexcept;
+    // The rows' glide after a reorder drop (Tree::ReorderGlide): whether rows glide now, how many (at most the record's 128),
+    // whether a drop waits for its data change, the bytes the glide holds on the heap (0 without its block), and where the row of
+    // item `itemId` is drawn relative to its place at rest at the host's clock (DIPs, whole device pixels; 0 for a row that does
+    // not glide).
+    [[nodiscard]] static bool IsReorderGliding(const Tree& tree) noexcept;
+    [[nodiscard]] static size_t ReorderMovingRows(const Tree& tree) noexcept;
+    [[nodiscard]] static bool IsReorderDropMarked(const Tree& tree) noexcept;
+    [[nodiscard]] static size_t ReorderHeldBytes(const Tree& tree) noexcept;
+    [[nodiscard]] static float ReorderRowOffset(const Tree& tree, uint64_t itemId) noexcept;
+};
+
+class Grid;
+class ControlHost;
+// The Grid's rows' glide (W5.5, Grid::SetLayoutTransitionEnabled) as tests and statistics read it (src/Controls/DxUi.Grid.cpp).
+struct GridRowGlideAccess final
+{
+    // Whether rows glide now.
+    [[nodiscard]] static bool IsGliding(const Grid& grid) noexcept;
+    // How many rows glide (at most the record's 128).
+    [[nodiscard]] static size_t MovingRows(const Grid& grid) noexcept;
+    // Where the row of stable id `rowId` is drawn relative to its place at rest at the host's clock (DIPs, whole device pixels):
+    // 0 for a row that does not glide.
+    [[nodiscard]] static float RowOffset(const Grid& grid, const ControlHost& host, uint64_t rowId) noexcept;
+    // The bytes the glide holds on the heap: its block (0 without one).
+    [[nodiscard]] static size_t HeldBytes(const Grid& grid) noexcept;
+    // How many rows the last whole paint recorded (0 when the record is not valid: none, too many rows, forgotten).
+    [[nodiscard]] static size_t RecordedRows(const Grid& grid) noexcept;
 };
 } // namespace DxUi

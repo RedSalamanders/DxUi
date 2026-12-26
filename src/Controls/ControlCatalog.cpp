@@ -40,7 +40,8 @@ std::span<const ControlDescriptor> GetControlCatalog() noexcept
                                         ControlDescriptor{ControlKind::FlexPanel, L"FlexPanel"},
                                         ControlDescriptor{ControlKind::FormField, L"FormField"},
                                         ControlDescriptor{ControlKind::FormPanel, L"FormPanel"},
-                                        ControlDescriptor{ControlKind::RichTextEditor, L"RichTextEditor"}};
+                                        ControlDescriptor{ControlKind::RichTextEditor, L"RichTextEditor"},
+                                        ControlDescriptor{ControlKind::Expander, L"Expander"}};
     return entries;
 }
 namespace
@@ -56,7 +57,7 @@ template <class T> HRESULT ConstructControl(std::unique_ptr<Control>& result)
 } // namespace
 HRESULT CreateControl(ControlKind kind, std::unique_ptr<Control>& result) noexcept
 {
-    if (static_cast<unsigned>(kind) > static_cast<unsigned>(ControlKind::RichTextEditor))
+    if (static_cast<unsigned>(kind) > static_cast<unsigned>(ControlKind::Expander))
         return E_INVALIDARG;
     if (! Failure::IsConfigured())
         return CO_E_NOTINITIALIZED;
@@ -99,6 +100,7 @@ HRESULT CreateControl(ControlKind kind, std::unique_ptr<Control>& result) noexce
             case ControlKind::FormField: return ConstructControl<FormField>(result);
             case ControlKind::FormPanel: return ConstructControl<FormPanel>(result);
             case ControlKind::RichTextEditor: return ConstructControl<RichTextEditor>(result);
+            case ControlKind::Expander: return ConstructControl<Expander>(result);
             default: return E_INVALIDARG;
         }
     }

@@ -364,9 +364,8 @@ float Splitter::MotionRestProgress(MotionField field) const noexcept
 
 float Splitter::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    if (_motion)
-        return _motion->fields[static_cast<size_t>(field)].Value(host);
-    return MotionRestProgress(field);
+    const float rest = MotionRestProgress(field);
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), _motion->fields[static_cast<size_t>(field)].Value(host), rest) : rest;
 }
 
 void Splitter::MoveMotion(MotionField field, bool on) noexcept
@@ -376,9 +375,8 @@ void Splitter::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
-    // Focus lands in High Contrast, where the ring does not fade (Paint draws it at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const bool land                     = Detail::ColorChangeLandsAtOnce(host, *this);
+    _motionRest                         = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
@@ -404,6 +402,7 @@ bool Splitter::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (! _motion)
         return false;
+    _motion->Apply([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released: _motionRest holds each field's target.
@@ -685,10 +684,9 @@ void Splitter::Paint(ControlHost& host) const
         return look;
     };
     // Each field's progress mixes the bar resolved at its two ends, each color in the space of its ends at rest (W5.4).
-    // In High Contrast the focus ring does not fade: it is drawn at its target.
     const float hover     = MotionProgress(host, MotionField::Hover);
     const float press     = MotionProgress(host, MotionField::Press);
-    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const float focus     = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
     const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
     const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
     const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
@@ -2131,10 +2129,8 @@ void ColorPicker::MotionDeleter::operator()(Motion* motion) const noexcept
 
 float ColorPicker::FocusRingProgress(const ControlHost& host) const noexcept
 {
-    // In High Contrast the ring does not fade: drawn at its target.
-    if (! _motion || host.GetTheme().highContrast)
-        return _focusShown ? 1.0f : 0.0f;
-    return Detail::ClampProgress(_motion->focus.Value(host));
+    const float rest = _focusShown ? 1.0f : 0.0f;
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(_motion->focus.Value(host)), rest) : rest;
 }
 
 void ColorPicker::OnFocusChanged(ControlHost& host, bool focused)
@@ -2148,7 +2144,7 @@ void ColorPicker::OnFocusChanged(ControlHost& host, bool focused)
     // Lands at once without a host, before the first paint on it, when hidden or disabled, under reduced motion, and in High
     // Contrast, where the ring does not fade.
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    const bool land            = Detail::ColorChangeLandsAtOnce(current, *this);
     if (! _motion)
     {
         if (land)
@@ -2170,6 +2166,7 @@ bool ColorPicker::Tick(ControlHost& host, uint64_t nowTickMs)
     bool more                         = false;
     if (_motion)
     {
+        Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->focus);
         more = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
         if (lifetime.expired())
             return false;

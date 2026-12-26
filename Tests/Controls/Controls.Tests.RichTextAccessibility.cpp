@@ -2411,6 +2411,39 @@ void SemanticAccessibilityLabels(bool embedded)
     RequireSucceeded(text->get_DocumentRange(whole.put()), "localized full source range");
     Require(ReadTextRangeText(*whole.get(), -1, "localized document text") == source, "UIA text retains exact source independently of help localization");
 }
+void SemanticPaperHeading(bool embedded)
+{
+    using namespace RichText;
+    RichAccessibilityFixture fixture(embedded, true, true);
+    fixture.editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    const std::wstring source = L"before [link](https://example.test) after\r\n";
+    fixture.editor->SetText(source);
+    auto appearance  = fixture.editor->GetAppearance();
+    appearance.paper = PaperLayout{.widthDip = 400.f, .heightDip = 500.f, .leftDip = 20.f, .topDip = 20.f, .rightDip = 20.f, .bottomDip = 20.f};
+    fixture.editor->SetAppearance(appearance);
+    fixture.Publish();
+    auto simple = fixture.Simple();
+    // The heading arrives, is replaced by another object, and goes.
+    for (const auto* title : {L"First", L"Second", static_cast<const wchar_t*>(nullptr)})
+    {
+        auto link = FindSemanticPart(*simple.get(), UIA_HyperlinkControlTypeId);
+        Require(link && ReadProviderStringProperty(*link.get(), UIA_NamePropertyId, "paper link name") == L"link",
+                "the paper heading fixture has a current link child");
+        std::shared_ptr<PaperHeading> heading;
+        if (title)
+        {
+            heading        = std::make_shared<PaperHeading>();
+            heading->title = title;
+        }
+        appearance.paperHeading = heading;
+        fixture.editor->SetAppearance(appearance);
+        wil::unique_variant retired;
+        Require(link->GetPropertyValue(UIA_NamePropertyId, &retired) == UIA_E_ELEMENTNOTAVAILABLE,
+                "changing the paper heading immediately withdraws an older semantic provider");
+        Require(fixture.editor->GetText() == source, "the paper heading never changes the source");
+        fixture.Publish();
+    }
+}
 void SemanticDecodedImages(bool embedded)
 {
     using namespace RichText;
@@ -4147,6 +4180,14 @@ void TestRichTextAccessibilityEmbeddedLocalizedLabels()
 {
     EmbeddedCase(SemanticAccessibilityLabels);
 }
+void TestRichTextAccessibilityWindowPaperHeading()
+{
+    SemanticPaperHeading(false);
+}
+void TestRichTextAccessibilityEmbeddedPaperHeading()
+{
+    EmbeddedCase(SemanticPaperHeading);
+}
 void TestRichTextAccessibilityWindowDecodedImages()
 {
     SemanticDecodedImages(false);
@@ -4380,6 +4421,8 @@ void RunRichTextAccessibilityTests()
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedMathLiteralFallback);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowLocalizedLabels);
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedLocalizedLabels);
+    DXUI_RUN_TEST(TestRichTextAccessibilityWindowPaperHeading);
+    DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedPaperHeading);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowDecodedImages);
     DXUI_RUN_TEST(TestRichTextAccessibilityEmbeddedDecodedImages);
     DXUI_RUN_TEST(TestRichTextAccessibilityWindowObjectSourceEditing);

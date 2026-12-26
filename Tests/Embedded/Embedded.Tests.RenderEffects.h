@@ -460,6 +460,71 @@ inline void TestReducedMotionLandsAtOnce(GraphicsFixture& gpu)
     std::cout << "PASS W5.3 effects land at once under reduced motion\n";
 }
 
+// Under MotionMode::Reduce an effect is judged by what it moves, whatever token the application named: an opacity fades and
+// lands on its target, a transform and a clip are at their target at once and ask for no frame.
+inline void TestReduceFormFadesOpacityAndLandsGeometry(GraphicsFixture& gpu)
+{
+    enum class Effect
+    {
+        Opacity,
+        Transform,
+        Clip,
+    };
+    struct Case
+    {
+        const char* name;
+        Effect effect;
+        PropertyMotion motion;
+    };
+    bool held = true;
+    for (const Case& entry : {Case{"opacity under curve.fade", Effect::Opacity, PropertyMotion::CurveFade},
+                              Case{"opacity under spring.spatial", Effect::Opacity, PropertyMotion::SpringSpatial},
+                              Case{"transform under curve.fade", Effect::Transform, PropertyMotion::CurveFade},
+                              Case{"transform under spring.micro", Effect::Transform, PropertyMotion::SpringMicro},
+                              Case{"clip under curve.fade", Effect::Clip, PropertyMotion::CurveFade}})
+    {
+        EffectsView view(gpu, true);
+        DxUi::ThemePalette theme = view.Host().GetTheme();
+        theme.reducedMotionForm  = DxUi::MotionMode::Reduce;
+        view.Host().SetTheme(theme);
+        auto* button = view.root->AddChild<DxUi::Button>(L"Reduced");
+        button->SetBounds(D2D1::RectF(20.0f, 20.0f, 140.0f, 60.0f));
+        button->SetClip(D2D1::RectF(0.0f, 0.0f, 120.0f, 40.0f));
+        view.Frame();
+        view.Advance(16u);
+        Check(! AnimationRequested(view.view.GetAnimationRequest()), "W5.14: the view is at rest");
+        const auto shown = [&]
+        {
+            const auto sample = DxUi::RenderEffectsAccess::Current(*button);
+            return entry.effect == Effect::Opacity ? sample.opacity : entry.effect == Effect::Transform ? sample.matrix._31 : sample.clipRect.rect.left;
+        };
+        const float before = shown();
+        const float target = entry.effect == Effect::Opacity ? 0.5f : entry.effect == Effect::Transform ? 40.0f : before + 10.0f;
+        if (entry.effect == Effect::Opacity)
+            button->SetOpacity(0.5f, entry.motion);
+        else if (entry.effect == Effect::Transform)
+            button->SetRenderTransform(D2D1::Matrix3x2F::Translation(40.0f, 0.0f), entry.motion);
+        else
+            button->SetClip(D2D1::RectF(10.0f, 0.0f, 120.0f, 40.0f), entry.motion);
+        const bool asked = AnimationRequested(view.view.GetAnimationRequest());
+        const float at0  = shown();
+        view.Advance(16u);
+        view.Advance(16u);
+        const float in = shown();
+        for (size_t frame = 0u; frame < 100u && AnimationRequested(view.view.GetAnimationRequest()); ++frame)
+            view.Advance(16u);
+        const bool rests = ! AnimationRequested(view.view.GetAnimationRequest());
+        std::cout << "W5.14 " << entry.name << " with the reduce form: at the change " << at0 << ", 32 ms later " << in << ", at the end " << shown() << " of "
+                  << target << ", frame asked " << asked << "\n";
+        if (entry.effect == Effect::Opacity)
+            held = held && asked && at0 == before && in < before && in > target;
+        else
+            held = held && ! asked && at0 == target;
+        held = held && rests && shown() == target;
+    }
+    Check(held, "W5.14: with the reduce form an opacity fades to its target, a transform and a clip land at once");
+    std::cout << "PASS W5.14 the reduce form keeps the opacity's fade and lands the geometry\n";
+}
 inline void TestNoOpAssignmentMakesNoInvalidation(GraphicsFixture& gpu)
 {
     EffectsView view(gpu);
@@ -1361,6 +1426,246 @@ inline void MeasureRenderEffectsCost(GraphicsFixture& gpu)
                              unbounded.topology - unbounded.change);
 }
 
+// ---- W5.13: a ScrollPanel's content on whole device pixels ---------------------------------------------------------------------
+// A ScrollPanel draws its content under its offset rounded to whole device pixels (ScrollFeelAccess::DrawnScrollOffset), and
+// everything that places or finds that content reads the same drawn offset.
+
+// A region frame against a whole frame while a ScrollPanel scrolls between device pixels at 100, 125, 150 and 175%.
+inline void TestParityScrollDevicePixels(GraphicsFixture& gpu)
+{
+    RunFocusedParity(gpu, [] { return RenderEffectsScript::ScrollDevicePixelsScript<EmbeddedScene>(); });
+}
+
+namespace ScrollDevicePixels
+{
+using IncrementalParity::ParityFrame;
+// The device pixels of `dip` at `scale`, grown by one pixel on every side (an antialiased edge).
+[[nodiscard]] inline RECT ToDevice(const D2D1_RECT_F& dip, float scale) noexcept
+{
+    return RECT{static_cast<LONG>(std::floor(dip.left * scale)) - 1,
+                static_cast<LONG>(std::floor(dip.top * scale)) - 1,
+                static_cast<LONG>(std::ceil(dip.right * scale)) + 1,
+                static_cast<LONG>(std::ceil(dip.bottom * scale)) + 1};
+}
+[[nodiscard]] inline D2D1_RECT_F MovedUp(D2D1_RECT_F rect, float dip) noexcept
+{
+    rect.top -= dip;
+    rect.bottom -= dip;
+    return rect;
+}
+// The pixels of `region` (device pixels of `now`) that differ from `reference`'s pixel `shiftRows` rows lower.
+[[nodiscard]] inline size_t Differing(const ParityFrame& now, const ParityFrame& reference, const RECT& region, int shiftRows = 0)
+{
+    Check(now.widthPx == reference.widthPx && now.heightPx == reference.heightPx, "W5.13: the frames compared have one size");
+    size_t count = 0u;
+    for (LONG y = (std::max)(0L, region.top); y < (std::min)(static_cast<LONG>(now.heightPx), region.bottom); ++y)
+    {
+        const LONG from = y + shiftRows;
+        if (from < 0 || from >= static_cast<LONG>(now.heightPx))
+            continue;
+        for (LONG x = (std::max)(0L, region.left); x < (std::min)(static_cast<LONG>(now.widthPx), region.right); ++x)
+        {
+            const size_t at = (static_cast<size_t>(y) * now.widthPx + static_cast<size_t>(x)) * 4u;
+            const size_t rf = (static_cast<size_t>(from) * now.widthPx + static_cast<size_t>(x)) * 4u;
+            count += std::memcmp(&now.bgra[at], &reference.bgra[rf], 4u) != 0 ? 1u : 0u;
+        }
+    }
+    return count;
+}
+// FNV-1a of a frame's pixels: printed so that a run before and a run after a change can be compared.
+[[nodiscard]] inline uint64_t Hash(const ParityFrame& frame) noexcept
+{
+    uint64_t hash = 0xCBF29CE484222325ull;
+    for (const uint8_t byte : frame.bgra)
+        hash = (hash ^ byte) * 0x100000001B3ull;
+    return hash;
+}
+[[nodiscard]] inline std::unique_ptr<EmbeddedScene> MakeScene(GraphicsFixture& gpu, UINT dpi)
+{
+    auto scene = std::make_unique<EmbeddedScene>(gpu.device.get());
+    scene->SetDpi(dpi);
+    DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+    theme.reducedMotion      = true; // a popup opens and a scroll lands at once
+    scene->Host().SetTheme(theme);
+    return scene;
+}
+} // namespace ScrollDevicePixels
+
+// The content, an open ComboBox's popup (the ComboBox's overlay pass) and a PopupLayer's Button below the viewport (the overlay
+// pass of the ScrollPanel) at an offset of 10.6 and of 11.4 device pixels draw exactly what they draw at 11, at 100, 125, 150
+// and 175%. At 100% the frame at 11 device pixels is printed as a hash (a whole-pixel offset draws what it drew before).
+inline void TestScrolledContentDrawnAtTheRoundedOffset(GraphicsFixture& gpu)
+{
+    using namespace ScrollDevicePixels;
+    std::vector<std::string> failures;
+    for (const UINT dpi : {96u, 120u, 144u, 168u})
+    {
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        auto scene        = MakeScene(gpu, dpi);
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* scroll      = root->AddChild<DxUi::ScrollPanel>();
+        scroll->SetInternalScrollbarEnabled(false);
+        scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 420.0f, 300.0f));
+        auto* button = scroll->AddChild<DxUi::Button>(L"Scrolled content gyp");
+        button->SetBounds(D2D1::RectF(20.0f, 40.0f, 200.0f, 72.0f));
+        auto* combo = scroll->AddChild<DxUi::ComboBox>();
+        combo->SetItems({{L"a", L"Alpha"}, {L"b", L"Beta"}, {L"c", L"Gamma"}});
+        combo->SetSelectedIndex(0u);
+        combo->SetBounds(D2D1::RectF(220.0f, 40.0f, 400.0f, 72.0f));
+        auto* layer = scroll->AddChild<DxUi::PopupLayer>();
+        layer->SetBounds(D2D1::RectF(20.0f, 290.0f, 200.0f, 330.0f));
+        auto* overlay = layer->AddChild<DxUi::Button>(L"Overlay content gyp");
+        overlay->SetBounds(D2D1::RectF(20.0f, 290.0f, 200.0f, 330.0f));
+        scroll->SetContentHeight(900.0f);
+        scene->SetRoot(std::move(root));
+        static_cast<void>(scene->Capture(false));
+        for (const IncrementalParity::ParityPointer kind :
+             {IncrementalParity::ParityPointer::Move, IncrementalParity::ParityPointer::Down, IncrementalParity::ParityPointer::Up})
+            scene->Pointer(kind, D2D1::Point2F(310.0f, 56.0f)); // a click opens the popup
+        scene->Advance(16u);
+        Check(combo->IsPopupOpen(), "W5.13: the scrolled ComboBox's popup is open");
+        const auto at = [&](float devicePixels)
+        {
+            scroll->SetScrollOffset(devicePixels / scale);
+            scene->Advance(16u);
+            return scene->Capture(false);
+        };
+        const ParityFrame whole = at(11.0f);
+        Check(combo->IsPopupOpen(), "W5.13: the popup stays open while its ComboBox scrolls");
+        const float drawnDip = 11.0f / scale;
+        const RECT content   = ToDevice(MovedUp(D2D1::RectF(20.0f, 40.0f, 400.0f, 72.0f), drawnDip), scale);
+        const RECT popup     = ToDevice(MovedUp(combo->DebugGetPopupBounds(), drawnDip), scale);
+        const RECT below     = ToDevice(MovedUp(overlay->GetBounds(), drawnDip), scale);
+        if (dpi == 96u)
+            std::cout << std::format("W5.13 a ScrollPanel at a whole-pixel offset (11 px, 100%): frame hash 0x{:016X}\n", Hash(whole));
+        for (const float fraction : {10.6f, 11.4f})
+        {
+            const ParityFrame now = at(fraction);
+            const size_t a = Differing(now, whole, content), b = Differing(now, whole, popup), c = Differing(now, whole, below);
+            std::cout << std::format(
+                "W5.13 {} dpi offset {:.1f} px against 11 px: content {} px, ComboBox popup {} px, PopupLayer overlay {} px differ\n", dpi, fraction, a, b, c);
+            if (a != 0u)
+                failures.push_back(std::format("{} dpi offset {:.1f} px: the content differs from the content at 11 px ({} px)", dpi, fraction, a));
+            if (b != 0u)
+                failures.push_back(std::format("{} dpi offset {:.1f} px: the ComboBox popup differs from the popup at 11 px ({} px)", dpi, fraction, b));
+            if (c != 0u)
+                failures.push_back(std::format("{} dpi offset {:.1f} px: the overlay content differs from the overlay at 11 px ({} px)", dpi, fraction, c));
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.13 " << failure << '\n';
+    Check(failures.empty(), "W5.13: a ScrollPanel between device pixels draws its content, its popups and its overlay content at the rounded offset");
+    std::cout << "PASS W5.13 a ScrollPanel between device pixels draws its content, its popups and its overlay content at the rounded offset\n";
+}
+
+// A ScrollPanel inside a scrolled ScrollPanel, and inside a Panel translated by 3 device pixels: the inner content is rigid,
+// moved by the sum of the drawn offsets (each on whole device pixels) at 100, 125, 150 and 175%, when either panel scrolls.
+inline void TestNestedScrollPanelsMoveRigidly(GraphicsFixture& gpu)
+{
+    using namespace ScrollDevicePixels;
+    std::vector<std::string> failures;
+    for (const UINT dpi : {96u, 120u, 144u, 168u})
+    {
+        const float scale = static_cast<float>(dpi) / 96.0f;
+        auto scene        = MakeScene(gpu, dpi);
+        auto root         = std::make_unique<DxUi::Panel>();
+        auto* holder      = root->AddChild<DxUi::Panel>();
+        holder->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 460.0f));
+        auto* outer = holder->AddChild<DxUi::ScrollPanel>();
+        outer->SetInternalScrollbarEnabled(false);
+        outer->SetBounds(D2D1::RectF(0.0f, 0.0f, 640.0f, 460.0f));
+        auto* inner = outer->AddChild<DxUi::ScrollPanel>();
+        inner->SetInternalScrollbarEnabled(false);
+        inner->SetBounds(D2D1::RectF(20.0f, 100.0f, 420.0f, 400.0f));
+        inner->AddChild<DxUi::Button>(L"Inner content gyp")->SetBounds(D2D1::RectF(40.0f, 150.0f, 240.0f, 182.0f));
+        inner->AddChild<DxUi::Label>(L"Inner label: Hamburgefonstiv")->SetBounds(D2D1::RectF(40.0f, 200.0f, 400.0f, 224.0f));
+        inner->SetContentHeight(900.0f);
+        outer->SetContentHeight(1200.0f);
+        scene->SetRoot(std::move(root));
+        const auto frame = [&](float outerPx, float innerPx, float holderPx)
+        {
+            outer->SetScrollOffset(outerPx / scale);
+            inner->SetScrollOffset(innerPx / scale);
+            holder->SetRenderTransform(D2D1::Matrix3x2F::Translation(0.0f, holderPx / scale), DxUi::PropertyMotion::Immediate);
+            scene->Advance(16u);
+            return scene->Capture(false);
+        };
+        const ParityFrame reference = frame(0.0f, 0.0f, 0.0f);
+        struct Case
+        {
+            float outerPx, innerPx, holderPx;
+            int moved; // device rows the content moves up
+        };
+        for (const Case& c : {Case{10.6f, 0.0f, 0.0f, 11}, Case{0.0f, 7.3f, 0.0f, 7}, Case{10.6f, 7.3f, 0.0f, 18}, Case{10.6f, 7.3f, 3.0f, 15}})
+        {
+            const ParityFrame now = frame(c.outerPx, c.innerPx, c.holderPx);
+            const RECT region     = ToDevice(MovedUp(D2D1::RectF(40.0f, 150.0f, 400.0f, 224.0f), static_cast<float>(c.moved) / scale), scale);
+            const size_t differ   = Differing(now, reference, region, c.moved);
+            std::cout << std::format("W5.13 {} dpi outer {:.1f} px, inner {:.1f} px, ancestor moved down {:.0f} px: {} pixels of the inner content differ "
+                                     "from the unscrolled content moved by {} rows\n",
+                                     dpi,
+                                     c.outerPx,
+                                     c.innerPx,
+                                     c.holderPx,
+                                     differ,
+                                     c.moved);
+            if (differ != 0u)
+                failures.push_back(
+                    std::format("{} dpi outer {:.1f} px, inner {:.1f} px, ancestor {:.0f} px: {} pixels", dpi, c.outerPx, c.innerPx, c.holderPx, differ));
+        }
+    }
+    for (const std::string& failure : failures)
+        std::cerr << "  W5.13 nested " << failure << '\n';
+    Check(failures.empty(), "W5.13: nested ScrollPanels move their inner content rigidly by whole device pixels");
+    std::cout << "PASS W5.13 nested ScrollPanels move their inner content rigidly by whole device pixels\n";
+}
+
+// At 100%, a Button scrolled by 10.6 DIP is drawn from row 89 (the drawn offset is 11) to row 118: a pointer on row 89 (as a
+// window reports it, whole pixels) clicks it and one on row 119 does not; UI Automation reports the drawn rectangle.
+inline void TestScrolledHitAndUiaOnTheDrawnPixels(GraphicsFixture& gpu)
+{
+    EffectsView view(gpu);
+    auto* scroll = view.root->AddChild<DxUi::ScrollPanel>();
+    scroll->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 200.0f));
+    scroll->SetInternalScrollbarEnabled(false);
+    scroll->SetContentHeight(1'000.0f);
+    auto* target = scroll->AddChild<DxUi::Button>(L"Drawn target");
+    target->SetBounds(D2D1::RectF(20.0f, 100.0f, 140.0f, 130.0f));
+    size_t clicks = 0u;
+    target->SetOnClick([&clicks] { ++clicks; });
+    scroll->SetScrollOffset(10.6f);
+    view.Frame();
+    const auto click = [&](float y)
+    {
+        const size_t before = clicks;
+        for (const DxUi::PointerAction action : {DxUi::PointerAction::Move, DxUi::PointerAction::Down, DxUi::PointerAction::Up})
+        {
+            DxUi::PointerEvent event{};
+            event.xPixels = 60.0f;
+            event.yPixels = y;
+            event.action  = action;
+            static_cast<void>(view.view.DispatchPointer(event));
+        }
+        view.Frame();
+        return clicks != before;
+    };
+    const bool firstRow = click(89.0f);
+    const bool rowBelow = click(119.0f);
+    std::cout << "W5.13 a Button scrolled by 10.6 DIP: a pointer on row 89 " << (firstRow ? "clicks" : "misses") << " it, on row 119 "
+              << (rowBelow ? "clicks" : "misses") << " it\n";
+    Check(firstRow, "W5.13: a pointer on a scrolled Button's first drawn row clicks it");
+    Check(! rowBelow, "W5.13: a pointer on the row below a scrolled Button's last drawn row does not click it");
+    AccessibilityBuildCost::Client client(view.view, 0x5313u, kWidth, kHeight);
+    static_cast<void>(client.Publish());
+    std::wstring name;
+    const std::optional<UiaRect> bounds = UiaBoundsAt(client.Provider(), D2D1::Point2F(60.0f, 110.0f), name);
+    Check(bounds.has_value(), "W5.13: UI Automation finds the scrolled Button");
+    std::wcout << L"W5.13 UIA bounds of the Button scrolled by 10.6 DIP: " << name << L" " << bounds->left << L"," << bounds->top << L" " << bounds->width
+               << L"x" << bounds->height << L"\n";
+    Check(name == L"Drawn target" && Near(*bounds, 20.0, 89.0, 120.0, 30.0), "W5.13: UI Automation reports a scrolled Button's drawn rectangle");
+    std::cout << "PASS W5.13 hit testing and UI Automation find scrolled content where it is drawn\n";
+}
+
 inline void RunAll(GraphicsFixture& gpu)
 {
     struct Entry
@@ -1374,6 +1679,7 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestHitTestingAndUiaBoundsUnderRotationAndScale", &TestHitTestingAndUiaBoundsUnderRotationAndScale},
         {"TestNoOpAssignmentMakesNoInvalidation", &TestNoOpAssignmentMakesNoInvalidation},
         {"TestReducedMotionLandsAtOnce", &TestReducedMotionLandsAtOnce},
+        {"TestReduceFormFadesOpacityAndLandsGeometry", &TestReduceFormFadesOpacityAndLandsGeometry},
         {"TestRoundedClipGeometryIsKept", &TestRoundedClipGeometryIsKept},
         {"TestUnseenEffectsLand", &TestUnseenEffectsLand},
         {"TestFx5TenAnimatedOpacities", &TestFx5TenAnimatedOpacities},
@@ -1397,6 +1703,10 @@ inline void RunAll(GraphicsFixture& gpu)
         {"TestPointerPositionsUnderEffects", &TestPointerPositionsUnderEffects},
         {"TestAnchorsFollowTheEffects", &TestAnchorsFollowTheEffects},
         {"TestTryMapPointInInvertsMapPointOut", &TestTryMapPointInInvertsMapPointOut},
+        {"TestParityScrollDevicePixels", &TestParityScrollDevicePixels},
+        {"TestScrolledContentDrawnAtTheRoundedOffset", &TestScrolledContentDrawnAtTheRoundedOffset},
+        {"TestNestedScrollPanelsMoveRigidly", &TestNestedScrollPanelsMoveRigidly},
+        {"TestScrolledHitAndUiaOnTheDrawnPixels", &TestScrolledHitAndUiaOnTheDrawnPixels},
     };
     // DXUI_RENDER_EFFECTS_TEST=<name> runs that test alone (with --test-render-effects), to replay one.
     char* only        = nullptr;

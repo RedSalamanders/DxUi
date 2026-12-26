@@ -21,6 +21,7 @@ using DxUi::Detail::LayoutTransitionRecorder;
 
 constexpr MotionPolicy kAnimate{false};
 constexpr MotionPolicy kReduced{true};
+constexpr MotionPolicy kReduce{true, DxUi::MotionMode::Reduce};
 constexpr uint64_t kStartUs = 5'000'000u;
 
 [[nodiscard]] constexpr uint64_t Ms(uint64_t milliseconds) noexcept
@@ -147,6 +148,151 @@ void TestLayoutTransitionReducedMotionLandsAtOnce()
     // A glide in flight when reduced motion turns on lands at the next advance.
     MoveRow(recorder, kStartUs, 28.0f, 112.0f);
     Require(! recorder.Advance(kStartUs + Ms(16), kReduced) && recorder.IsAtRest(), "a glide in flight lands under reduced motion");
+}
+
+void TestLayoutTransitionReduceKeepsOnlyTheFadeOfAnItemThatAppears()
+{
+    // Item 1 moves, item 2 leaves, item 3 appears.
+    const auto change = [](LayoutTransitionRecorder& recorder, uint64_t nowUs, const MotionPolicy& policy)
+    {
+        recorder.BeginChange(nowUs);
+        recorder.RecordBefore(1u, Row(0.0f));
+        recorder.RecordBefore(2u, Row(28.0f));
+        recorder.RecordAfter(1u, Row(56.0f));
+        recorder.RecordAfter(3u, Row(0.0f));
+        recorder.CommitChange(policy);
+    };
+    const uint64_t fadeEndUs = kStartUs + DxUi::Detail::GetMotionSpec(DxUi::Detail::MotionToken::CurveFade).durationUs;
+    {
+        LayoutTransitionRecorder recorder;
+        change(recorder, kStartUs, kReduce);
+        Require(recorder.MovingItemCount() == 1u && recorder.ItemVisual(1u, kStartUs).dy == 0.0f, "Reduce: a moved item is at its layout at once");
+        Require(recorder.Ghosts().empty(), "Reduce: an item that leaves is gone at once");
+        const auto start  = recorder.ItemVisual(3u, kStartUs);
+        const auto middle = recorder.ItemVisual(3u, kStartUs + Ms(70));
+        Require(start.opacity == 0.0f && middle.opacity > 0.0f && middle.opacity < 1.0f, "Reduce: an item that appears fades in");
+        Require(start.scale == 1.0f && middle.scale == 1.0f && middle.dx == 0.0f && middle.dy == 0.0f, "Reduce: it is at its place and size at once");
+        Require(recorder.SettleUs() == fadeEndUs, "Reduce: the change lasts as long as its fade");
+        Require(recorder.NextWake(kStartUs + Ms(70)).kind == DxUi::Detail::MotionWake::Kind::Frame, "Reduce: the fade asks for frames");
+        Require(recorder.Advance(fadeEndUs - 1u, kReduce) && ! recorder.Advance(fadeEndUs, kReduce) && recorder.IsAtRest(),
+                "Reduce: it lands at the fade's end");
+        Require(recorder.NextWake(fadeEndUs).kind == DxUi::Detail::MotionWake::Kind::None, "Reduce: nothing is asked after it");
+        MoveRow(recorder, kStartUs, 28.0f, 112.0f, kReduce);
+        Require(recorder.IsAtRest(), "Reduce: a change that only moves items asks for no frame");
+    }
+    {
+        // The stagger is a delay: it holds a fade back under Reduce too, and an item that landed keeps its step.
+        LayoutTransitionRecorder recorder;
+        LayoutTransitionOptions options{};
+        options.staggerUs = 30'000u;
+        recorder.BeginChange(kStartUs);
+        recorder.RecordBefore(1u, Row(0.0f));
+        recorder.RecordAfter(1u, Row(56.0f));
+        recorder.RecordAfter(3u, Row(0.0f));
+        recorder.CommitChange(kReduce, options);
+        Require(recorder.ItemVisual(1u, kStartUs).dy == 0.0f && recorder.ItemVisual(3u, kStartUs + Ms(30)).opacity == 0.0f &&
+                    recorder.ItemVisual(3u, kStartUs + Ms(60)).opacity > 0.0f && recorder.SettleUs() == fadeEndUs + Ms(30),
+                "Reduce: the stagger delays a fade by the items before it");
+    }
+    {
+        // Full to Reduce in mid-motion, a band beside the items.
+        LayoutTransitionRecorder recorder;
+        change(recorder, kStartUs, kAnimate);
+        static_cast<void>(recorder.ChangeBands(LayoutBandChange{3u, 2u, 0u, 56.0f, false}, kStartUs, kAnimate));
+        const uint64_t at = kStartUs + Ms(48);
+        const auto before = recorder.ItemVisual(3u, at);
+        Require(before.scale < 1.0f && recorder.ItemVisual(1u, at).dy != 0.0f && recorder.Ghosts().size() == 1u, "full motion is in flight at the turn");
+        Require(recorder.Advance(at, kReduce), "the turn to Reduce keeps a fade in flight");
+        const auto after = recorder.ItemVisual(3u, at);
+        Require(after.opacity == before.opacity && after.scale == 1.0f, "the fade goes on from its opacity, at the item's size");
+        Require(recorder.ItemVisual(1u, at).dy == 0.0f && recorder.Ghosts().empty() && recorder.BandCount() == 0u, "the turn lands what moves");
+        Require(recorder.SettleUs() == fadeEndUs, "the turn leaves the fade's end as the settle instant");
+        // Reduce to Full: the fade goes on; a change under Full neither resizes it nor restarts it, and the next one after it grows.
+        Require(recorder.Advance(at, kAnimate) && recorder.ItemVisual(3u, at).scale == 1.0f, "the turn to full motion changes no fade in flight");
+        recorder.BeginChange(at);
+        recorder.RecordBefore(3u, Row(0.0f));
+        recorder.RecordAfter(3u, Row(28.0f));
+        recorder.CommitChange(kAnimate);
+        const auto retargeted = recorder.ItemVisual(3u, at);
+        Require(retargeted.scale == 1.0f && retargeted.opacity == before.opacity && retargeted.dy == -28.0f,
+                "a change under full motion keeps the size it has");
+        recorder.Land();
+        change(recorder, kStartUs + Ms(1000), kAnimate);
+        Require(recorder.ItemVisual(3u, kStartUs + Ms(1000)).scale < 1.0f, "once the fade landed an item grows in again");
+    }
+    {
+        // Full to Reduce with no Advance before the next change: an item that moves at a velocity is at its new layout.
+        LayoutTransitionRecorder recorder;
+        change(recorder, kStartUs, kAnimate);
+        const uint64_t at = kStartUs + Ms(48);
+        const auto before = recorder.ItemVisual(3u, at);
+        Require(recorder.ItemVisual(1u, at).velocityY != 0.0f, "an item moves when the theme turns");
+        recorder.BeginChange(at);
+        recorder.RecordBefore(1u, Row(56.0f));
+        recorder.RecordBefore(3u, Row(0.0f));
+        recorder.RecordAfter(1u, Row(84.0f));
+        recorder.RecordAfter(3u, Row(0.0f));
+        recorder.CommitChange(kReduce);
+        const auto moved = recorder.ItemVisual(1u, at);
+        const auto after = recorder.ItemVisual(3u, at);
+        Require(moved.dy == 0.0f && moved.velocityY == 0.0f && recorder.Ghosts().empty(), "a change under Reduce lands what moved at a velocity");
+        Require(after.opacity == before.opacity && after.scale == 1.0f && recorder.SettleUs() == fadeEndUs, "that change leaves the fade its end");
+    }
+    {
+        LayoutTransitionRecorder recorder;
+        change(recorder, kStartUs, kReduce);
+        Require(! recorder.Advance(kStartUs + Ms(16), kReduced) && recorder.IsAtRest(), "the turn from Reduce to Remove lands the fade");
+        change(recorder, kStartUs, kAnimate);
+        Require(! recorder.Advance(kStartUs + Ms(200), kReduce) && recorder.IsAtRest(), "the turn to Reduce lands a glide with no fade left");
+    }
+}
+
+// An item fades in under Reduce, at its size; the theme turns to full motion and, while that fade is in flight, another item leaves:
+// its ghost fades at its size too. A change after the first fade's end and before the ghost's leaves the ghost at the size it has.
+void TestLayoutTransitionGhostKeepsItsSizeAfterReduce()
+{
+    LayoutTransitionRecorder recorder;
+    recorder.BeginChange(kStartUs);
+    recorder.RecordBefore(1u, Row(0.0f));
+    recorder.RecordBefore(2u, Row(28.0f));
+    recorder.RecordAfter(1u, Row(0.0f));
+    recorder.RecordAfter(2u, Row(28.0f));
+    recorder.RecordAfter(3u, Row(56.0f));
+    recorder.CommitChange(kReduce);
+    const uint64_t leavesUs = kStartUs + Ms(70);
+    recorder.BeginChange(leavesUs);
+    recorder.RecordBefore(1u, Row(0.0f));
+    recorder.RecordBefore(2u, Row(28.0f));
+    recorder.RecordBefore(3u, Row(56.0f));
+    recorder.RecordAfter(1u, Row(0.0f));
+    recorder.RecordAfter(3u, Row(56.0f));
+    recorder.CommitChange(kAnimate);
+    Require(recorder.Ghosts().size() == 1u && recorder.GhostVisual(recorder.Ghosts()[0], leavesUs).scale == 1.0f,
+            "an item that leaves during a fade at the items' size keeps its size");
+    const uint64_t thirdUs = kStartUs + Ms(150);
+    Require(recorder.Advance(thirdUs, kAnimate), "the ghost outlasts the first fade");
+    const auto before = recorder.GhostVisual(recorder.Ghosts()[0], thirdUs);
+    Require(recorder.ItemVisual(3u, thirdUs).opacity == 1.0f && before.opacity > 0.0f && before.opacity < 1.0f, "only the ghost is in flight");
+    const auto appear = [&recorder](uint64_t nowUs, uint64_t id)
+    {
+        recorder.BeginChange(nowUs);
+        recorder.RecordBefore(1u, Row(0.0f));
+        recorder.RecordBefore(3u, Row(56.0f));
+        recorder.RecordAfter(1u, Row(0.0f));
+        recorder.RecordAfter(3u, Row(56.0f));
+        recorder.RecordAfter(id, Row(84.0f));
+        recorder.CommitChange(kAnimate);
+    };
+    appear(thirdUs, 4u);
+    Require(recorder.Ghosts().size() == 1u, "the ghost goes on through the third change");
+    const auto after = recorder.GhostVisual(recorder.Ghosts()[0], thirdUs);
+    Require(after.opacity == before.opacity && after.scale == before.scale, "a ghost in flight does not change its size at a later change");
+    Require(recorder.ItemVisual(4u, thirdUs).scale == 1.0f, "an item added while it fades is at its size too");
+    // Once nothing that fades at its size is in flight, items grow again.
+    const uint64_t laterUs = kStartUs + Ms(1000);
+    Require(! recorder.Advance(laterUs, kAnimate), "every fade landed");
+    appear(laterUs, 5u);
+    Require(recorder.ItemVisual(5u, laterUs).scale < 1.0f, "once the last of these fades landed an item grows in again");
 }
 
 void TestLayoutTransitionBuffersAreReused()

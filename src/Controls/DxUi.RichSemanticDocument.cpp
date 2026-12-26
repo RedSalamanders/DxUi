@@ -1766,7 +1766,10 @@ struct SemanticBuilder::Preparation
                          SoftBreakPolicy softBreakPolicyValue,
                          std::shared_ptr<const PaperHeading> paperHeadingValue,
                          std::shared_ptr<const SemanticDocument> previousPublication)
-        : document(new SemanticDocument(std::move(syntax))),
+        : figures(0u),
+          cited(0u),
+          footerBefore(0u),
+          document(new SemanticDocument(std::move(syntax))),
           visits(0u),
           stages(0u),
           placements(0u),
@@ -1802,7 +1805,7 @@ struct SemanticBuilder::Preparation
             footerOrder.resize(count);
             if (paperHeading)
             {
-                std::vector<std::size_t> headings;
+                std::vector<std::size_t> headings(0u);
                 const auto nodes = document->_syntax->Nodes();
                 for (auto node = nodes[0].firstChild; node != MarkdownNoNode; node = nodes[node].nextSibling)
                     if (nodes[node].block.heading > 0u && nodes[node].block.heading <= 2u)
@@ -1903,74 +1906,56 @@ struct SemanticBuilder::Preparation
         return paperHeading->citationStyle == PaperCitationStyle::Ieee ? L"[" + number + L"]" : L"(" + number + L")";
     }
 
-    void PaperText(const Detail::SemanticValue& value, const Visit& visit, std::size_t parent, unsigned flags)
+    // Writes the citation or figure reference that starts at a unit of the text and returns its end; returns the unit
+    // itself, with nothing written, where none starts.
+    std::size_t PaperToken(const Detail::SemanticValue& value, std::size_t index, std::size_t parent, unsigned flags, unsigned heading)
     {
         const std::wstring_view text(value.text);
-        const auto sourceText = document->_syntax->Source();
-        for (std::size_t index = 0u; index < text.size();)
+        const auto tail      = text.substr(index);
+        const bool figure    = tail.starts_with(L"\\ref:{");
+        const bool bracketed = tail.starts_with(L"[@");
+        const auto origin    = value.units[index].source.first;
+        const auto preceding = index ? text[index - 1u] : origin ? document->_syntax->Source()[origin - 1u] : L'\0';
+        const bool citation  = bracketed || (tail.front() == L'@' && ! PaperKeyUnit(preceding) && preceding != L'\\' && preceding != L'[');
+        if (! figure && ! citation)
+            return index;
+        const auto first = index + (figure ? 6u : bracketed ? 2u : 1u);
+        auto last        = first;
+        while (last < text.size() && last - first < 97u && PaperKeyUnit(text[last]))
+            ++last;
+        if (! bracketed && ! figure)
+            while (last > first && text[last - 1u] == L'.')
+                --last;
+        const auto delimiter = figure ? L'}' : L']';
+        if (last == first || last - first > 96u || ((figure || bracketed) && (last == text.size() || text[last] != delimiter)))
+            return index;
+        const auto end = last + (figure || bracketed ? 1u : 0u);
+        const auto key = text.substr(first, last - first);
+        for (auto cursor = index; cursor < end; ++cursor)
         {
-            const auto tail      = text.substr(index);
-            const bool figure    = tail.starts_with(L"\\ref:{");
-            const bool bracketed = tail.starts_with(L"[@");
-            const auto origin    = value.units[index].source.first;
-            const auto preceding = index ? text[index - 1u] : origin ? sourceText[origin - 1u] : L'\0';
-            const bool citation  = bracketed || (tail.front() == L'@' && ! PaperKeyUnit(preceding) && preceding != L'\\' && preceding != L'[');
-            if (figure || citation)
-            {
-                const auto first = index + (figure ? 6u : bracketed ? 2u : 1u);
-                auto last        = first;
-                while (last < text.size() && last - first < 97u && PaperKeyUnit(text[last]))
-                    ++last;
-                if (! bracketed && ! figure)
-                    while (last > first && text[last - 1u] == L'.')
-                        --last;
-                const auto delimiter = figure ? L'}' : L']';
-                if (last > first && last - first <= 96u && (! (figure || bracketed) || (last < text.size() && text[last] == delimiter)))
-                {
-                    const auto end = last + (figure || bracketed ? 1u : 0u);
-                    const auto key = text.substr(first, last - first);
-                    bool exact     = true;
-                    for (auto cursor = index; cursor < end; ++cursor)
-                    {
-                        const auto& unit = value.units[cursor];
-                        exact            = exact && ! unit.generated && ! unit.transformed &&
-                                           unit.source == MarkdownRange{origin + cursor - index, origin + cursor - index + 1u};
-                    }
-                    if (exact)
-                    {
-                        const MarkdownRange source{origin, origin + end - index};
-                        if (const auto* target = figure ? FindFigure(key) : nullptr)
-                        {
-                            const auto element = Element(SemanticRole::Link, source, parent);
-                            if (element == MarkdownNoNode)
-                                return;
-                            PushNavigation({element, target->source});
-                            const auto label = L"Figure " + Number(target->number);
-                            output.Emit(label, source, DisplaySpanKind::Transformed, flags | Link, visit.heading);
-                            ElementAt(element).name.assign(label);
-                            ElementAt(element).display.last = output.Size();
-                            index                           = end;
-                            continue;
-                        }
-                        if (const auto* record = ! figure ? FindReference(key) : nullptr)
-                        {
-                            output.Emit(DescribeCitation(*record, bracketed), source, DisplaySpanKind::Transformed, flags, visit.heading);
-                            index = end;
-                            continue;
-                        }
-                    }
-                }
-            }
-            const auto& unit = value.units[index];
-            output.Emit(text.substr(index, 1u),
-                        unit.source,
-                        unit.generated     ? DisplaySpanKind::Generated
-                        : unit.transformed ? DisplaySpanKind::Transformed
-                                           : DisplaySpanKind::Source,
-                        flags,
-                        visit.heading);
-            ++index;
+            const auto& unit = value.units[cursor];
+            if (unit.generated || unit.transformed || unit.source != MarkdownRange{origin + cursor - index, origin + cursor - index + 1u})
+                return index;
         }
+        const MarkdownRange source{origin, origin + end - index};
+        if (figure)
+        {
+            const auto* target = FindFigure(key);
+            const auto element = target ? Element(SemanticRole::Link, source, parent) : MarkdownNoNode;
+            if (element == MarkdownNoNode)
+                return index;
+            PushNavigation({element, target->source});
+            const auto label = L"Figure " + Number(target->number);
+            output.Emit(label, source, DisplaySpanKind::Transformed, flags | Link, heading);
+            ElementAt(element).name.assign(label);
+            ElementAt(element).display.last = output.Size();
+            return end;
+        }
+        const auto* record = FindReference(key);
+        if (! record)
+            return index;
+        output.Emit(DescribeCitation(*record, bracketed), source, DisplaySpanKind::Transformed, flags, heading);
+        return end;
     }
 
     void ContinuePaperText(const MarkdownInline& node, Detail::SemanticValue& value)
@@ -2333,6 +2318,7 @@ struct SemanticBuilder::Preparation
         std::size_t parent{}, cursor{};
         unsigned flags{}, heading{};
         bool longWord{};
+        bool paper{}; // Citations and figure references are matched too: no character that starts one belongs to a word.
     };
     std::unique_ptr<AbbreviationWork> abbreviationWork;
     std::size_t abbreviationCursor = 1u;
@@ -3013,6 +2999,12 @@ struct SemanticBuilder::Preparation
             }
             if (! AbbreviationCharacter(value.text[first]))
             {
+                if (const auto end = work.paper ? PaperToken(value, first, work.parent, work.flags, work.heading) : first; end != first)
+                {
+                    work.cursor = end;
+                    budget -= (std::min)(budget, end - first);
+                    continue;
+                }
                 emitUnit(first);
                 ++work.cursor;
                 --budget;
@@ -3822,14 +3814,11 @@ struct SemanticBuilder::Preparation
                 value.units.swap(clipped.units);
             }
             const auto valueFlags = flags | ((node.kind == MarkdownInlineKind::Code || node.kind == MarkdownInlineKind::Html) ? Code : 0u);
-            if (node.kind == MarkdownInlineKind::Text && paperHeading && (paperHeading->references || ! figures.empty()) && (flags & (Code | Link)) == 0u &&
-                value.text.find_first_of(L"[@\\") != value.text.npos)
-            {
-                if (visit.clipLast == MarkdownNoNode)
-                    ContinuePaperText(node, value);
-                PaperText(value, visit, parent, valueFlags);
-            }
-            else if (node.kind == MarkdownInlineKind::Text && ! abbreviations.empty())
+            const bool paper      = node.kind == MarkdownInlineKind::Text && paperHeading && (paperHeading->references || ! figures.empty()) &&
+                                    (flags & (Code | Link)) == 0u && value.text.find_first_of(L"[@\\") != value.text.npos;
+            if (paper && visit.clipLast == MarkdownNoNode)
+                ContinuePaperText(node, value);
+            if (paper || (node.kind == MarkdownInlineKind::Text && ! abbreviations.empty()))
             {
                 auto work = std::make_unique<AbbreviationWork>();
                 work->value.text.swap(value.text);
@@ -3837,6 +3826,7 @@ struct SemanticBuilder::Preparation
                 work->parent     = parent;
                 work->flags      = valueFlags;
                 work->heading    = visit.heading;
+                work->paper      = paper;
                 abbreviationWork = std::move(work);
             }
             else

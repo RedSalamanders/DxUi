@@ -289,6 +289,9 @@ snapshot, delta and receipt.
   `Draw…`, `Fill…`, `Clear` and `BlendImage` call DxUi makes on a device context). Only the counting wrappers below
   increment it, so it is populated only where a test executable installs them and is 0 everywhere else, shipping builds
   included. `shadowPasses` counts shadow effect passes drawn for elevated surfaces (popups, cards, dialogs).
+  `styleResolutions` counts the `Button`, `Toggle`, `Checkbox` and `RadioButton` styles resolved from the theme, by
+  whichever control (an `Expander`'s header resolves a `Button` style): a paint resolves none for `motionOffsetPaints`
+  alone.
   `fullVisualPreparations` counts preparation passes that prepared every visible control's visual content rather than
   the pending ones (a resource or typography generation change); `brushEvictions` counts keyed solid brushes a host
   released above its bound and `brushColorReuses` each transition brush served again by `SetColor` instead of created
@@ -471,7 +474,7 @@ snapshot, delta and receipt.
   ([control object allocation](#control-object-allocation)). The [video memory](#video-memory) counters (`W9.2`):
   `swapChainsReleasedUnseen` counts the native swap chains released because their window was minimized or hidden;
   `deviceTrims` counts `IDXGIDevice3::Trim` calls on DxUi's own native device stack; `direct2dClears` counts
-  `ID2D1Device::ClearResources` calls (the native stack's trim and `GraphicsDevice::ClearCachedResources`);
+  `ID2D1Device::ClearResources` calls (`GraphicsDevice::ClearCachedResources`; the native stack's unseen trim makes none);
   `immediateContextFlushes` counts each `Flush` DxUi issues on a D3D11 immediate context it owns (a `ClearState` goes with it,
   except for the `Flush` that submits a released chain's destruction where the trim is skipped). An
   embedded view never adds to `deviceTrims` or `immediateContextFlushes`. `pageSnapshotBytes` counts the pixel bytes of
@@ -1284,8 +1287,10 @@ accepted retention is bounded by the cells on screen, not by the model's size.
 Plan item `W9.4` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)) restates that envelope for
 single-line cells. While it paints, a Grid keeps at most one entry per distinct value its last paint drew (keyed by value,
 format and box, as before). A single-line plain cell draws from the glyph runs captured from its layout and keeps no
-layout ([Grid cell glyph runs](#grid-cell-glyph-runs)). On `FX9` that is 575 B per visible single-line cell at 1280×720
-and 471 B at 1080p and 4K, against 13,091 B and 12,363 B when every cell kept its layout. A cell keeps its layout,
+layout ([Grid cell glyph runs](#grid-cell-glyph-runs)). On `FX9` that was 575 B per visible single-line cell at
+1280×720 and 471 B at 1080p and 4K in the item's receipts, against 13,091 B and 12,363 B when every cell kept its
+layout. Each entry has since gained the count of the units it shaped: 592 B at 1280×720 in the receipts of plan item
+`W10.1` ([receipt](../../Measurements/PerformanceAndMotion_2026-11-13/W10.1/README.md)). A cell keeps its layout,
 about 18 KB, when its capture is refused, when its value is multiline, or when its caption is longer than 4,096 units.
 No layout is kept for hit testing. When the grid is hidden, detached or given another model, it keeps none of these.
 The released entries' run storage goes back to at most 64 spare run objects per Grid, which later captures reuse, so
@@ -2121,6 +2126,17 @@ landing frame repaints the whole view once (the outgoing page leaves the host). 
 lays out the new page's own title (a string new to the host's text table: its layout's glyph runs are captured there, 4
 allocations in Debug); the landing frame, which repaints the `Tree` beside the `PageHost`, allocates nothing.
 
+Under the reduced forms of motion (`Specs/UI/UI_ThemeAndTypography.md`, `ThemePalette::reducedMotionForm`), `FX11`'s
+variants `reduce` and `remove` play the same 46 phases on both hosts (plan item `W5.14`). The tests assert, for each phase:
+under both forms every change asks for a frame, paints in its own step and reaches the state it asks for, and nothing is
+painted away from its place (`frame.motionOffsetPaints`). Under `Remove` no phase ticks or asks for a frame after its
+change's own. Under `Reduce` no movement or loop starts, the longest fade is the one the phase owes (140 ms for a page
+change; 220 ms for the colors of the toggle and the checkbox and for the popup's opacity; none for the tree, the slider and
+the scroll), one tick runs at every sample of the fades, the one that lands them included, and no tick or later frame is
+asked outside them. The page change ticks 5, 9, 21 and 34 times at 30, 60, 144 and 240 Hz on the
+window host, and once more on the embedded host, whose timeline starts from idle at the next advance
+(`Specs/Rendering/Rendering_EmbeddedD3D11.md`). Counts read on WARP (Microsoft Basic Render Driver).
+
 - **Budget.** 16 MiB per `PageHost` for both bitmaps together (`kPageSnapshotBudgetBytes` in
   `src/Controls/DxUi.PageTransition.h`, a private constant that the `W9.8` cap replaces). The source is snapshotted first;
   an outgoing page whose bytes would not fit beside it is not snapshotted and is painted live for its transition (at full
@@ -2142,10 +2158,11 @@ allocations in Debug); the landing frame, which repaints the `Tree` beside the `
   (it or an ancestor hidden, or on the page a `PageHost` is changing away from) makes no picture, and a collapse that
   clamps the scroll offset by more than the viewport keeps none (it lands at once). The glide's
   own block is 584 bytes in x64 Release at any model size.
-- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now (0
-  outside a transition); the same bytes and bitmaps are included in `retainedBitmapBytes` and `retainedBitmaps`. The work
-  counter `memory.pageSnapshotBytes` counts the bytes of the snapshots made (native and embedded hosts alike, the `Tree`'s
-  pictures included).
+- **Reporting.** `EmbeddedStatistics::pageSnapshotBytes` is the bytes the view's `PageHost`s and `Tree`s hold now, and
+  those of a `TabControl`'s page change and dragged tab (0 while none of them holds a picture; a `TabControl` that holds
+  both counts two bitmaps); the same bytes and bitmaps are included in
+  `retainedBitmapBytes` and `retainedBitmaps`. The work counter `memory.pageSnapshotBytes` counts the bytes of the
+  snapshots made (native and embedded hosts alike, the `Tree`'s and the `TabControl`'s pictures included).
 - **Lifetime.** The snapshots and their context are released when the transition ends (its last motion lands, or it
   lands at once on a size, DPI, flow direction or device change), when the `PageHost` is hidden (it lands then), when it
   leaves its host, and when the device they were made
@@ -2195,15 +2212,25 @@ What is released when, and what coming back costs (plan item `W9.2`; behaviour i
 | Moment | Released | Coming back |
 | --- | --- | --- |
 | A native window minimized or hidden (a hidden one at the next message it receives after the hide; destroyed while shown, at its detach) | its swap chain (2 x 4 bytes per client pixel: 16,588,800 B at 1080p) and its composition visual's content; the chain's destruction is submitted by a `Flush` of DxUi's own immediate context straight after the release | at the restore or show: one swap-chain creation and a whole frame. A hidden window kept its chain before W9.2, so an application that hides and shows a window often now pays that creation and frame on every show (measured in the receipt) |
-| The last native host of the thread minimized or hidden, or the last one holding a chain closed while another is minimized or hidden | Direct2D's unreferenced cached resources and the driver's trimmable allocations on DxUi's own stack (`ClearResources`, `Trim`) | the Direct2D resources the next frame needs, created again |
+| The last native host of the thread minimized or hidden, or the last one holding a chain closed while another is minimized or hidden | the driver's trimmable allocations on DxUi's own stack (`Trim`); Direct2D's caches stay (no `ClearResources`: on the AMD Radeon measured each one left 2,097,152 B behind; on the NVIDIA RTX 5080 of the same machine it left nothing and returned 262,144 B of the FX13 window's caches) | nothing to create again: the next frame finds Direct2D's caches |
 | A hidden or zero-extent embedded view | its surface (`surfaceBytes` 0) | at the next visible preparation |
 | `GraphicsDevice::ClearCachedResources()` | Direct2D's unreferenced cached resources on DxUi's Direct2D device of the pool | at the next preparation that needs them |
 
 Never touched: the application's device and immediate context (no `Trim`, `ClearState` or `Flush`), a visible native host's
 caches, and what a popup retains (W2.4). A shown idle window is not trimmed: the receipt measures what an idle trim would
 return and what the next frame would then cost. Direct2D's texture caches on a thread's native stack are capped at
-32 MiB, shared by every native host and popup of that thread. The `G13` minimized line (`<= 8 MiB` local video memory)
-is judged on a native window on hardware, and is not met there: a D3D11 device that has presented keeps a driver-dependent
+32 MiB, shared by every native host and popup of that thread. In `CompositionSwapChain` mode the compositor may still
+hold a released chain, so its memory can stay allocated until the window's next show (measured once: 10,485,760 B kept
+by a 1080p window in Release on an AMD Radeon); the mode promises no growth while unseen and, after the show, the
+level before the first hide plus a one-time step ([contract](../Rendering/Rendering_Win32Host.md#video-memory)). On that
+Radeon every `ID2D1Device::ClearResources` of the native stack followed by a shown frame left 2,097,152 B on the device
+until the device was released (held below the Direct3D 11 runtime: no live object count grows), so repeated hides or
+minimizes added up in both modes while the trim made that call; it no longer does, and gives up what the clear returned
+while unseen (on that Radeon 2,883,584 B on a 1080p scene that fills Direct2D's caches, nothing measurable on FX13). On
+the NVIDIA RTX 5080 of the same machine, the default adapter there since 20 December 2026, that clear left no growth over
+20 spells in either mode, and what it returned while unseen on the 1080p FX13 window is 262,144 B (9,478,144 B held
+without it, 9,216,000 B with it, the closed window's level). The `G13` minimized line (`<= 8 MiB` local video memory) is judged on a native window on hardware, in
+`HwndSwapChain` and in `CompositionSwapChain` mode (the receipt's 9,150,464 B was read in both), and is not met there: a D3D11 device that has presented keeps a driver-dependent
 floor of local video memory while it lives (on the hardware measured above the line on its own), so a minimized window
 reads above the line although its chain is returned; the numbers are in the receipt. An embedded view's process usage includes the application's own device and
 target, which the line's recorded exceptions name with their numbers
@@ -2292,7 +2319,7 @@ and their counters:
 | Line | Budget | Counter |
 | --- | --- | --- |
 | `idle-private` | idle native window 10 MB private above its device stack at 1080p (the developer's restatement of 2 December 2026, 9 MB from 30 November until then, of the plan's 8 MB above process entry; judged by the `W9.5` window gate on hardware) | private bytes after the last phase minus at process entry, the device stack included; advisory |
-| `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only) |
+| `minimized-video` | 8 MiB video memory when minimized | the process's local video usage, hidden (hardware only); the fixture's view is embedded, so no swap chain mode applies (the native window's reading, and its composition exception, are under [video memory](#video-memory)) |
 | `per-control` | 912 B per control all-in on the `FX12` 10,000-control form (restated on 24 November 2026 from 256 B per simple control) | tracked live bytes after the build per control of the built tree |
 | `per-grid-cell` | 1 KB per visible single-line `Grid` cell | steady-state retained bytes per visible cell after the last phase: the `Grid._cellTextLayouts` registry row plus the layouts the Grids keep times DirectWrite's bytes per layout measured in the same process |
 | `text-history` | 4 MiB text history per editor | `largestTextHistoryBytes` after the last phase (TextField and ComboBox; a fixture whose only editors are RichTextEditors reports "not measured", their piece-shared history having no byte count yet) |

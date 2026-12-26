@@ -1,5 +1,6 @@
 #pragma once
 #include "Configuration.h"
+#include "FrameRuntime.h"
 #include "MarkdownSyntax.h"
 #include "NativeDiagramExport.h"
 #include "PreparedTreeAccessibility.h"
@@ -18,6 +19,8 @@
 #define DXUI_HAS_FAILURE_POLICY 1
 #define DXUI_HAS_RICH_PAPER_LAYOUT 1
 #define DXUI_HAS_MANUSCRIPT_TYPESETTING 1
+// ThemePalette::reducedMotionForm, MotionMode and MotionClass are available.
+#define DXUI_HAS_MOTION_MODES 1
 
 #include <array>
 #include <atomic>
@@ -1055,11 +1058,20 @@ struct ThemePalette
     D2D1_COLOR_F captionClosePressedFill = D2D1::ColorF(0xA32418);
     D2D1_COLOR_F captionCloseText        = D2D1::ColorF(D2D1::ColorF::White);
 
-    // ── Scrolling (last: a field added in the middle breaks positional initialisation) ─────
+    // ── Scrolling ────────────────────────────────────────────────────
     // The depth of the fade a scrolling list (Grid, Tree) paints at its top and bottom edges over content scrolled past them,
     // in the list's background colour (W5.7). 0 paints none. None is painted in High Contrast (highContrast), whatever this
     // depth: the content's edge stays solid.
     float scrollEdgeFadeDip = 16.0f;
+
+    // ── Reduced motion (last: a field added in the middle breaks positional initialisation) ─
+    // What reducedMotion (above) selects when it is true (MakeDefaultThemePalette sets reducedMotion from the system's
+    // "Show animations" setting). Remove, the default, lands every motion at once. Reduce keeps color and opacity
+    // fades, turns a page change into a cross-fade, lands every movement and rests every loop. The checked colors of Toggle,
+    // Checkbox and RadioButton fade while the knob, the dot and the marks land. A child added to a panel whose layout
+    // transition is on fades in at its place, and a removed child is gone at once. Full is read as Remove. Set it each time
+    // the palette is rebuilt, before ControlHost::SetTheme.
+    MotionMode reducedMotionForm = MotionMode::Remove;
 };
 
 struct ButtonVisualStyle
@@ -1535,7 +1547,13 @@ public:
 
     [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept = 0;
     // The rows the Grid wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer comes
-    // later through Grid::NotifyRowStatesChanged with this generation, never from inside this call.
+    // later through Grid::NotifyRowStatesChanged, never from inside this call, with the generation of the Grid's latest
+    // want (Grid::GetRowRequestGeneration(): this generation unless the data changed since). A want is one range in the
+    // model's row order, from the first row in view to the last with one viewport on each side: the rows of a collapsed
+    // group between two groups in view are inside it, so it can be far larger than the view. The Grid does not ask again
+    // for a pending row inside its last want; the model may load a want in the order it likes and answer in several
+    // calls. Only a Grid hidden while in its host sends the empty want: removed from its host, moved or torn down with
+    // it, the Grid calls nothing, and asks again when it is painted in a host.
     virtual void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept = 0;
 };
 
@@ -1677,6 +1695,41 @@ public:
     {
         return {};
     }
+};
+
+// Header capability: ITreeRowAvailability and Tree::NotifyRowStatesChanged (W10.3).
+#define DXUI_HAS_ASYNC_TREE_ROWS 1
+
+// Optional, the Tree's IGridRowAvailability, addressed as ITreeModel addresses rows: by visible index. A Tree model that also
+// derives from this is asked which visible rows it has before their content is read. A row that is not Ready keeps its
+// identity and structure: GetVisibleItem is still called for it, and only its id, parentId, depth, hasChildren and expanded
+// are used; the Tree ignores its text, iconText, badgeText, badgeTone, badgeIsDot and tooltipText (the model may leave them
+// unset) and draws a placeholder instead. Owner thread only. Neither call may block, throw or call back into the Tree. A row
+// reported Ready stays readable until control returns to the application's message loop, or until the model publishes a
+// change. What the Tree does with such a row besides painting it: hit testing, selection, keyboard navigation, focus, expand
+// and collapse, and reorder work as for any row, since its identity is known. Hovering it shows no tooltip; type-ahead skips
+// it without reading it; GetItemLayoutMetrics gives the metrics of a row with no icon and no badge. UI Automation names it,
+// and gives its ItemStatus, by the Tree's pending-state text (its failed-state text for a Failed row), and announces only the
+// focused row's changes of state, by its Name change alone. A node whose children are not there yet is the model's to
+// show: it publishes one child row of its own, reports it Pending, and replaces it when the children arrive; the Tree invents
+// no row. With prepared accessibility rows (ITreeModel::CapturePreparedAccessibilityRows) UI Automation reads that source
+// alone: the Tree adds no state text to it and raises no such Name change. Such a model writes each row's state into its
+// prepared rows (the row's text, or its badgeText, read as the ItemStatus) and replaces the source when a state changes.
+class ITreeRowAvailability
+{
+public:
+    ITreeRowAvailability()                                       = default;
+    ITreeRowAvailability(const ITreeRowAvailability&)            = default;
+    ITreeRowAvailability& operator=(const ITreeRowAvailability&) = default;
+    virtual ~ITreeRowAvailability()                              = default;
+
+    [[nodiscard]] virtual ModelRowRun GetRowRun(size_t firstVisibleIndex, size_t maxCount) const noexcept = 0;
+    // The visible rows the Tree wants now, in place of every earlier want; count 0 wants nothing. Returns at once; the answer
+    // comes later through Tree::NotifyRowStatesChanged, never from inside this call, with the generation of the Tree's
+    // latest want (Tree::GetRowRequestGeneration(): this generation unless the data changed since). Only a Tree hidden
+    // while in its host sends the empty want: removed from its host, moved or torn down with it, the Tree calls nothing,
+    // and asks again when it is painted in a host.
+    virtual void RequestRows(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept = 0;
 };
 
 enum class TreeDropPlace : uint8_t
@@ -1974,7 +2027,7 @@ struct PaintOverhang final
 
 // How a render-effect assignment (Control::SetRenderTransform, SetOpacity, SetClip) reaches its value: at once, or moved there
 // by one of the design system's motion tokens (Specs/DesignSystem/tokens.json, "motion"; UI_ControlsAndLayout.md, "Render
-// effects"). Under reduced motion every token lands at once.
+// effects"). Under reduced motion every token lands at once, except that under MotionMode::Reduce the opacity still fades.
 enum class PropertyMotion : uint8_t
 {
     Immediate,
@@ -2460,6 +2513,7 @@ enum class AccessibilityControlKind : uint8_t
     Tree,
     Grid,
     Splitter,
+    Expander,
 };
 // A storage-free member of a library control class whose constructor is defaulted or defined elsewhere, which records that
 // class's kind when the object is built (after its bases, so a derived class's kind wins).
@@ -2512,7 +2566,7 @@ public:
         }
         _children.push_back(std::move(child));
         InvalidateMeasure();
-        return raw;
+        return ownerLifetime.expired() || childLifetime.expired() ? nullptr : raw;
     }
 
     virtual void ClearChildren() noexcept;
@@ -2634,20 +2688,14 @@ protected:
 
 private:
     friend class ControlHost;
-    struct TransitionState final
-    {
-        bool active                = false;
-        bool hasConnectedAnimation = false;
-        uint64_t startTickMs       = 0u;
-        float linearProgress       = 1.0f;
-        // Keep test-only transition state in the layout for all builds so
-        // DxUi static-library consumers cannot diverge on PageHost storage.
-        bool debugFrozen          = false;
-        float debugFrozenProgress = 1.0f;
-    };
 
     void SyncChildBounds() noexcept;
+    // Puts every control of the pages it holds on its own host, after a page change that was refused while one was being detached.
+    void AttachPagesWhole() noexcept;
     [[nodiscard]] bool FinishTransition() noexcept;
+    // W5.4 slice two: whether a transition runs, and its end, are kept with its motions in the motion core
+    // (src/Controls/DxUi.PageTransition.cpp), which owns its start, progress and frozen diagnostics progress.
+    void DeactivateTransition() noexcept;
     [[nodiscard]] PageHostDebugState ResolveDebugState(const ThemePalette& theme, uint64_t nowTickMs) const noexcept;
     // W5.6 (src/Controls/DxUi.PageTransition.cpp): the motions of a transition that starts now, the frame drawn from them, the
     // snapshots it draws from and the end of a transition that can no longer be drawn from them (size, DPI, device, detach).
@@ -2676,7 +2724,6 @@ private:
     friend struct RetainedCacheAccess;
     friend struct PageTransitionAccess;
     bool _childBoundsPending = false;
-    TransitionState _transition;
     std::unique_ptr<Detail::PageTransitionState, Detail::PageTransitionStateDeleter> _transitionState;
 };
 
@@ -2922,7 +2969,7 @@ private:
         Focus,
         Press,
         Disclosure,
-        Checked,       // the Toggle knob and track; the RadioButton dot; the Checkbox indicator fill (checked or indeterminate)
+        Checked,       // the Toggle knob and track; the RadioButton dot and circle; the Checkbox indicator fill (checked or indeterminate)
         Indeterminate, // the Checkbox dash
         Mark,          // the Checkbox check mark (checked and not indeterminate)
         Count,
@@ -2942,6 +2989,11 @@ private:
     // Moves the field toward `on` (1) or off (0) under its token, routing `affects`: at once with no motion without a host or
     // on a hidden or disabled control.
     void MoveMotion(MotionField field, bool on, Affects affects) noexcept;
+    // Whether the checked change in flight is the fade of its colors alone (W5.14): it started under MotionMode::Reduce, on
+    // spring.micro in place of spring.control.
+    [[nodiscard]] bool CheckedFades() const noexcept;
+    // The checked progress a place or a size reads (the Toggle's knob, the RadioButton's dot): its end during such a fade.
+    [[nodiscard]] float CheckedPlaceProgress(const ControlHost& host) const noexcept;
     // The field at `on` at once, with no motion and no routing (a state set up, not changed).
     void SnapMotion(MotionField field, bool on) noexcept;
     // The Debug…AnimationProgress readers: the field at its last Tick.
@@ -3133,6 +3185,7 @@ class RadioButtons final : public Panel
 public:
     RadioButtons() = default;
 
+    // Null when application code run by the call destroys the group or the item, as Panel::AddChild.
     RadioButton* AddItem(std::wstring text);
     void SetSelectedIndex(int index) noexcept;
     [[nodiscard]] int GetSelectedIndex() const noexcept;
@@ -3574,9 +3627,12 @@ private:
     [[nodiscard]] float MotionValueOf(MotionField field) const noexcept;
     // A field's value at its last Tick, as the Debug… readers report it (the start before any Tick), as Button's do.
     [[nodiscard]] float DebugMotionValueOf(MotionField field) const noexcept;
+    // The Thumb level the thumb's diameter and the touch halo's size are drawn at: its target where the motion
+    // policy refuses movements (under MotionMode::Reduce only the colors of the level fade, W5.14), else its value.
+    [[nodiscard]] float ThumbSizeLevel() const noexcept;
     // Moves the Thumb field to the level `target`, or the Focus field to 1 or 0, under spring.micro: at once with no motion
-    // without a host, before the first paint on it, on a hidden or disabled slider, under reduced motion, and for focus in High
-    // Contrast.
+    // without a host, before the first paint on it, on a hidden or disabled slider, under MotionMode::Remove, and in High
+    // Contrast for focus and, under MotionMode::Reduce, for the thumb.
     void MoveMotion(MotionField field, float target) noexcept;
     // Every field on the slider's state at once (a cancelled or disabled slider); its next tick releases the block.
     void SnapMotion() noexcept;
@@ -3637,6 +3693,7 @@ class Toolbar final : public Panel
 public:
     Toolbar() = default;
 
+    // Null when application code run by the call destroys the toolbar or the button, as Panel::AddChild.
     Button* AddButton(std::wstring tooltip, std::wstring iconGlyph);
     Toggle* AddToggleButton(std::wstring tooltip, std::wstring iconGlyph);
     void AddSeparator();
@@ -3677,6 +3734,7 @@ public:
     [[nodiscard]] bool TryGetItemScreenRect(const ControlHost& host, size_t index, RECT& rectPx) const noexcept;
 
     void Paint(ControlHost& host) const override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     bool OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers) override;
     bool OnMouseLeave(ControlHost& host) override;
     bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
@@ -3692,6 +3750,9 @@ protected:
     void OnHostDpiChanged(ControlHost& host) noexcept override;
     void OnFocusChanged(ControlHost& host, bool focused) override;
     void OnCaptureLost(ControlHost& host) override;
+    // Nothing keeps moving on a hidden or disabled bar (W5.4): the item highlight lands.
+    void OnHidden() noexcept override;
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
     struct MenuBarLayoutCache
@@ -3725,7 +3786,21 @@ private:
     std::optional<size_t> _hoveredIndex;
     std::optional<size_t> _selectedIndex;
     std::optional<size_t> _pressedIndex;
+    // The item highlight the last change left (W5.4): the highlighted item (SIZE_MAX: none) and whether it shows pressed. A
+    // change moves the highlight from this look to the new one (SyncHighlightMotion).
+    size_t _highlightRestIndex           = (std::numeric_limits<size_t>::max)();
+    bool _highlightRestPressed           = false;
     bool _retainSelectedIndexOnFocusLost = false;
+    // Motion (W5.4): the item highlight under spring.micro, defined in src/Controls/DxUi.Controls.cpp. Allocated by the first
+    // change that moves on a host; released once every field rests.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    void SyncHighlightMotion() noexcept;
+    void LandHighlightMotion() noexcept;
     mutable MenuBarLayoutCache _menuBarLayoutCache;
     friend struct RetainedCacheAccess;
 };
@@ -3755,7 +3830,10 @@ public:
 
     template <typename TControl, typename... TArgs> TControl* AddTab(std::wstring title, TArgs&&... args)
     {
-        CancelTabReorderDrag(GetHost()); // W5.9: a tab added ends a reorder drag
+        if (! CancelTabReorderDrag(GetHost())) // W5.9: a tab added ends a reorder drag
+        {
+            return nullptr;
+        }
         const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
         auto* child                            = AddChild<TControl>(std::forward<TArgs>(args)...);
         if (ownerLifetime.expired() || ! child)
@@ -3789,6 +3867,8 @@ public:
     [[nodiscard]] bool IsTabClosable(size_t index) const noexcept;
     void SetTabVisible(size_t index, bool visible) noexcept;
     [[nodiscard]] bool IsTabVisible(size_t index) const noexcept;
+    // Lets the user reorder tabs: by a pointer drag, and with Ctrl+Shift+Left and Right, which move the selected tab one
+    // visible place (mirrored in right-to-left, no wrap). Each drop or press calls SetOnTabReordered once.
     void SetTabReorderingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsTabReorderingEnabled() const noexcept;
     [[nodiscard]] size_t GetTabCount() const noexcept;
@@ -3802,7 +3882,9 @@ public:
     void SetOnTabClosed(std::function<void(size_t)> onTabClosed);
     // Called once per tab drag, at the drop (W5.9), with the dragged tab's index before the drag and its index after the
     // move; not called when the tab is dropped where it started or the drag is cancelled (Escape, a lost capture, a change of
-    // the tabs or of the control). The order, the pages and the selection are already committed when it runs.
+    // the tabs or of the control). The order, the pages and the selection are already committed when it runs. While reordering
+    // is enabled a press on a tab is a drag that has not started: a tab added, removed, hidden, shown, retitled or made closable or not
+    // during it ends it; a new tooltip or a selection set by the application does not.
     void SetOnTabReordered(std::function<void(size_t, size_t)> onTabReordered);
 
     void Paint(ControlHost& host) const override;
@@ -3841,6 +3923,12 @@ public:
     [[nodiscard]] D2D1_RECT_F DebugGetForwardButtonRect() const noexcept;
     // The selected tab chrome's rectangle as Paint draws it now (W5.4: it moves between tabs); empty with no selection.
     [[nodiscard]] D2D1_RECT_F DebugGetSelectionIndicatorRect() const noexcept;
+    // A tab's rectangle as Paint draws it now: its place at rest (DebugGetTabRect) moved by its reorder glide (W5.5) at the
+    // host's animation clock, before the paint snaps the move to whole device pixels.
+    [[nodiscard]] D2D1_RECT_F DebugGetDrawnTabRect(size_t index) const noexcept;
+    // Whether the tab control holds reorder glide state (W5.5): from a reorder drag's start until the drag ends and every tab
+    // it moved has landed.
+    [[nodiscard]] bool DebugHoldsReorderGlide() const noexcept;
 #endif
 
 protected:
@@ -3927,6 +4015,8 @@ private:
     [[nodiscard]] D2D1_RECT_F GetBackButtonRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetForwardButtonRect() const noexcept;
     [[nodiscard]] D2D1_RECT_F GetTabRect(size_t index) const noexcept;
+    // W5.9: tab `index` at rest as the strip shows it while tab `dragged` is in slot `target` (no drag: the cached rectangle).
+    [[nodiscard]] D2D1_RECT_F GetTabRectForSlot(size_t index, std::optional<size_t> dragged, size_t target) const noexcept;
     [[nodiscard]] D2D1_RECT_F GetCloseButtonRect(size_t index) const noexcept;
     [[nodiscard]] bool IsCloseButtonVisible(size_t index) const noexcept;
     [[nodiscard]] HeaderHitInfo HitTestHeader(D2D1_POINT_2F point) const noexcept;
@@ -3937,14 +4027,76 @@ private:
     void ReorderTab(size_t fromIndex, size_t toIndex) noexcept;
     void UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept;
     // W5.9: the drop of a reorder drag: one ReorderTab, one SyncLayout and one onTabReordered(fromIndex, final index).
-    void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept;
+    // A move by key is the same drop with `byKey`: its tabs glide from their places, where a drag's already stand in theirs, or
+    // land at once when the strip scrolls to show the moved tab.
+    void DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool byKey) noexcept;
+    // Ctrl+Shift+Left or Right: the selected tab to the place of the nearest visible tab after (`later`) or before it.
+    void MoveSelectedTabByKey(ControlHost& host, bool later) noexcept;
+    // After a move by key: a hovered place is the tab now under the resting mouse, or keeps its index when the host knows none.
+    void ResolveHoverAfterMove(const ControlHost& host) noexcept;
+    // Sizes the glide and takes each resting tab's place, before a move by key changes the model.
+    void HoldReorderGlidePlaces() noexcept;
+    // Tab `index` as drawn: its place at rest moved by its glide (in whole device pixels when `pixelScale`).
+    [[nodiscard]] D2D1_RECT_F GetDrawnTabRect(size_t index, float pixelScale) const noexcept;
+    // Whether a tab of the strip glides now.
+    [[nodiscard]] bool IsReorderGlideInFlight() const noexcept;
     // W5.9: repaints the header strip alone (with its attach fill and focus-ring reach), declared, never the page.
-    void InvalidateHeaderBand(ControlHost& host) noexcept;
+    void InvalidateHeaderBand(ControlHost& host) const noexcept;
     // W5.9: the auto-scroll of a reorder drag whose pointer rests at `x`: the signed change of the header scroll offset per
     // second (0 outside the edge zones or when the strip does not overflow).
     [[nodiscard]] float GetDragAutoScrollSpeed(float x) const noexcept;
     // W5.9: one auto-scroll step of a reorder drag on the animation clock; true while it goes on.
     [[nodiscard]] bool TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // The reorder glide (W5.5; defined in DxUi.Controls.cpp, held in the motion block): each tab a drag's slot passes glides
+    // from where the strip drew it to its place at rest under spring.spatial. Drawn only: hit testing, the slot arithmetic and
+    // UI Automation read the places at rest.
+    // Sized to the tabs at a reorder drag's start (the one allocation of a drag), so no later move or frame allocates.
+    void ReserveReorderGlide() noexcept;
+    // Glides every visible tab but the dragged one from its place at rest with `dragged` in slot `fromTarget` to its place with
+    // `toDragged` in slot `toTarget` (no `toDragged`: the order of the model, a cancelled drag); the dragged tab goes at once.
+    // `held`: a resting tab starts from the place its field holds (a move by key), not from its place with `dragged` in `fromTarget`.
+    void GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget, bool held = false) noexcept;
+    // Lands every tab at its place at rest at once and drops the glide state: a change of the tabs, the control or the DPI.
+    void LandReorderGlide() noexcept;
+    // After a drag ended: drops the glide state when no tab moves, and asks the tick that releases the motion block.
+    void EndReorderGlideDrag() noexcept;
+    // The drawn offset of tab `index` from its place at rest, in DIPs along the strip (0 at rest).
+    [[nodiscard]] float GetReorderGlideOffsetDip(size_t index) const noexcept;
+    // One glide frame on the animation clock: repaints the header band, lands what has arrived; true while a tab moves.
+    [[nodiscard]] bool TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // The dragged tab's picture (defined in DxUi.Controls.cpp): an opaque copy of the tab as the strip draws it, with the popup
+    // shadow in the same bitmap. It is held in the motion block from the drag's start to its end, and after a drop or a cancel
+    // until it has travelled to the tab's slot; the strip draws a gap at that slot and the picture above everything, in the
+    // strip's row, its place following the pointer.
+    struct LiftedTab;
+    // A drag that starts: holds the state; the picture is made by the first MoveLiftedTab.
+    void LiftDraggedTab(ControlHost& host) noexcept;
+    // A drag holds no picture and one can be made now: the strip can be seen, and the dragged tab is the selected one.
+    [[nodiscard]] bool CanMakeLiftedPicture(const ControlHost& host) const noexcept;
+    // Makes the picture when there is none (the start, or after its device, its scale, the theme or the window's hide released it).
+    void CaptureLiftedTab(ControlHost& host) noexcept;
+    // Puts the picture under the pointer, the grab point kept, inside the strip's viewport; true when it is drawn elsewhere.
+    [[nodiscard]] bool MoveLiftedTab(ControlHost& host) noexcept;
+    // Releases the picture and its state, never the motion block (the next Tick does); true when there was one. Asks nothing.
+    bool ReleaseLiftedTab() noexcept;
+    // The picture Paint draws, or null: none, or its tab is gone, hidden or not the selected one.
+    [[nodiscard]] const LiftedTab* GetShownLiftedTab() const noexcept;
+    // The same picture, when it was made for the device, the scale and the theme the host draws with now.
+    [[nodiscard]] const LiftedTab* GetDrawableLiftedTab(const ControlHost& host) const noexcept;
+    // The drag has ended by a drop, Escape, a lost capture or reordering turned off, and the strip shows the final order: the
+    // picture goes to its tab's slot under spring.spatial, drawn only, or is released at once (reduced motion, a strip that is
+    // not shown, no picture, or one at the slot already). Asks its frames last; true while there was a picture.
+    bool TravelLiftedTab() noexcept;
+    // Whether the picture travels now: no drag holds it.
+    [[nodiscard]] bool IsLiftedTabTravelling() const noexcept;
+    // How far from where it was made the picture is drawn, on whole device pixels (as a gliding tab is).
+    [[nodiscard]] float GetLiftedOffsetDip(const LiftedTab& lifted, float pixelScale) const noexcept;
+    // Makes a picture again that was released during the drag, with no further tick; one frame of a travel, whose last releases
+    // the picture. Asks its repaint, then a travel's next frame, last; true while a travel goes on.
+    [[nodiscard]] bool TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept;
+    // What the picture holds; a tab's title and close button, at its slot.
+    void PaintLiftedTabPicture(ControlHost& host, size_t index) const;
+    void PaintTabHeaderContent(ControlHost& host, size_t index) const;
     void PaintHeaderDivider(ControlHost& host) const noexcept;
     // Motion (W5.4): the selection position, in tab units (2.0 is tab 2; 2.4 is four tenths of the way from tab 2 to tab 3),
     // moved under spring.spatial, and the focus ring's opacity under spring.micro; defined in DxUi.Controls.cpp. Allocated
@@ -3958,8 +4110,9 @@ private:
     // The position Paint draws: the field at the host's animation clock while it moves, else _selectedIndex (none without a
     // selection).
     [[nodiscard]] std::optional<float> GetShownSelectionPosition() const noexcept;
-    // The selected tab chrome's rectangle at `position`: the interpolation of the visible tabs on either side of it.
-    [[nodiscard]] D2D1_RECT_F GetSelectionIndicatorRect(float position) const noexcept;
+    // The selected tab chrome's rectangle at `position`: the interpolation of the visible tabs on either side of it, each where
+    // it is drawn (GetDrawnTabRect).
+    [[nodiscard]] D2D1_RECT_F GetSelectionIndicatorRect(float position, float pixelScale) const noexcept;
     // Moves the position from `from` toward _selectedIndex; at once with no motion without a host, on a hidden or disabled
     // tab control, under reduced motion, and from or to no selection.
     void MoveSelectionPosition(std::optional<float> from) noexcept;
@@ -3972,11 +4125,32 @@ private:
     // Unseen motion (W3.4): the selection position's settle time, for MotionScheduleAccess::State.
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
+    friend struct PageTransitionAccess; // W10.1: a native window's unseen release lands the page change's fade
+    // The page change (W5.4): the page area cross-fades under curve.page (curve.fade under Reduce), from a picture of the page that leaves (made by the
+    // PageHost's one snapshot mechanism, in the motion block) to the page that arrives, painted live. PreparePageChange runs
+    // before the selection changes, while the page that leaves is still shown, and makes the picture; FinishPageChange runs
+    // after it and starts the fade or lands it. A second change under a fade pictures what the fade shows (as the PageHost's
+    // retarget composite does). Defined in DxUi.Controls.cpp.
+    enum class PageChange : uint8_t
+    {
+        None,  // no page area changes: no page before or after, no host, no content area
+        Lands, // at once, no picture held: the Remove form of reduced motion, before the first paint, hidden, unseen, over the budget, no picture
+        Fades,
+    };
+    [[nodiscard]] PageChange PreparePageChange(std::optional<size_t> index) noexcept;
+    void FinishPageChange(PageChange change) noexcept;
+    // Lands a page fade at once and releases its picture and device context; true when one was shown. Routes nothing.
+    bool LandPageFade() noexcept;
+    // Paints the page area of a fade (the picture, then the page under a layer); false at rest, which Panel::Paint paints.
+    [[nodiscard]] bool PaintPageFade(ControlHost& host) const;
 
     void CancelPointerGesture(ControlHost* host = nullptr) noexcept;
     // W5.9: ends a reorder drag with the order unchanged and no callback, and repaints the strip in the model's order;
-    // nothing without a reorder drag.
-    void CancelTabReorderDrag(ControlHost* host) noexcept;
+    // nothing without a reorder drag. W5.5: the passed tabs glide back with `glideBack` (Escape, a lost capture, reordering
+    // turned off); otherwise every tab lands at once, also after a drag that ended (a change of the tabs or of the control).
+    // False when the application destroyed this control there (a window is told that its capture went; a request of an embedded
+    // host): the caller then leaves it alone. It may also have changed the tabs: a caller reads them again.
+    [[nodiscard]] bool CancelTabReorderDrag(ControlHost* host, bool glideBack = false) noexcept;
 
     struct HeaderGesture
     {
@@ -3988,9 +4162,12 @@ private:
             TabReorderDrag,
         };
 
-        // The pressed tab; for a reorder drag, its index in the model, which keeps its order until the drop (W5.9). 32-bit
-        // indices and the press's x alone keep the gesture, and the control, at their size before W5.9.
-        std::optional<uint32_t> index;
+        // The pressed tab's identity (TabItem::id, its low 32 bits; 0 without a gesture): a release acts on that tab, wherever
+        // the application moved it meanwhile, or on nothing.
+        uint32_t tabId = 0u;
+        // Its index at the press; for a reorder drag its index in the model, which keeps its order until the drop (W5.9): every
+        // change of the tabs ends the drag. 32-bit values keep the gesture, and the control, at their size before W5.9.
+        uint32_t index = 0u;
         // The pointer's x at the press, from which the 6 DIP threshold is measured; once a reorder drag is active, the pointer's
         // last x, from which the auto-scroll and its slot are computed between moves.
         float pressX = 0.0f;
@@ -4010,7 +4187,8 @@ private:
 
         void Reset() noexcept
         {
-            index.reset();
+            tabId         = 0u;
+            index         = 0u;
             pressX        = 0.0f;
             grabOffsetDip = 0.0f;
             targetIndex   = 0u;
@@ -4019,10 +4197,15 @@ private:
             reorderActive = false;
         }
     };
+    // Whether tab `index` is the one the held gesture pressed.
+    [[nodiscard]] bool IsPressedTab(size_t index) const noexcept
+    {
+        return _headerGesture.IsActive() && index < _tabs.size() && static_cast<uint32_t>(_tabs[index].id) == _headerGesture.tabId;
+    }
     // W5.9: a reorder drag past its threshold, whose preview order the strip shows.
     [[nodiscard]] bool IsTabReorderPreviewShown() const noexcept
     {
-        return _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.reorderActive && _headerGesture.index.has_value();
+        return _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.reorderActive;
     }
 
     std::vector<TabItem> _tabs;
@@ -4037,6 +4220,9 @@ private:
     HeaderGesture _headerGesture;
     float _headerScrollOffsetDip = 0.0f;
     bool _tabReorderingEnabled   = true;
+    // W5.4: where the last paint drew the control (its world translation in DIPs; NaN when it was not a translation or there
+    // was none yet): the page change's picture is made at that sub-pixel phase, outside any frame.
+    mutable D2D1_POINT_2F _paintOrigin{std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::quiet_NaN()};
     friend struct RetainedCacheAccess;
     mutable TabHeaderLayoutCache _tabHeaderLayoutCache;
     PreparedAttachedGeometry _selectedHeaderGeometry;
@@ -4096,7 +4282,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     void SetPressed(bool pressed) noexcept;
 
@@ -4892,12 +5078,16 @@ public:
     bool OnCopy(ControlHost& host) override;
     bool OnSelectAll(ControlHost& host) override;
     [[nodiscard]] WindowHostCursorKind ResolveCursorKind(ControlHost& host, D2D1_POINT_2F pointDip) const noexcept override;
+    // A field leaving its host, or hidden, lands its hover and focus motion (W5.4).
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnHidden() noexcept override;
 
 protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
     [[nodiscard]] bool MeasureDependsOnMaximum() const noexcept override;
     void OnBoundsChanged() noexcept override;
     void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
     void OnEnabledChanged(bool enabled) noexcept override;
     void OnFlowDirectionChanged() noexcept override;
     void OnDensityChanged() noexcept override;
@@ -4995,6 +5185,30 @@ private:
     void SelectWordAt(size_t hitIndex) noexcept;
     [[nodiscard]] bool NotifyChanged();
 
+    // Motion (W5.4): the frame's hover and focus progress (border and fill; the accent bar's opacity), one spring.micro field
+    // each, defined in src/Controls/DxUi.TextInput.cpp. Allocated by the first state change that moves on a host and released
+    // by the Tick that lands its last field; _motionRest always holds each field's target (bit per MotionField).
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Focus,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, and in High Contrast.
+    void MoveMotion(MotionField field, bool on) noexcept;
+    // Lands every field (a disabled or hidden field, or one leaving its host); the block goes at the next tick.
+    void LandMotion() noexcept;
+
     friend struct SharedTextInputAccess;
 
     wchar_t _pendingLeadSurrogate = 0;
@@ -5083,6 +5297,7 @@ private:
     bool _clearButtonHovered = false;
     bool _clearButtonEnabled = true;
     PasswordRevealSubcontrolState _passwordRevealInteraction;
+    uint8_t _motionRest = 0u; // W5.4: bit per MotionField, its target
     std::optional<D2D1_COLOR_F> _caretColorOverride;
     float _textPaddingLeftDip              = 8.0f;
     float _textPaddingRightDip             = 8.0f;
@@ -5091,6 +5306,7 @@ private:
     bool _hasExplicitHorizontalTextPadding = false;
     bool _hasExplicitVerticalTextPadding   = false;
     SingleLineSelectionClickSequence _selectionClickSequence;
+    std::unique_ptr<Motion, MotionDeleter> _motion; // W5.4: held only while a field moves
     std::vector<EditHistoryState> _undoHistory;
     std::vector<EditHistoryState> _redoHistory;
     DirectEditMergeKind _directEditMergeKind = DirectEditMergeKind::None;
@@ -5187,6 +5403,10 @@ public:
     [[nodiscard]] bool IsPopupOpen() const noexcept;
     [[nodiscard]] bool DebugIsPopupOpen() const noexcept;
     [[nodiscard]] std::optional<size_t> DebugGetHoveredPopupIndex() const noexcept;
+    // W5.4: the popup's rows whose item highlight fades, and an item's highlight (0 none, 1 the highlight) on the host's
+    // animation clock while it fades.
+    [[nodiscard]] size_t DebugGetFadingPopupHighlightCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetPopupHighlightProgress(size_t itemIndex) const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetPopupBounds() const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetPopupItemRect(size_t popupListIndex, const ControlHost* host = nullptr) const noexcept;
     [[nodiscard]] D2D1_RECT_F DebugGetPopupItemTextRect(size_t popupListIndex, const ControlHost* host = nullptr) const noexcept;
@@ -5210,6 +5430,9 @@ public:
     bool Tick(ControlHost& host, uint64_t nowTickMs) override;
     bool OnCopy(ControlHost& host) override;
     bool OnSelectAll(ControlHost& host) override;
+    // A box leaving its host, or hidden, lands its field's hover, open and focus motion (W5.4).
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnHidden() noexcept override;
 
     [[nodiscard]] D2D1_RECT_F GetHitBounds() const noexcept override;
 
@@ -5217,6 +5440,7 @@ protected:
     [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
     [[nodiscard]] bool MeasureDependsOnMaximum() const noexcept override;
     void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
     void OnEnabledChanged(bool enabled) noexcept override;
     void OnBoundsChanged() noexcept override;
     [[nodiscard]] Control* HitTestOverlay(D2D1_POINT_2F point) override;
@@ -5315,6 +5539,54 @@ private:
     [[nodiscard]] D2D1_RECT_F GetDropButtonRect() const noexcept;
     void DragPopupScrollbarThumb(D2D1_POINT_2F point) noexcept;
 
+    // Motion (W5.4): the field's hover, open and focus progress, one spring.micro field each, and the open popup's fading item
+    // highlights (spring.micro, a few slots), defined in src/Controls/DxUi.ComboBox.cpp. Allocated by the first state change
+    // that moves on a host and released by the Tick that lands its last field; _motionRest always holds each field's target
+    // (bit per MotionField).
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Open,
+        Focus,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    friend struct ComboBoxMotionAccess;
+    // The field's progress at the host's animation clock (its target without the block).
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    // The field's target: 1 or 0.
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, in High Contrast, and for the open look of the Edit
+    // variant (which draws none).
+    void MoveMotion(MotionField field, bool on) noexcept;
+    // Lands every field (a disabled or hidden box, or one leaving its host); the block goes at the next tick.
+    void LandMotion() noexcept;
+    // The field's look as this box shows it at the host's clock, resolved for `variant`: the resolved style itself at rest,
+    // its frame colors mixed by the hover, open and focus progress while they move (ComboBoxMotionAccess reads it).
+    [[nodiscard]] ComboBoxVisualStyle ResolveShownStyle(const ControlHost& host, ComboBoxVariant variant, bool enabled) const noexcept;
+    // A frame of that motion repaints the field alone (its bounds and reach), the popup open or not.
+    void InvalidateFieldFrame(ControlHost& host) const noexcept;
+    // A rectangle of the box or of its open popup (the box's parent's DIPs) repainted alone: declared, as a look that is drawn and
+    // never published.
+    void InvalidateOverlayRect(ControlHost& host, D2D1_RECT_F rect) const noexcept;
+    // W5.4: the popup's item highlight fades out of the item it leaves and into the item it reaches (spring.micro), each a
+    // progress in a slot of the motion block with its item, from `before` (the highlighted item before the change) to the item
+    // highlighted now; their rows repaint alone. At once when the change lands (HighlightLandsAtOnce).
+    void MoveHighlight(ControlHost& host, std::optional<size_t> before) noexcept;
+    [[nodiscard]] bool HighlightLandsAtOnce(const ControlHost& host) const noexcept;
+    // Lands every fading highlight (the popup closes or opens, its rows change); the caller repaints the popup.
+    void LandHighlights() noexcept;
+    // Repaints the row an item shows on, or a row of the list, as far as the open popup shows it.
+    void InvalidatePopupItemRow(ControlHost& host, size_t itemIndex) const noexcept;
+    void InvalidatePopupRow(ControlHost& host, size_t popupListIndex) const noexcept;
+    // Asks the frames of the highlights the last paint drew fading.
+    void RequestHighlightFrames(ControlHost& host) const noexcept;
+
     std::vector<Item> _items;
     friend struct SharedTextInputAccess;
 
@@ -5381,15 +5653,19 @@ private:
     // The open popup's retained surface (W2.4): shadow passes, the backdrop's clip geometry and gradients (its blur is the view's
     // own surface, W5.12). Made at the first paint of an open popup, released when it closes.
     mutable std::unique_ptr<PopupSurfaceCache, Detail::PopupSurfaceCacheDeleter> _popupSurfaceCache;
+    std::unique_ptr<Motion, MotionDeleter> _motion; // W5.4: held only while a field moves
     bool _dragPopupScrollbar = false;
     bool _dragSelecting      = false;
     bool _chromeVisible      = true;
     SingleLineSelectionClickSequence _selectionClickSequence;
-    float _popupScrollbarDragOffsetDip             = 0.0f;
-    ComboBoxVariant _variant                       = ComboBoxVariant::Modern;
-    bool _editable                                 = false;
-    bool _autoOpenOnTextInput                      = false;
-    bool _open                                     = false;
+    float _popupScrollbarDragOffsetDip = 0.0f;
+    ComboBoxVariant _variant           = ComboBoxVariant::Modern;
+    bool _editable                     = false;
+    bool _autoOpenOnTextInput          = false;
+    bool _open                         = false;
+    uint8_t _motionRest                = 0u; // W5.4: bit per MotionField, its target
+    // W5.4: the open popup has been painted since it opened (a highlight change before lands at once).
+    mutable bool _popupPainted                     = false;
     wchar_t _pendingLeadSurrogate                  = 0;
     size_t _maxVisibleItemsOverride                = 0u;
     float _minimumPopupItemHeightDip               = 0.0f;
@@ -5460,6 +5736,26 @@ private:
     [[nodiscard]] std::optional<size_t> FindBestInputMatch(std::wstring_view input) const noexcept;
     void PruneSelectedValues();
 
+    // W5.4: the frame's fill and border move between their resting looks under spring.micro. Its hover is the picker's own
+    // progress for the pointer over a tag, the padding or the inner box (one field, in a block held only while it moves); its
+    // focus is the inner box's own focus field (ComboBoxMotionAccess), whose frames the picker follows.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    void OnHidden() noexcept override;
+    void PropagateHost(ControlHost* host) noexcept override;
+    friend struct TagPickerHoverAccess;
+    [[nodiscard]] bool FrameHoverWanted() const noexcept;
+    void MoveFrameHover(bool hovered) noexcept;
+    void LandFrameMotion() noexcept;
+    // A frame of the frame's motion: the picker's bounds and the library's paint reach, one rectangle, the list open or not.
+    void InvalidateFrameMotion(ControlHost& host) const noexcept;
+
     ComboBox* _combo = nullptr;
     std::wstring _allLabel;
     std::vector<std::wstring> _options;
@@ -5468,7 +5764,14 @@ private:
     std::vector<D2D1_RECT_F> _tagRects;
     std::vector<D2D1_RECT_F> _tagRemoveRects;
     std::shared_ptr<const std::function<void(std::span<const std::wstring>)>> _onSelectionChanged;
+    std::unique_ptr<Motion, MotionDeleter> _motion; // W5.4: held only while the frame's hover moves
     bool _syncingCombo = false;
+    bool _frameHovered = false; // W5.4: the frame hover's target
+    // A hover change the picker resolves at its next tick: one leaving the picker may be the pointer moving onto the inner box,
+    // whose hover the host gives it after, and the box's own hover changes reach the picker at its paint (one that lands: at
+    // once, TagPickerHoverAccess).
+    mutable bool _frameHoverCheck   = false;
+    mutable bool _frameFollowsFocus = false; // the picker repaints the frames of the inner box's focus motion
 };
 #pragma warning(pop)
 
@@ -5594,8 +5897,13 @@ public:
     // fades in and grows from 92 % at its place. Only the drawing moves: every child's bounds are final at the change, so hit
     // testing, focus, keyboard navigation and UI Automation use the final layout during the glide. Nothing glides at the
     // panel's first layout, when its size, the DPI, the flow direction or the density changed since the previous layout (the
-    // new layout is drawn at once), nor while the panel is hidden or in no host; a removed child disappears at once. Under
-    // reduced motion every change is drawn at once and asks for no frame. Turning it off lands a glide in flight.
+    // new layout is drawn at once), nor while the panel is hidden or in no host. A child taken out (TakeChild) leaves a picture
+    // of itself, made in that call, which the next ApplyLayout fades out where the child was drawn while the others glide; it
+    // takes no input and is not in UI Automation, and the child may be destroyed at once. Where no picture can be made (before
+    // the first glide, a picture over 16 MiB of the panel's pictures, a transform that is not a translation) the child
+    // disappears at once. Under MotionMode::Remove every change is drawn at once and asks for no frame; under MotionMode::Reduce
+    // a child added fades in at its final place and size, the others are at theirs at once, and a child taken out is gone at
+    // once. Turning it off lands a glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 
@@ -5780,8 +6088,10 @@ public:
     // the drawing moves: every field's bounds are final at the change, so hit testing, focus, keyboard navigation and UI
     // Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI, the flow
     // direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel is hidden
-    // or in no host; a removed field disappears at once. Under reduced motion every change is drawn at once and asks for no frame.
-    // Turning it off lands a glide in flight.
+    // or in no host. A field taken out fades out where it was drawn, as a StackPanel's removed child does. Under
+    // MotionMode::Remove every change is drawn at once and asks for no frame; under MotionMode::Reduce a field added fades in at
+    // its final place and size, the others are at theirs at once, and a field taken out is gone at once. Turning it off lands a
+    // glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 
@@ -5879,8 +6189,10 @@ public:
     // its place. Only the drawing moves: every child's bounds are final at the change, so hit testing, focus, keyboard navigation
     // and UI Automation use the final layout during the glide. Nothing glides at the panel's first layout, when its size, the DPI,
     // the flow direction or the density changed since the previous layout (the new layout is drawn at once), nor while the panel
-    // is hidden or in no host; a removed child disappears at once. Under reduced motion every change is drawn at once and asks for
-    // no frame. Turning it off lands a glide in flight.
+    // is hidden or in no host. A child taken out fades out where it was drawn, as a StackPanel's removed child does. Under
+    // MotionMode::Remove every change is drawn at once and asks for no frame; under MotionMode::Reduce a child added fades in at
+    // its final place and size, the others are at theirs at once, and a child taken out is gone at once. Turning it off lands a
+    // glide in flight.
     void SetLayoutTransitionEnabled(bool enabled) noexcept;
     [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
 
@@ -5930,6 +6242,173 @@ private:
     uint64_t _layoutRevision          = 0u;
     D2D1_SIZE_F _contentSize{};
     bool _layoutOverflow = false;
+};
+#pragma warning(pop)
+
+// A collapsible section (UI_ControlsAndLayout.md, "Expander"): a header row (title, optional leading icon, optional trailing
+// summary, the disclosure chevron) above one content child. The Expander itself is the header: focusable, toggled by a click
+// on the header, Enter or Space, and exposed to UI Automation as a group with ExpandCollapse alone, named from its title,
+// whose children are the content while it is expanded. The state changes at the toggle: the Expander's measured height is
+// final at once (its header, plus the content's height when expanded) and the content leaves or joins navigation, input and
+// UI Automation then; only the picture moves: the content is revealed or hidden by a clip and an opacity on spring.spatial,
+// and the chevron turns with it. A collapsed content that has landed is hidden (the Expander owns its visibility): it is not
+// measured, arranged, ticked, painted, hit, focused or in UI Automation. Collapsing moves the focus from the content to the
+// header. The application lays the Expander out again in its changed callback, or a panel measures it; siblings below glide
+// only in a panel whose layout transition is on (StackPanel, FlexPanel, FormPanel::SetLayoutTransitionEnabled), and move at
+// once otherwise.
+// Existing identity/RAII/reference traits intentionally delete these implicit operations.
+// Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027)
+class Expander final : public Panel
+{
+public:
+    static constexpr float kHeaderHeightDip = 40.0f;
+
+    explicit Expander(std::wstring title = {});
+
+    // Replaces the content (the previous one is destroyed) with a new child the Expander owns as a Panel owns a child, and
+    // returns it (null on failure). A content added while collapsed is hidden at once.
+    template <typename TControl, typename... TArgs> TControl* SetContent(TArgs&&... args)
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        ClearChildren();
+        if (lifetime.expired())
+            return nullptr;
+        TControl* const content = Panel::AddChild<TControl>(std::forward<TArgs>(args)...);
+        if (! content)
+            return nullptr;
+        // Arranging the content runs its OnBoundsChanged, which may destroy it or the Expander.
+        const std::weak_ptr<int> contentLifetime = GetControlLifetimeToken(*content);
+        if (! lifetime.expired())
+            AdoptContent();
+        return lifetime.expired() || contentLifetime.expired() ? nullptr : content;
+    }
+    [[nodiscard]] Control* GetContent() noexcept;
+    [[nodiscard]] const Control* GetContent() const noexcept;
+
+    void SetTitle(std::wstring title);
+    [[nodiscard]] std::wstring_view GetTitle() const noexcept;
+    // A Fluent glyph drawn before the title; empty for none.
+    void SetLeadingIcon(std::wstring glyph);
+    [[nodiscard]] std::wstring_view GetLeadingIcon() const noexcept;
+    // Subdued text at the header's trailing side, before the chevron; empty for none.
+    void SetSummary(std::wstring summary);
+    [[nodiscard]] std::wstring_view GetSummary() const noexcept;
+    // The content's height. Without one (the default) the content is measured at the Expander's width when it expands, when
+    // GetLayoutHeight is asked and when a parent measures the Expander; a content that does not measure itself then takes 0. A finite height of 0 or more is
+    // kept; another value is refused (E_INVALIDARG).
+    [[nodiscard]] HRESULT SetContentHeight(std::optional<float> heightDip) noexcept;
+    [[nodiscard]] std::optional<float> GetContentHeight() const noexcept;
+    // The height of the final state: the header, plus the content's height when expanded (the measured height when no height
+    // was set). What an application gives a StackPanel for this child in its changed callback.
+    [[nodiscard]] float GetLayoutHeight() const noexcept;
+
+    // The application's state: changes it, and moves the picture there (at once under reduced motion, before the first paint,
+    // on a hidden or disabled Expander or without a host). It calls no callback.
+    void SetExpanded(bool expanded) noexcept;
+    [[nodiscard]] bool IsExpanded() const noexcept;
+    // Caller-acknowledged mode (the disclosure contract): a toggle by the user or UI Automation calls the changed callback with
+    // the state asked for and changes nothing; the application calls SetExpanded to accept it. Off by default: the Expander
+    // changes its state itself, then calls the callback with the new state.
+    void SetCallerAcknowledged(bool acknowledged) noexcept;
+    [[nodiscard]] bool IsCallerAcknowledged() const noexcept;
+    void SetOnExpandedChanged(std::function<void(bool expanded)> onExpandedChanged);
+    // A toggle as the user asks it (a click, Enter, Space, UI Automation Expand or Collapse) through host, the host the user acts
+    // in: refused (false) on a disabled or hidden Expander, through a host it is not in, and when the application moved it out
+    // of its host during the toggle; a request for the current state does nothing and returns true.
+    bool RequestExpanded(ControlHost& host, bool expanded);
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The reveal progress at the host's clock (0 collapsed, 1 expanded) and whether it moves.
+    [[nodiscard]] float DebugGetRevealProgress(const ControlHost& host) const noexcept;
+    [[nodiscard]] bool DebugIsRevealMoving() const noexcept;
+#endif
+
+    void Paint(ControlHost& host) const override;
+    bool Tick(ControlHost& host, uint64_t nowTickMs) override;
+    bool OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
+    bool OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers) override;
+    bool OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers) override;
+    // The content (the first child) while expanded; none while collapsed (it leaves navigation and UI Automation at the toggle).
+    [[nodiscard]] size_t GetLogicalChildCount() const noexcept override;
+    [[nodiscard]] Control* GetLogicalChild(size_t index) noexcept override;
+    [[nodiscard]] const Control* GetLogicalChild(size_t index) const noexcept override;
+
+protected:
+    [[nodiscard]] HRESULT MeasureOverride(const MeasureContext& context, const LayoutConstraints& constraints, DesiredSize& result) const override;
+    [[nodiscard]] Control* HitTest(D2D1_POINT_2F point) override;
+    [[nodiscard]] const Control* HitTest(D2D1_POINT_2F point) const override;
+    // The host, flow direction, density, hiding and DPI reach the content in every state (a collapsed content is no logical
+    // child, so the panel's walks do not reach it).
+    void PropagateHost(ControlHost* host) noexcept override;
+    void OnFlowDirectionChanged() noexcept override;
+    void OnDensityChanged() noexcept override;
+    void OnHostDpiChanged(ControlHost& host) noexcept override;
+    void OnBoundsChanged() noexcept override;
+    void OnHidden() noexcept override;
+    void OnEnabledChanged(bool enabled) noexcept override;
+    void OnFocusChanged(ControlHost& host, bool focused) override;
+    void OnHoverChanged(ControlHost& host, bool hovered) override;
+    void OnCaptureLost(ControlHost& host) override;
+
+private:
+    using Panel::AddChild; // the content is set with SetContent
+    // Motion (W5.15): the header's hover and focus ring on spring.micro, as a Button's; the reveal (clip, opacity and chevron) on
+    // spring.spatial. Allocated by the first change that moves on a host, released by the Tick that lands the last field.
+    enum class MotionField : uint8_t
+    {
+        Hover,
+        Focus,
+        Reveal,
+        Count,
+    };
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    // The title's and the summary's trimmed text layouts, made at the first paint and kept while their text, width and DPI hold.
+    struct HeaderTexts;
+    struct HeaderTextsDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(HeaderTexts* texts) const noexcept;
+    };
+    void AdoptContent() noexcept;
+    // Hides every child but the content (one added through the Panel base): at a content, a host joined and a toggle.
+    void HideOtherChildren() noexcept;
+    void PaintHeaderRow(ControlHost& host, const D2D1_RECT_F& header, const ButtonVisualStyle& style, float reveal) const noexcept;
+    // Measures a content with no set height at the Expander's width while expanded (MeasureOverride measures it otherwise).
+    void MeasureContentHeight() const noexcept;
+    // Calls the function on every child from the index walked on: those the panel's walk of the logical children did not visit.
+    template <typename Function> void ReachUnwalkedChildren(size_t walked, Function&& function) noexcept;
+    [[nodiscard]] float MotionProgress(const ControlHost& host, MotionField field) const noexcept;
+    [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
+    // `landAtOnce`: the change lands with no motion whatever the host's policy (a collapse that does not move, CollapseMoves).
+    void MoveMotion(MotionField field, bool on, bool landAtOnce = false) noexcept;
+    // Whether a collapse moves: only in a direct parent whose layout transition is on.
+    [[nodiscard]] bool CollapseMoves() const noexcept;
+    void LandMotion() noexcept;
+    // Hides the content once its hide has landed, shows it while it is expanded or moving.
+    void SyncContentVisibility() noexcept;
+    void ArrangeContent() noexcept;
+    [[nodiscard]] D2D1_RECT_F HeaderRect() const noexcept;
+    // Repaints the header alone (its hover, press or focus ring), with the focus ring's reach when `ring`.
+    void InvalidateHeader(ControlHost& host, bool ring) const noexcept;
+    [[nodiscard]] float ContentHeight() const noexcept;
+    [[nodiscard]] bool ContentHoldsFocus(const ControlHost& host) const noexcept;
+
+    std::wstring _title;
+    std::wstring _leadingIcon;
+    std::wstring _summary;
+    std::shared_ptr<const std::function<void(bool)>> _onExpandedChanged;
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    mutable std::unique_ptr<HeaderTexts, HeaderTextsDeleter> _headerTexts;
+    std::optional<float> _contentHeightDip;
+    mutable float _measuredContentHeightDip = 0.0f;
+    bool _expanded                          = false;
+    bool _callerAcknowledged                = false;
+    bool _pressed                           = false;
+    uint8_t _motionRest                     = 0u; // bit per MotionField, its target
 };
 #pragma warning(pop)
 
@@ -6105,6 +6584,7 @@ private:
 class TooltipLayer final : public Control
 {
 public:
+    TooltipLayer() = default;
     bool SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip);
     bool Inspect(std::wstring text, const D2D1_POINT_2F& originDip);
     [[nodiscard]] bool IsInspecting() const noexcept;
@@ -6143,12 +6623,45 @@ private:
     // deadline at a time: the show of a pending tooltip or the hide of a shown one. The host that owns the layer reads it
     // from here; it is never stored anywhere else, so a deadline whose waiting mode has ended no longer exists.
     friend class ControlHost;
+    friend class EmbeddedHost; // its paint pass draws the layer while its picture shows (HasPicture)
     struct PendingDeadline final
     {
         bool show          = false; // the show of a pending tooltip; false: the hide of a shown one
         uint64_t dueTickMs = 0u;
     };
     [[nodiscard]] std::optional<PendingDeadline> GetPendingDeadline() const noexcept;
+    // The picture's fade (W5.4; Specs/UI/UI_ControlsAndLayout.md, "The tooltip's fade"): the host's own layer alone fades what it
+    // draws in at a show and out at a hide, under curve.fade, while its state changes at once. A layer placed in a control tree
+    // has no owner and shows and hides at once. The block exists only while a fade moves: it holds the opacity and, for a fade
+    // out, the picture the hide took from the state (its text and its layout cache), released when the fade lands.
+    explicit TooltipLayer(ControlHost& owner) noexcept : _fadeOwner(&owner)
+    {
+    }
+    struct Fade;
+    struct FadeDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Fade* fade) const noexcept;
+    };
+    // Whether the fade animates now: the owner's motion policy allows it and the owner presents frames.
+    [[nodiscard]] bool FadeAnimates() const noexcept;
+    // A hide of the shown text: keeps the picture for the fade out when the fade animates; returns whether it did.
+    bool KeepLeavingPicture() noexcept;
+    // The picture follows the state (HasTooltip) from the opacity it shows: a start under curve.fade, or a landing.
+    void FollowPicture(bool land = false) noexcept;
+    // Lands a moving fade at its target and releases the block (a hidden or detached owner, a DPI change).
+    void LandFade() noexcept;
+    [[nodiscard]] bool IsFading() const noexcept;
+    // Whether anything is drawn: the state shows, or a fade out still draws the picture it kept.
+    [[nodiscard]] bool HasPicture() const noexcept;
+    // The drawn opacity at the host's clock (sampled for paint).
+    [[nodiscard]] float PictureOpacity(const ControlHost& host) const noexcept;
+    // A fade out's kept layout and the length of its text (retained-resource statistics); null otherwise.
+    [[nodiscard]] IDWriteTextLayout* LeavingLayout(size_t& textLength) const noexcept;
+    // The rectangle the picture draws in (DIPs of the view); empty when nothing is drawn.
+    [[nodiscard]] D2D1_RECT_F PictureBoundsDip(const ControlHost& host) const noexcept;
+    // One frame of a moving fade at `nowTickMs`, which lands it at its end: returns the rectangle the frame repaints (the
+    // picture's, the same before and after it), which the host adds to its paint region.
+    [[nodiscard]] D2D1_RECT_F AdvanceFade(ControlHost& host, uint64_t nowTickMs) noexcept;
     void InvalidateLayoutCache() noexcept;
     [[nodiscard]] bool EnsureLayoutCache(const ControlHost& host) const noexcept;
     [[nodiscard]] D2D1_RECT_F ComputeBoundsDip(const ControlHost& host) const noexcept;
@@ -6172,9 +6685,12 @@ private:
     mutable LayoutCache _layoutCache{};
     mutable float _scrollOffsetDip = 0.0f;
     Mode _mode                     = Mode::Hidden;
+    bool _pictureShown             = false; // the picture at rest: shown (opacity 1) or not; read while no fade moves
     UINT _dismissGestureUpMessage  = 0u;
     float _inspectionDragY         = 0.0f;
     uint64_t _deadlineTickMs       = 0u;
+    ControlHost* _fadeOwner        = nullptr;
+    std::unique_ptr<Fade, FadeDeleter> _fade;
 };
 #pragma warning(pop)
 
@@ -6216,6 +6732,13 @@ struct TreeCollapsePicture; // a collapse's picture before the glide adopts it
 struct TreeLayoutTransitionDeleter final
 {
     void operator()(TreeLayoutTransition* transition) const noexcept;
+};
+// W10.3: the text a failed Tree or Grid row draws, laid out once by its control (src/Controls/DxUi.Internal.h).
+struct FailedRowText;
+// Not final: an empty deleter that is not final keeps the owning pointer one pointer wide.
+struct FailedRowTextDeleter
+{
+    void operator()(FailedRowText* text) const noexcept;
 };
 } // namespace Detail
 
@@ -6272,6 +6795,24 @@ public:
     {
         return _model;
     }
+    // W10.3, for a model that is also an ITreeRowAvailability (found once by SetModel). Visible rows [firstVisibleIndex,
+    // firstVisibleIndex + count) changed state (arrived, failed, or evicted back to pending) for `generation`, the Tree's
+    // latest (GetRowRequestGeneration()): marks the Tree's UI Automation record, repaints the tree when the range meets the
+    // rows in view (or during an expansion glide), begins the hide of the hovered row's tooltip when that row is in the
+    // range, and calls nothing on the model. False, with nothing done, for another generation, a model that is not an
+    // ITreeRowAvailability, or a call from another thread than the one that assigned the model (refused with
+    // ERROR_INVALID_THREAD_ID and reported).
+    bool NotifyRowStatesChanged(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept;
+    // The generation the Tree's row requests carry now: it moves with every model assignment, delegate assignment and published
+    // data change.
+    [[nodiscard]] uint64_t GetRowRequestGeneration() const noexcept
+    {
+        return _modelRevision;
+    }
+    // Per-instance accessible status of pending rows; empty restores the English default "Loading".
+    void SetPendingStateText(std::wstring text);
+    // Per-instance accessible status of failed rows; empty restores the English default "Unavailable".
+    void SetFailedStateText(std::wstring text);
     // Opt-in multiple selection, off by default: the tree then keeps exactly one selected item, as before. On, it keeps a
     // set of selected items and, separately, the focused (current) item that GetFocusedItemId reports. Plain click or
     // key selects one item and is the anchor; Ctrl+click toggles one; Shift+click (or Shift with Up, Down, Home, End,
@@ -6344,6 +6885,13 @@ public:
     // clamped: a spring's overshoot reads 1).
     [[nodiscard]] float DebugGetExpansionProgress(uint64_t nowTickMs) const noexcept;
     [[nodiscard]] float DebugGetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
+    // W5.4: the rows whose hover fill moves, and an item's hover fill on the host's animation clock while it moves.
+    [[nodiscard]] size_t DebugGetFadingHoverRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetHoverFillProgress(uint64_t itemId) const noexcept;
+    // W5.4: the rows whose selection look moves, and an item's selection progress (0 unselected, 1 selected) on the host's
+    // animation clock while it moves.
+    [[nodiscard]] size_t DebugGetFadingSelectionRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetSelectionProgress(uint64_t itemId) const noexcept;
     // The whole row records the running expansion or collapse keeps: always empty since W5.5, which copies no row record (a
     // collapse's removed rows are drawn from one picture made before the model changes). Kept for source compatibility.
     [[nodiscard]] std::span<const TreeItemData> DebugGetExpansionRecords() const noexcept;
@@ -6364,6 +6912,11 @@ public:
     [[nodiscard]] size_t DebugGetIdIndexRowCount() const noexcept
     {
         return _visibleIdIndexCache.ids.size();
+    }
+    // W10.3: whether the asynchronous-row block is allocated (an ITreeRowAvailability model, or a state text set).
+    [[nodiscard]] bool DebugHasRowAvailabilityState() const noexcept
+    {
+        return _rowState != nullptr;
     }
 #endif
 
@@ -6388,6 +6941,8 @@ public:
     void PropagateHost(ControlHost* host) noexcept override;
     // A hidden tree is not ticked: an expand or collapse in flight lands, and releases its picture, when it is hidden.
     void OnHidden() noexcept override;
+    // Nothing keeps moving on a disabled tree (W5.4): the scrollbar's hot colour lands.
+    void OnEnabledChanged(bool enabled) noexcept override;
 
 private:
     enum class HitZone : uint8_t
@@ -6462,6 +7017,44 @@ private:
     [[nodiscard]] D2D1_RECT_F GetVerticalThumbHitRect() const noexcept;
     // A declared scrollbar repaint, marking the scroll when the offset moved (W8.3).
     void InvalidateScrollbar(ControlHost& host, bool scrolled) noexcept;
+    // A change of the hovered row alone: a declared repaint of the row that lost the hover and of the row that gained it, each
+    // as Paint clips it (a row out of view repaints nothing); the whole Tree during a glide.
+    void InvalidateHoverRows(ControlHost& host, std::optional<size_t> previousRow, std::optional<size_t> row) const noexcept;
+    // W5.4: the hover fill of the row left fades out and of the row entered fades in (spring.micro), each in a slot of the motion
+    // block with its item (`previousItem`, `item`); a row whose item is unknown shows its state at once, and `land` lands them all.
+    [[nodiscard]] bool HoverFillLandsAtOnce(const ControlHost& host) const noexcept;
+    [[nodiscard]] std::optional<uint64_t> FadingInHoverItem() const noexcept;
+    void MoveHoverFill(ControlHost& host,
+                       std::optional<size_t> previousRow,
+                       std::optional<uint64_t> previousItem,
+                       std::optional<size_t> row,
+                       std::optional<uint64_t> item,
+                       bool land) noexcept;
+    // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
+    void LandHoverFills(ControlHost* host, bool fadingInOnly) noexcept;
+    // W5.4: what a selection change is compared with, held on the change's own stack, never in the Tree: the selected item
+    // before it, and with a multiple selection the rows around the view before it (those the paint visits and one more on each
+    // side, at most kRows), each row's item and whether it was selected. MoveSelectionLooks compares the rows in view after the
+    // change: each row whose selection changed fades its look in or out (spring.micro) in a slot of the motion block with its
+    // item, or every row lands at once (more rows in view than slots, rows around the view beyond the record, or a change that
+    // moves nothing). Neither copies the selection: their work is bounded by the rows in view.
+    struct SelectionBefore final
+    {
+        static constexpr size_t kRows = 128u;
+        std::array<uint64_t, kRows> itemIds{};
+        std::array<bool, kRows> wasSelected{};
+        size_t firstRow  = 0u; // the visible index of the first row recorded
+        size_t rowCount  = 0u;
+        size_t itemCount = 0u; // the model's visible rows at the capture
+        std::optional<uint64_t> primary;
+        bool multiSelect = false;
+        bool recorded    = false; // a multiple selection's rows around the view are recorded (else its change lands at once)
+    };
+    // `visibleIds`: every visible row's item in order, where the change has collected them (no row is read again).
+    [[nodiscard]] SelectionBefore CaptureSelectionBefore(std::span<const uint64_t> visibleIds = {}) const noexcept;
+    void MoveSelectionLooks(const SelectionBefore& before) noexcept;
+    // Lands every moving selection look (the caller repaints the whole Tree).
+    void LandSelectionLooks() noexcept;
     void InvalidateTreeTextMeasurementCaches() const noexcept;
     [[nodiscard]] float MeasureCachedBadgeTextWidthDip(const ControlHost& host, std::wstring_view badgeText) const noexcept;
     [[nodiscard]] std::wstring ResolveCachedTreeTooltipText(const ControlHost& host,
@@ -6506,6 +7099,9 @@ private:
     void RefreshAccessibilitySnapshot() const noexcept;
     [[nodiscard]] float ComputeExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
     void StartExpanderAnimation(uint64_t itemId, bool fromExpanded, bool toExpanded) noexcept;
+    // An expand or collapse whose chevron does not turn (W5.4): a chevron turning for `itemId` lands; `changed` notes one
+    // landing for the change.
+    void LandExpanderTurn(uint64_t itemId, bool changed) noexcept;
     [[nodiscard]] std::optional<size_t> FindNextTypeaheadMatch(std::wstring_view prefix) const noexcept;
     [[nodiscard]] float GetExpanderProgress(uint64_t itemId, bool expanded, uint64_t nowTickMs) const noexcept;
     // W5.5: the rows' glide after an expand or collapse of the item at `row` (Specs/UI/UI_ControlsAndLayout.md, "Layout
@@ -6537,6 +7133,51 @@ private:
     uint64_t _modelBindingRevision = 0u;
     ITreeModel* _model             = nullptr;
     ITreeDelegate* _delegate       = nullptr;
+    // W10.3: the asynchronous rows, as the Grid's. A want: visible rows [first, first + count) for a generation.
+    struct RowWant final
+    {
+        size_t first        = 0u;
+        size_t count        = 0u;
+        uint64_t generation = 0u;
+    };
+    // The pending episode: none; its first 150 ms, in which pending rows draw no placeholder; or shown, their placeholders drawn.
+    enum class PendingEpisode : uint8_t
+    {
+        None,
+        Grace,
+        Shown,
+    };
+    // Everything the asynchronous rows need, in one block behind one pointer: allocated by SetModel when the model is an
+    // ITreeRowAvailability (or by SetPendingStateText or SetFailedStateText with a text), so a Tree without such a model pays
+    // one pointer and makes no extra call per row.
+    struct RowAvailabilityState final
+    {
+        ITreeRowAvailability* availability = nullptr; // _model as an availability, found once by SetModel
+        DWORD ownerThreadId                = 0u;      // the thread that assigned it: the only one NotifyRowStatesChanged accepts
+        PendingEpisode episode             = PendingEpisode::None;
+        uint64_t episodeStartMs            = 0u; // on the host's animation clock: the grace's start, then the pulse's origin
+        uint64_t pulseDueMs                = 0u; // the pulse step asked of the schedule (0: none), served by the Tree's Tick
+        RowWant want;                            // the last want sent
+        std::wstring pendingStateText;
+        std::wstring failedStateText;
+        // The failed rows' text as the paint lays it out, made once and kept while its text, format, DPI and box fit.
+        std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter> failedText;
+        // The pending rows whose placeholders the last paint drew, each once: what a pulse step repaints alone.
+        std::vector<D2D1_RECT_F> placeholderRowRects;
+    };
+    std::unique_ptr<RowAvailabilityState> _rowState;
+    [[nodiscard]] ITreeRowAvailability* RowAvailability() const noexcept
+    {
+        return _rowState ? _rowState->availability : nullptr;
+    }
+    // Whether the model reports the visible row Ready, Pending or Failed (one GetRowRun); Ready at once, with no call, for a
+    // model that is not an availability. A row that is not Ready has its content ignored (W10.3).
+    [[nodiscard]] ModelRowState GetRowContentState(size_t visibleIndex) const;
+    void SendRowWant(const RowWant& want) const noexcept;
+    void CancelRowWant() const noexcept;
+    void AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs);
+    // The accessibility snapshot and providers ask the rows' states and read the pending-state text (W10.3).
+    friend struct EmbeddedAccessibilityAccess;
     // The selected item, or with multi-select the focused (current) item.
     std::optional<uint64_t> _selectedItemId;
     std::optional<uint64_t> _focusedItemId;
@@ -6585,25 +7226,30 @@ private:
     mutable std::optional<ScrollAnchor> _scrollAnchor;
     float _dragThumbOffsetDip = 0.0f;
     std::wstring _typeaheadBuffer;
-    uint64_t _lastTypeaheadTickMs                              = 0u;
-    static constexpr uint64_t _treeExpanderAnimationDurationMs = 240u;
-    struct ExpanderAnimationState final
-    {
-        uint64_t itemId      = 0u;
-        bool fromExpanded    = false;
-        bool toExpanded      = false;
-        float fromProgress   = 0.0f;
-        float toProgress     = 1.0f;
-        uint64_t startTickMs = 0u;
-        bool active          = false;
-    };
-    std::vector<ExpanderAnimationState> _expanderAnimations{};
+    uint64_t _lastTypeaheadTickMs = 0u;
     // W5.5: the rows' glide (recorder, toggled item, collapse ghost), held only while it moves; null at rest.
     std::unique_ptr<Detail::TreeLayoutTransition, Detail::TreeLayoutTransitionDeleter> _layoutTransition;
+    // W5.5: the rows' glide after a reorder drop, defined in src/Controls/DxUi.Tree.cpp: the rows the paints of a reorder drag
+    // drew (item id, drawn top), the drop's mark and the rows that glide. Held from a reorder drag's first whole paint to the
+    // glide's landing (or the first whole paint after a drop that no data change answered): a Tree at rest holds this pointer only.
+    struct ReorderGlide;
+    struct ReorderGlideDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(ReorderGlide* glide) const noexcept;
+    };
+    mutable std::unique_ptr<ReorderGlide, ReorderGlideDeleter> _reorderGlide;
+    [[nodiscard]] bool IsReorderGliding() const noexcept;
+    // Every row at rest at once, the mark and the record forgotten, the block released unless a reorder drag still records into it.
+    // `repaint`: a glide in flight repaints the rows' area, which can run the application's code (a caller that passes it checks
+    // the Tree's lifetime after); without it the caller repaints the whole Tree after.
+    void LandReorderGlide(bool repaint = false) const noexcept;
+    // The glide's frame: lands it where it must land, else advances it and repaints the rows' area. Returns whether it still moves.
+    [[nodiscard]] bool AdvanceReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
     // The translation of the world transform the Tree was last painted under (a collapse's ghost is rendered at the change,
     // outside paint, at that place); unset before the first paint or under a transform that is not a translation.
     mutable std::optional<D2D1_POINT_2F> _lastPaintTranslation;
     friend struct TreeTransitionAccess;
+    friend struct PageTransitionAccess; // W10.1: a native window's unseen release lands the collapse's ghost
     // Unseen motion inside the Tree (W3.4): whether the last paint drew a row whose chevron still turns. A chevron of a row
     // collapsed away or scrolled out of the Tree's viewport asks for no frames; the paint that shows it again asks for them.
     mutable bool _paintedTurningChevron = false;
@@ -6641,7 +7287,24 @@ private:
     mutable size_t _debugExpansionCaptureCount{};
 #endif
     ScrollbarHotPart _verticalScrollbarHotPart = ScrollbarHotPart::None;
-    ScrollbarAnimationState _verticalScrollbarAnimation{};
+    // The scrollbar's hot strengths (track, thumb) the last change left (W5.4): what Paint shows while no field of the motion
+    // block moves them.
+    struct ScrollbarHotRest final
+    {
+        float track = 0.0f;
+        float thumb = 0.0f;
+    };
+    ScrollbarHotRest _verticalScrollbarHotRest{};
+    // Motion (W5.4): the scrollbar's hot strengths (spring.micro), the turning expander chevrons (spring.control, a few
+    // slots), the rows' moving hover fills and selection looks (spring.micro, a few slots each), defined in
+    // src/Controls/DxUi.Tree.cpp. Allocated by the first change that moves on a host; released once every field rests.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    Motion& EnsureMotion() noexcept;
     bool _dragVerticalThumb = false;
     bool _reorderEnabled    = false;
     // The press landed on a row of a multi-selection: it keeps the selection while pointer is down, and a release that
@@ -6711,6 +7374,18 @@ public:
     void ApplyGroupLayout(std::span<const GridGroupLayoutEntry> layout) noexcept;
     [[nodiscard]] std::vector<GridGroupLayoutEntry> CaptureGroupLayout() const;
     void NotifyDataChanged();
+    // Layout transition (off by default). The same contract as StackPanel::SetLayoutTransitionEnabled, for the rows: when on,
+    // after NotifyDataChanged (a sort, an insert, a removal) each Ready row that the last paint drew and that the next paint draws
+    // at another place glides from where it was drawn to its new place on the design system's spatial spring. Only the drawing
+    // moves: the hit test, the hover, the selection, the focus, the keyboard, the scroll offset and UI Automation use the rows at
+    // rest from the change on. A row that was not in view appears at its place, a row that leaves the view disappears, and a row
+    // that is not Ready takes its place, at once; rows are known by GetStableRowId only (the default ids are the row indices, so
+    // nothing glides). Nothing glides, the change being drawn at once, before the first paint, under reduced motion, while the Grid
+    // is hidden, disabled, out of view or in no host, after a new model, a change of the columns, the groups, the row or header
+    // heights, the size, the DPI, the density, the flow direction or the scroll offset since the last paint, or with more than 128
+    // rows in view; each of these, and turning it off, also lands a glide in flight. With it off the Grid holds nothing for it.
+    void SetLayoutTransitionEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool IsLayoutTransitionEnabled() const noexcept;
     [[nodiscard]] IGridModel* GetModel() const noexcept
     {
         return _model;
@@ -6723,9 +7398,12 @@ public:
         return _modelAssignment;
     }
     // W10.3, for a model that is also an IGridRowAvailability (found once by SetModel). Rows [firstRow, firstRow + count)
-    // changed state (arrived, failed, or evicted back to pending) for `generation`: repaints those of them in view and reads
-    // nothing. False, with nothing done, for another generation, a model that is not an IGridRowAvailability, or a call from
-    // another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
+    // changed state (arrived, failed, or evicted back to pending) for `generation`, the Grid's latest
+    // (GetRowRequestGeneration()): marks the Grid's UI Automation record, repaints those of them in view, begins the hide of
+    // the hovered row's tooltip and ends a keyboard inspection of the focused row when that row is among them. It reads no
+    // row's state or content; it may ask the model for the row count, the groups and, while an inspection is open, the
+    // focused row's index. False, with nothing done, for another generation, a model that is not an IGridRowAvailability,
+    // or a call from another thread than the one that assigned the model (refused with ERROR_INVALID_THREAD_ID and reported).
     bool NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t generation) noexcept;
     // The generation the Grid's row requests carry now: it moves with every model assignment and published data change.
     [[nodiscard]] uint64_t GetRowRequestGeneration() const noexcept
@@ -6825,6 +7503,13 @@ public:
     // The getter reads the drawn offset (past the range while the rubber band shows it).
     [[nodiscard]] double DebugGetVerticalScrollOffsetDip() const noexcept;
     [[nodiscard]] std::optional<size_t> DebugGetHoveredRow() const noexcept;
+    // W5.4: the rows whose hover fill moves, and a row's hover fill (by its stable id) on the host's animation clock while it moves.
+    [[nodiscard]] size_t DebugGetFadingHoverRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetHoverFillProgress(uint64_t rowId) const noexcept;
+    // W5.4: the rows whose selection look moves, and a row's selection look (by its stable id) on the host's animation clock
+    // while it moves (0 unselected, 1 selected).
+    [[nodiscard]] size_t DebugGetFadingSelectionRowCount() const noexcept;
+    [[nodiscard]] std::optional<float> DebugGetSelectionProgress(uint64_t rowId) const noexcept;
     void DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept;
     struct GridDebugTextLayoutStatistics
     {
@@ -6914,6 +7599,7 @@ public:
 protected:
     void PropagateHost(ControlHost* host) noexcept override;
     void OnHidden() noexcept override;
+    void OnEnabledChanged(bool enabled) noexcept override;
     void OnBoundsChanged() noexcept override;
 
 private:
@@ -7132,12 +7818,54 @@ private:
     mutable wil::com_ptr<IDWriteInlineObject> _cellEllipsis;
     [[nodiscard]] VisibleColumnSpan ComputeVisibleColumnSpan(float clipRightDip) const noexcept;
     [[nodiscard]] bool HasAnimatedVisibleCells() const;
-    [[nodiscard]] GridSortGlyphVisualState ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, uint64_t nowTickMs) const noexcept;
-    [[nodiscard]] float ComputeSortGlyphTransitionProgress(uint64_t nowTickMs) const noexcept;
+    // The sort glyphs of a column at a cross-fade progress (1: at rest, as the sort column rests).
+    [[nodiscard]] GridSortGlyphVisualState ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, float progress) const noexcept;
+    // The sort glyph's cross-fade progress as Paint shows it (W5.4: the motion block's field on the host's clock; 1 at rest).
+    [[nodiscard]] float GetShownSortGlyphProgress(const ControlHost& host) const noexcept;
+    // W5.4: the loop of the spinners, busy header and indeterminate marquees (curve.loop) as Paint shows it (its phase in
+    // [0, 1); 0 at rest), and its tick: started, stopped and woken as what shows it needs. Returns whether it asks the next frame.
+    [[nodiscard]] float GetShownLoopPhase(const ControlHost& host) const noexcept;
+    bool AdvanceLoop(ControlHost& host, uint64_t nowTickMs, bool shown, bool frames) noexcept;
     [[nodiscard]] std::optional<size_t> ResolveHeaderBusyColumn() const noexcept;
     bool UpdateScrollbarHotState(const HitInfo& hit) noexcept;
     void SyncScrollbarAnimation(ControlHost& host) noexcept;
     void InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previousRow, std::optional<uint64_t> row) const;
+    // W5.4: the hover fill of the row left fades out and of the row entered fades in (spring.micro), each in a slot of the motion
+    // block with its stable row id (`previousId`, `id`); a row whose id is unknown shows its state at once, and `land` lands them all.
+    [[nodiscard]] bool HoverFillLandsAtOnce(const ControlHost& host) const noexcept;
+    [[nodiscard]] std::optional<uint64_t> FadingInHoverRowId() const noexcept;
+    void MoveHoverFill(ControlHost& host,
+                       std::optional<uint64_t> previousRow,
+                       std::optional<uint64_t> previousId,
+                       std::optional<uint64_t> row,
+                       std::optional<uint64_t> id,
+                       bool land);
+    // Lands the hover fills that move (only the one fading in when `fadingInOnly`); with a host, repaints the rows they were on.
+    void LandHoverFills(ControlHost* host, bool fadingInOnly);
+    // W5.4: what a selection change is compared with, held on the change's own stack, never in the Grid: the rows around the
+    // view before it (the visible rows the paint visits and one more on each side, at most kRows), each row's stable id and
+    // whether it was selected (a row that is not Ready is not read and takes no look). MoveSelectionLooks compares the rows in
+    // view after the change: each row whose selection changed moves its look in or out (spring.micro) in a slot of the motion
+    // block with its id, or every row lands at once (more rows than slots, a view taller than the record, or a change of a
+    // Grid that moves nothing). Neither copies the selection: their work is bounded by the rows in view.
+    struct SelectionLooksBefore final
+    {
+        static constexpr size_t kRows = 128u;
+        std::array<uint64_t, kRows> rowIds{};
+        std::array<bool, kRows> wasSelected{};
+        std::array<bool, kRows> read{}; // the row was Ready and its id read
+        size_t firstOrdinal = 0u;       // the visible ordinal of the first row recorded
+        size_t rowCount     = 0u;
+        bool recorded       = false; // the rows around the view are recorded (else the change lands at once)
+    };
+    [[nodiscard]] SelectionLooksBefore CaptureSelectionLooks() const noexcept;
+    void MoveSelectionLooks(const SelectionLooksBefore& before) noexcept;
+    // Lands every moving selection look (the caller repaints the whole Grid).
+    void LandSelectionLooks() noexcept;
+    [[nodiscard]] bool SelectionLooksLandAtOnce() const noexcept;
+    // The latest settle of a moving hover fill or selection look the last paint did not draw (0 if none).
+    [[nodiscard]] uint64_t UnseenMotionSettleMs() const noexcept;
+    void RequestMotionTicks(ControlHost& host) const noexcept;
     [[nodiscard]] size_t GetModelColumnIndexForDisplayIndex(size_t displayIndex) const noexcept;
     [[nodiscard]] size_t ResolveHeaderReorderTargetDisplayIndex(float xDip) const noexcept;
     void MoveColumnToDisplayIndex(size_t columnIndex, size_t targetDisplayIndex) noexcept;
@@ -7181,8 +7909,10 @@ private:
         double deferredWantOffsetDip = 0.0; // the vertical offset the held want was made at
         std::wstring pendingStateText;
         std::wstring failedStateText;
+        // The failed rows' text as the paint lays it out, made once and kept while its text, format, DPI and box fit.
+        std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter> failedText;
         // The pending rows whose placeholders the paints drew, clipped to the body, each once: what a pulse step repaints alone
-        // (W10.3; a failed row's bars do not pulse and are not kept).
+        // (W10.3; a failed row has no bars and is not kept).
         std::vector<D2D1_RECT_F> placeholderRowRects;
     };
     std::unique_ptr<RowAvailabilityState> _rowState;
@@ -7201,7 +7931,8 @@ private:
     // The placeholders' opacity, taken from this one place: full, except a pending row's bars in a shown episode, which pulse
     // (curve.loop, in 50 ms steps from the instant the episode was shown) unless motion is reduced.
     [[nodiscard]] float PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept;
-    // A pending or failed row's cells as Paint draws them: the column separators, and a placeholder per cell when showBars.
+    // A pending or failed row's cells as Paint draws them: a pending row's column separators, and a placeholder per cell when
+    // showBars; a failed row's failed-state text across its cells (W10.3).
     struct PlaceholderRow final
     {
         D2D1_RECT_F rowRect         = D2D1::RectF();
@@ -7306,7 +8037,8 @@ private:
     std::optional<size_t> _hoveredColumn;
     std::optional<size_t> _activeColumn;
     // The keyboard chose the current column (Ctrl+Left/Right, or RequestFocusCell): the focused row then outlines its cell.
-    bool _showCurrentCell = false;
+    bool _showCurrentCell         = false;
+    bool _layoutTransitionEnabled = false; // fills padding after _showCurrentCell: sizeof(Grid) does not grow for it
     struct GridPointerGesture
     {
         enum class Kind : uint8_t
@@ -7372,13 +8104,21 @@ private:
     GridPointerGesture _pointerGesture;
     ScrollbarHotPart _verticalScrollbarHotPart   = ScrollbarHotPart::None;
     ScrollbarHotPart _horizontalScrollbarHotPart = ScrollbarHotPart::None;
-    ScrollbarAnimationState _verticalScrollbarAnimation{};
-    ScrollbarAnimationState _horizontalScrollbarAnimation{};
+    // The scrollbars' hot strengths (track, thumb) the last change left (W5.4): what Paint shows while no field of the motion
+    // block moves them.
+    struct ScrollbarHotRest final
+    {
+        float track = 0.0f;
+        float thumb = 0.0f;
+    };
+    ScrollbarHotRest _verticalScrollbarHotRest{};
+    ScrollbarHotRest _horizontalScrollbarHotRest{};
     float _dragThumbOffsetDip = 0.0f;
     bool _headerBusy          = false;
     mutable std::optional<bool> _animatedVisibleCells;
-    // What the last Tick found looping (spinners, busy headers, the sort glyph), stated to the frame schedule (W3.4).
-    bool _motionLooping = false;
+    // W5.4: an indeterminate marquee in view (or one that may be: the answer came from the model, not a whole paint), so the
+    // loop moves every frame; spinners alone step (Grid::AdvanceLoop).
+    mutable bool _marqueeShown = false;
     void StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept;
     friend struct MotionScheduleAccess;
     std::wstring _emptyStateText;
@@ -7401,13 +8141,31 @@ private:
     size_t _debugLastHeaderReorderFromDisplayIndex             = 0u;
     size_t _debugLastHeaderReorderRawTargetDisplayIndex        = 0u;
     size_t _debugLastHeaderReorderNormalizedTargetDisplayIndex = 0u;
-    struct SortGlyphTransitionState final
+    // Motion (W5.4): the sort glyph's cross-fade (spring.micro) with the two sort states it fades between, the scrollbars'
+    // hot strengths (spring.micro), the loop of the spinners and marquees (curve.loop) and the rows' moving hover fills and
+    // selection looks (spring.micro, a few slots each), defined in src/Controls/DxUi.Grid.cpp. Allocated by the first change
+    // that moves on a host; released once every field rests.
+    struct Motion;
+    struct MotionDeleter // not final: an empty deleter keeps the pointer at 8 bytes
     {
-        GridSortSpec from{};
-        GridSortSpec to{};
-        uint64_t startTickMs = 0u;
-        bool active          = false;
-    } _sortGlyphTransition{};
+        void operator()(Motion* motion) const noexcept;
+    };
+    std::unique_ptr<Motion, MotionDeleter> _motion;
+    Motion& EnsureMotion() noexcept;
+    // The rows' glide after a data change (W5.5; SetLayoutTransitionEnabled), defined in src/Controls/DxUi.Grid.cpp: the rows the
+    // last whole paint drew (stable id, drawn top) and the rows that glide. Allocated by the first whole paint with the transition
+    // on and released when it is turned off or the Grid is hidden: a Grid with it off holds this empty pointer only.
+    struct RowGlide;
+    struct RowGlideDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(RowGlide* glide) const noexcept;
+    };
+    mutable std::unique_ptr<RowGlide, RowGlideDeleter> _rowGlide;
+    friend struct GridRowGlideAccess;
+    // Every row at rest at once; `forgetDrawn` also forgets the last paint's rows (the next change then lands at once).
+    void LandRowGlide(bool forgetDrawn) const noexcept;
+    // The glide's frame: lands it where it must land, else advances it and repaints the body. Returns whether it still moves.
+    bool AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept;
 };
 #pragma warning(pop)
 
@@ -7618,7 +8376,7 @@ private:
     // The field's target: 1 or 0.
     [[nodiscard]] float MotionRestProgress(MotionField field) const noexcept;
     // Moves the field toward `on` (1) or off (0) under spring.micro: at once with no motion without a host, before the
-    // first paint on it, when hidden or disabled, under reduced motion, and for focus in High Contrast.
+    // first paint on it, when hidden or disabled, under MotionMode::Remove, and in High Contrast.
     void MoveMotion(MotionField field, bool on) noexcept;
     void NotifyChange(SplitterChangePhase phase) noexcept;
     bool _subtle        = false;
@@ -8589,7 +9347,14 @@ private:
     void PublishPreparedContent() noexcept;
     void CancelPreparedContent() noexcept;
     void CancelPreparedVisualContent(Control* subtree = nullptr) noexcept;
-    bool _embedded                              = false;
+    bool _embedded                  = false;
+    bool _embeddedViewHiddenOrEmpty = false; // the EmbeddedHost's view is hidden (SetVisible) or has no size (Prepare)
+    friend struct PageTransitionAccess;      // library-internal: whether a page change is made while not shown; not API
+    // Whether the native window shows nothing now, asked of the window itself: the suspend latches below follow it only at a message,
+    // a wake or a schedule change. It is not visible when it or an ancestor is hidden or in a redraw block, or when its top-level
+    // window is minimized (a minimized child window is not counted). Its own redraw switch is read apart: a show inside the block
+    // makes the window visible again. False for an embedded host; a host with no window is judged by its own switches alone.
+    [[nodiscard]] bool IsNativeWindowNotShown() const noexcept;
     void* _embeddedContext                      = nullptr;
     void (*_embeddedInvalidate)(void*) noexcept = nullptr;
     friend void ShutdownAllWindowHostsForProcessExit() noexcept;
@@ -8695,6 +9460,17 @@ private:
     bool _paintingLimitBounded      = false;
     const Control* _paintingControl = nullptr;
     D2D1_RECT_F _paintingLimitDip   = D2D1::RectF();
+#if defined(_DEBUG)
+    // Debug builds only: the controls that paint outside their bounds and the marks drawn over them (Diagnostics::paintBoundsMark;
+    // PaintExtentAccess, DxUi.cpp). Null until the first one.
+    struct PaintMarks;
+    struct PaintMarksDeleter // not final: an empty deleter keeps the pointer at 8 bytes
+    {
+        void operator()(PaintMarks* marks) const noexcept;
+    };
+    std::unique_ptr<PaintMarks, PaintMarksDeleter> _paintMarks;
+    const ID2D1DeviceContext* _paintFrameContext = nullptr; // identity only: the context the last frame started on
+#endif
     // Where a region paint that meets text drawn now makes the control drawing it paint again (W9.5), in device pixels of the
     // view: the ScrollPanel viewports and the clipping controls (kClipsText) the paint is inside, unbounded outside them. A
     // retained text layout's place on screen never reaches beyond it (TextLayoutCacheAccess).
@@ -8860,7 +9636,9 @@ private:
     void EndPointerHitEvent() noexcept;
     [[nodiscard]] WindowHostCursorKind ResolveCursorKindForPoint(D2D1_POINT_2F pointDip) noexcept;
     [[nodiscard]] HCURSOR ResolveCursorHandle(WindowHostCursorKind cursorKind) const noexcept;
-    void UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
+    // Updates the hover and delivers the move to the hovered control (a pointer move's one delivery on either host when nothing
+    // is captured). Returns whether that control handled the move: false when no control received it.
+    bool UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept;
     // W5.3: a native mouse message's part in the resting mouse (a contact's frame, a leave and a non-client move forget it).
     void NoteRestingMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool contactFrame) noexcept;
     // W5.3: a transform or clip effect moved: the next tick stage resolves the hover again at the resting mouse. The mark only
@@ -9481,7 +10259,7 @@ private:
     std::optional<PendingNativeTextInputPaintMetric> _pendingNativeTextInputPaintMetric;
 
     std::unique_ptr<Control> _root;
-    TooltipLayer _tooltipLayer;
+    TooltipLayer _tooltipLayer{*this};
     uint64_t _tooltipInspectionRevision                         = 0u;
     bool _releasingTooltipDismissCapture                        = false;
     mutable uint64_t _debugInvalidateCount                      = 0u;

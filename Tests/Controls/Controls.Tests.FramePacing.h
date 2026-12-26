@@ -16,6 +16,8 @@ void TestFramePacingEmbeddedHostOwnsNoPacer();
 void TestFramePacingDetachFuzz();
 void TestFramePacingDestroyWindowReleasesWithoutShrink();
 void TestFramePacingHiddenReleaseAtNextMessage();
+void TestFramePacingShowCancelsHiddenRelease();
+void TestFramePacingFrameForShowCancelsHiddenRelease();
 // Hardware only (a capability skip on WARP or without a hardware adapter): FX11 transitions driven by the display, the
 // animation sample against the compositor target per paced frame, written to .build/w36/fx11-<refresh>hz.json.
 void TestFramePacingSampleTimeIsTargetTimeOnHardware();

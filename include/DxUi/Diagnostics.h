@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string_view>
 #include <windows.h>
@@ -28,4 +29,10 @@ using Sink                                          = void (*)(std::wstring_view
 using PerformanceSink                               = void (*)(const PerformanceRecord&) noexcept;
 inline thread_local Sink sink                       = nullptr;
 inline thread_local PerformanceSink performanceSink = nullptr;
+// The mark a Debug build of the library draws in the window over a control that paints outside its bounds (docs/layout.md): an
+// outline and one line of text, for as long as the control does. One switch for each module: an executable and a DLL that both
+// link the library each have their own, which the hosts of that module read. Any thread may set it; it is read at the start of each
+// host's frame: turned off, the marks go at the host's next frame. It does not stop the text report, which goes to `sink` and the
+// debugger's output. A Release build of the library draws no mark and does not read it.
+inline std::atomic<bool> paintBoundsMark{true};
 } // namespace DxUi::Diagnostics

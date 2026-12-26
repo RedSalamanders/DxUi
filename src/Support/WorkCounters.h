@@ -32,6 +32,7 @@
     X(frame, hitTests)               /* Host hit tests that walked the control tree (overlays, then children) to find the control under a point. */            \
     X(frame, inkEscapes)             /* Controls whose paint first drew text beyond their bounds plus reach (W4.10): their extent becomes unbounded. */        \
     X(frame, invalidations)          /* ControlHost::Invalidate requests (a native InvalidateRect or an embedded invalidation callback), changed or not. */    \
+    X(frame, motionOffsetPaints)     /* Paints that drew content away from its place, or at another size or transform, by a motion in flight (W5.14). */       \
     X(frame, motionSeenRefreshes) /* Tests of whether every motion request's control can be seen, run because a revision that can change it moved (W3.4). */   \
     X(frame,                                                                                                                                                   \
       motionSpringSettleSolves) /* Spring settle-instant solves (SpringSettleSeconds): one per spring retarget of an animated field, none per frame (W5.2). */ \
@@ -72,6 +73,7 @@
     X(frame, renders)                       /* Native WindowHost render passes (BeginDraw to EndDraw). */                                                      \
     X(frame, shadowPasses)                  /* Shadow effect passes drawn (DrawShadowEffectPass): popups, cards and other elevated surfaces. */                \
     X(frame, showPaintsValidated)           /* WM_PAINTs at a show validated without a render: the frame presented for the show was current (W2.4). */         \
+    X(frame, styleResolutions)              /* Styles of a Button, Toggle, Checkbox or RadioButton resolved from the theme (W5.14). */                         \
     X(frame, swapChains)                    /* Swap chains native hosts created, for composition or for a window. */                                           \
     X(frame, tickCalls)                     /* Control::Tick calls the frame schedule made for due requests (whole-tree walks excluded). */                    \
     X(frame, tickCatchUps)       /* Ticks before a frame paints of motion whose control was shown again by something else: scroll, show, reselect (W3.4). */   \
@@ -82,6 +84,7 @@
     X(frame, tickLegacyTreeWalks)      /* Whole-tree ticks an anonymous RequestAnimation() asked for; the library's own controls never do. */                  \
     X(frame, tickRequesters)           /* Due requests the frame schedule found at its wakes or a frame caught up (W3.4), one per control. */                  \
     X(frame, tooltipDeadlineTicks)     /* Host tooltip-layer Ticks at a reached show or hide deadline; never between deadlines. */                             \
+    X(frame, tooltipFadeTicks)         /* Wakes that advanced the host tooltip picture's fade (W5.4): one per frame while it moves, none once it lands. */     \
     X(frame, tooltipShowsDropped)      /* Pending tooltip shows a host dropped because it was hidden before they came due. */                                  \
     X(frame, tooltipTargetMarks)       /* Changes that marked a pending or shown supplemental tooltip's target for re-resolution at the next wake. */          \
     X(frame, tooltipTargetValidations) /* Wakes that resolved the supplemental tooltip's target again: marked, or at the tooltip's own deadline. */            \
@@ -159,6 +162,7 @@
 
 // Lists: Grid and Tree.
 #define DXUI_WORK_COUNTERS_LISTS(X)                                                                                                                            \
+    X(lists, failedRowTexts)           /* Failed Grid and Tree rows whose failed-state text a paint drew, in place of bars (W10.3). */                         \
     X(lists, gridCollectOrderedGroups) /* Grid collections of the model's groups (every GetGroup, sorted and sanitized). */                                    \
     X(lists, gridColumnDescRebuilds)   /* Grid column-description cache fills: one GetColumn per column. */                                                    \
     X(lists, gridGetColumnCalls)       /* IGridModel::GetColumn calls a Grid made, those of the cache fills included. */                                       \
@@ -175,7 +179,13 @@
     X(lists, listExtentsSteps)         /* Search steps of the list extents (W10.1): binary-search halvings over exceptions and boundary corrections. */        \
     X(lists, treeIdIndexBuilds)        /* Builds of a Tree's id-to-row index: one model read of every visible row. */                                          \
     X(lists, treeItemReads)            /* ITreeModel::GetVisibleItem calls a Tree made outside Paint, ITreeModel's own FindVisibleItemById included. */        \
-    X(lists, treeModelLookups)         /* ITreeModel::FindVisibleItemById calls a Tree made. */
+    X(lists, treeModelLookups)         /* ITreeModel::FindVisibleItemById calls a Tree made. */                                                                \
+    X(lists, treePlaceholderRows)      /* Placeholder pills a Tree drew for rows its model has not got yet (W10.3; a failed row draws its text). */            \
+    X(lists, treeRowArrivals)          /* Tree::NotifyRowStatesChanged calls accepted: the current generation, on the owner thread (W10.3). */                 \
+    X(lists, treeRowContentReads)      /* Rows whose content (text, icon, badge, tooltip) a Tree paint, tooltip or type-ahead used (W10.3). */                 \
+    X(lists, treeRowRequests)          /* ITreeRowAvailability::RequestRows calls a Tree made, empty wants included (W10.3). */                                \
+    X(lists, treeRowRuns)              /* ITreeRowAvailability::GetRowRun calls a Tree made (W10.3). */                                                        \
+    X(lists, treeStaleArrivals)        /* Tree::NotifyRowStatesChanged calls refused for another generation than the current one (W10.3). */
 
 // Rich documents.
 #define DXUI_WORK_COUNTERS_RICH(X)                                                                                                                             \
@@ -271,7 +281,7 @@
 #define DXUI_WORK_COUNTERS_MEMORY(X)                                                                                                                           \
     X(memory, controlHeapSizeReads)     /* HeapSize calls control object allocation made, one per block allocated while an allocation sink was set. */         \
     X(memory, deviceTrims)              /* IDXGIDevice3::Trim calls DxUi made on its own native device stack (W9.2); never on an application's device. */      \
-    X(memory, direct2dClears)           /* ID2D1Device::ClearResources calls: the native stack's unseen trim and GraphicsDevice::ClearCachedResources. */      \
+    X(memory, direct2dClears)           /* ClearResources calls: GraphicsDevice::ClearCachedResources and the tests' seam; the unseen trim makes none. */      \
     X(memory, immediateContextFlushes)  /* ClearState and Flush pairs DxUi issued on a D3D11 immediate context (native swap-chain retirement, W9.2). */        \
     X(memory, pageSnapshotBytes)        /* Pixel bytes of the transition snapshots made (PageHost outgoing page and source, W5.6; Tree collapse, W5.5). */     \
     X(memory, swapChainsReleasedUnseen) /* Native swap chains released because their window was minimized or hidden (W9.2). */                                 \
@@ -594,6 +604,16 @@ inline void NotePaintDispatch() noexcept
     auto& frame = Work().frame;
     ++frame.treeVisitsPaint;
     ++frame.paintExecutions;
+}
+
+// One paint of one moving thing (W5.14): counted when `away`, drawn at a place, a size or a transform that is not its own because a
+// motion is in flight. A color or an opacity in flight is not counted, nor what follows the pointer, nor what is not seen (not
+// drawn, or fully transparent). A thing's own place is where it rests: a loop's traveling band (the ProgressBar's segment, the
+// Grid's marquee) rests at its still phase and counts away from it. What steps through pictures in place (the Grid's spinner and
+// busy glyphs) draws each at its own place, size and angle: not counted.
+inline void NoteMotionOffsetPaint(bool away) noexcept
+{
+    Work().frame.motionOffsetPaints += away ? 1u : 0u;
 }
 
 // Counts one created resource and, under a tracker, holds it for destruction counting.

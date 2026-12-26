@@ -628,6 +628,26 @@ float HairlineCenterDip(const ControlHost& host, float centerDip) noexcept
     return LineCenterDipAt(PaintExtentAccess::PixelScale(host), centerDip, HairlineWidthPx(host));
 }
 
+#if defined(_DEBUG)
+namespace
+{
+// Debug builds only: a shape about to be drawn, for the report of a control that paints outside its bounds. Its box is grown by
+// a stroke's half width; a shape with no alpha or an empty box is nothing.
+void NoteShapeDrawn(ControlHost& host, const D2D1_RECT_F& box, const D2D1_COLOR_F& color, float growX = 0.0f, float growY = 0.0f) noexcept
+{
+    const D2D1_RECT_F grown = D2D1::RectF(box.left - growX, box.top - growY, box.right + growX, box.bottom + growY);
+    if (color.a > 0.0f && grown.right > grown.left && grown.bottom > grown.top)
+        PaintExtentAccess::NoteShape(host, grown);
+}
+
+[[nodiscard]] D2D1_RECT_F EllipseBox(const D2D1_ELLIPSE& ellipse) noexcept
+{
+    return D2D1::RectF(
+        ellipse.point.x - ellipse.radiusX, ellipse.point.y - ellipse.radiusY, ellipse.point.x + ellipse.radiusX, ellipse.point.y + ellipse.radiusY);
+}
+} // namespace
+#endif
+
 void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounded, const D2D1_COLOR_F& color) noexcept
 {
     auto* dc = host.GetDeviceContext();
@@ -638,6 +658,9 @@ void FillRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounde
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, rounded.rect, color);
+#endif
         dc->FillRoundedRectangle(&rounded, brush);
     }
 }
@@ -652,6 +675,9 @@ void DrawRoundedRectWithColor(ControlHost& host, const D2D1_ROUNDED_RECT& rounde
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, rounded.rect, color, strokeWidth * 0.5f, strokeWidth * 0.5f);
+#endif
         dc->DrawRoundedRectangle(&rounded, brush, strokeWidth);
     }
 }
@@ -666,6 +692,9 @@ void FillRectangleWithColor(ControlHost& host, const D2D1_RECT_F& rect, const D2
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, rect, color);
+#endif
         dc->FillRectangle(rect, brush);
     }
 }
@@ -680,6 +709,15 @@ void DrawLineWithColor(ControlHost& host, D2D1_POINT_2F from, D2D1_POINT_2F to, 
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        // Flat ends: the stroke grows the line only across its direction.
+        if (const float length = std::hypot(to.x - from.x, to.y - from.y); length > 0.0f)
+            NoteShapeDrawn(host,
+                           D2D1::RectF((std::min)(from.x, to.x), (std::min)(from.y, to.y), (std::max)(from.x, to.x), (std::max)(from.y, to.y)),
+                           color,
+                           strokeWidth * 0.5f * std::abs(to.y - from.y) / length,
+                           strokeWidth * 0.5f * std::abs(to.x - from.x) / length);
+#endif
         dc->DrawLine(from, to, brush, strokeWidth);
     }
 }
@@ -694,6 +732,9 @@ void FillEllipseWithColor(ControlHost& host, const D2D1_ELLIPSE& ellipse, const 
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, EllipseBox(ellipse), color);
+#endif
         dc->FillEllipse(&ellipse, brush);
     }
 }
@@ -708,6 +749,9 @@ void DrawEllipseWithColor(ControlHost& host, const D2D1_ELLIPSE& ellipse, const 
 
     if (auto* brush = host.GetSolidBrush(color))
     {
+#if defined(_DEBUG)
+        NoteShapeDrawn(host, EllipseBox(ellipse), color, strokeWidth * 0.5f, strokeWidth * 0.5f);
+#endif
         dc->DrawEllipse(&ellipse, brush, strokeWidth);
     }
 }
@@ -1306,6 +1350,90 @@ void DrawCenteredTextBox(ControlHost& host,
         DrawHostText(host, dc, text, format, origin, size, brush, kTextDrawOptions);
 }
 
+void Detail::FailedRowTextDeleter::operator()(FailedRowText* text) const noexcept
+{
+    delete text;
+}
+
+void DrawFailedRowText(ControlHost& host,
+                       std::unique_ptr<Detail::FailedRowText, Detail::FailedRowTextDeleter>& slot,
+                       std::wstring_view text,
+                       FontRole role,
+                       const D2D1_RECT_F& box,
+                       const D2D1_COLOR_F& color,
+                       FlowDirection flowDirection) noexcept
+{
+    const float width  = box.right - box.left;
+    const float height = box.bottom - box.top;
+    auto* const dc     = host.GetDeviceContext();
+    if (text.empty() || ! (width > 0.0f) || ! (height > 0.0f) || ! dc)
+        return;
+    auto* const format =
+        host.GetTextFormat(role, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, ResolveReadingDirection(flowDirection));
+    auto* const factory = host.GetWriteFactory();
+    if (! format || ! factory)
+        return;
+    const float dpi                = host.GetDpi();
+    Detail::FailedRowText* current = slot.get();
+    if (! current || ! current->layout || current->format.get() != format || current->dpi != dpi || current->heightDip != height || current->text != text)
+    {
+        if (! current)
+        {
+            slot.reset(new (std::nothrow) Detail::FailedRowText());
+            current = slot.get();
+            if (! current)
+                return;
+        }
+        current->layout.reset();
+        wil::com_ptr<IDWriteTextLayout> layout;
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(CountedCreateTextLayout(factory, text.data(), static_cast<UINT32>(text.size()), format, width, height, layout.put())) ||
+            FAILED(layout->GetMetrics(&metrics)))
+            return;
+        if (! current->ellipsis || current->format.get() != format)
+        {
+            current->ellipsis.reset();
+            if (FAILED(factory->CreateEllipsisTrimmingSign(format, current->ellipsis.put())))
+                return;
+        }
+        const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0u, 0u};
+        if (FAILED(layout->SetTrimming(&trimming, current->ellipsis.get())))
+            return;
+        try
+        {
+            current->text.assign(text);
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+        catch (const std::exception&)
+        {
+            Failure::FailUnexpected();
+        }
+        current->layout          = std::move(layout);
+        current->format          = format;
+        current->dpi             = dpi;
+        current->widthDip        = width;
+        current->heightDip       = height;
+        current->naturalWidthDip = metrics.widthIncludingTrailingWhitespace;
+    }
+    else if (width != current->widthDip && (current->naturalWidthDip > width || current->naturalWidthDip > current->widthDip))
+    {
+        // The whole text does not fit one of the two widths: the line ends where this box ends.
+        if (FAILED(current->layout->SetMaxWidth(width)))
+            return;
+        current->widthDip = width;
+    }
+    auto* const brush = host.GetSolidBrush(color);
+    if (! brush)
+        return;
+    // Leading alignment: right to left, the layout's box ends at this box's right edge, wherever the reused layout is wider.
+    const float left = flowDirection == FlowDirection::RightToLeft ? box.right - current->widthDip : box.left;
+    dc->DrawTextLayout(D2D1::Point2F(left, box.top), current->layout.get(), brush, kTextDrawOptions);
+    ++Detail::Work().lists.failedRowTexts;
+}
+
 namespace
 {
 // The chevron glyph centered in `rect`, drawn with `options` (DrawCenteredText's format and options when they are kTextDrawOptions);
@@ -1406,6 +1534,7 @@ void DrawDisclosureChevronBox(ControlHost& host,
     }
 
     const DisclosureChevronVisualState visual = ResolveDisclosureChevronVisualState(expandedProgress, collapsedDirection);
+    Detail::NoteMotionOffsetPaint(visual.rotationDegrees != 0.0f); // drawn turned: the Button's, the Expander's and the Tree's
     if (visual.rotationDegrees == 0.0f)
     {
         DrawChevronGlyphWithOptions(host, rect, visual.direction, color, kTextDrawOptions, glyphBox);
@@ -1638,6 +1767,16 @@ std::unique_ptr<Control> Panel::TakeChild(size_t index) noexcept
             host->SetFocusControl(nullptr);
         if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
             return {};
+        // W5.5: with the layout transition on, the child's picture is made now, while it is still this panel's and drawn; the
+        // next layout pass fades it out where it was drawn. Its paint is application code: it may retire this panel or the
+        // child, or put the focus or a capture back into the child. It runs before the guards below, which then keep such a
+        // child in place (the picture of a child that stays is released by the next pass).
+        if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        {
+            PaintExtentAccess::CaptureRemovedChild(*this, *requested);
+            if (ownerLifetime.expired() || childLifetime.expired() || GetHost() != host)
+                return {};
+        }
         // Preserve focus/capture restored by the callback instead of detaching its live target.
         if (Control* focused = host->GetFocusControl(); focused && IsControlInTree(requested, focused))
             return {};
@@ -1710,14 +1849,27 @@ void Panel::ClearChildren() noexcept
     // Dispatch against the entry snapshot. Reentrant additions stay in the live panel while the original owners are
     // detached from it, so recursive ClearChildren calls cannot invalidate this pass.
     auto children = std::exchange(_children, std::vector<std::unique_ptr<Control>>{});
+    // Every child leaves the panel before the first callback, which may destroy it: the children outlive it here.
+    for (const auto& child : children)
+    {
+        if (child)
+            child->_parent = nullptr;
+    }
+    // The request below, or the detach of one child, may destroy the host: it takes the others off itself.
+    const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    Detail::HostChange walk(Detail::g_hostWalks, *this, ownerLifetime, GetHost(), nullptr);
+    walk.held = &children;
     InvalidateMeasure();
     for (auto& child : children)
     {
         if (child)
         {
-            child->_parent                         = nullptr;
             const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
+            walk.leaving                           = child.get();
+            walk.leavingLifetime                   = &childLifetime;
             child->PropagateHost(nullptr);
+            walk.leaving         = nullptr;
+            walk.leavingLifetime = nullptr;
             if (childLifetime.expired())
             {
                 static_cast<void>(child.release());
@@ -1754,6 +1906,7 @@ const Control* Panel::GetLogicalChild(size_t index) const noexcept
 void Panel::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    const Detail::HostChange walk(Detail::g_hostWalks, *this, ownerLifetime, GetHost(), host);
     if (_sideState && _sideState->layoutGlide && host != GetHost()) [[unlikely]]
         PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5: leaving or changing host lands and releases the glide
     Control::PropagateHost(host);
@@ -1761,7 +1914,9 @@ void Panel::PropagateHost(ControlHost* host) noexcept
     {
         return;
     }
-    ForEachPanelChildCallback(*this, ownerLifetime, [host](Control& child) { child.PropagateHost(host); });
+    // A child's attach or detach is application code. Where it moves the panel, that change walks every child itself: this one stops.
+    ForEachPanelChildCallback(
+        *this, ownerLifetime, [host](Control& child) { child.PropagateHost(host); }, NoopPanelChildCallback{}, [this, host] { return GetHost() == host; });
 }
 
 void Panel::OnFlowDirectionChanged() noexcept
@@ -1831,7 +1986,10 @@ void Panel::Paint(ControlHost& host) const
         if (auto* dc = host.GetDeviceContext())
             dc->GetTransform(&transform);
     }
-    // W5.5: a panel whose children glide draws each moving child where the glide puts it (one test per paint without it).
+    // W5.5: a panel whose children glide draws each moving child where the glide puts it (one test per paint without it), and
+    // first, under them, the pictures of the children it removed while they fade out.
+    if (_sideState && _sideState->layoutGlide) [[unlikely]]
+        PaintExtentAccess::PaintLayoutGlidePictures(host, *this);
     const Control::SideState::LayoutGlide* const glide = _sideState ? PaintExtentAccess::PaintedLayoutGlide(host, *this) : nullptr;
     const auto paintChild                              = [&host, cull, &transform, glide](const Control& child)
     {
@@ -1860,6 +2018,7 @@ void Panel::Paint(ControlHost& host) const
             void* observerContext = nullptr;
             if (const Detail::PaintObserverForTest observer = Detail::GetPaintObserverForTest(observerContext)) [[unlikely]]
                 observer(child, observerContext);
+            Detail::NoteMotionOffsetPaint(glides && drawn.transformed);
             child.Paint(host);
         }
     };
@@ -1991,6 +2150,31 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     };
 
     const std::weak_ptr<int> incomingLifetime = page ? GetControlLifetimeToken(*page) : std::weak_ptr<int>{};
+    // A page of the PageHost was asked to leave and is still its page. If the call ends so, the page may stand elsewhere than the
+    // PageHost: its detach is over, or stopped where a child of it moved the PageHost. It joins the PageHost's host again. Runs last,
+    // once the page the call brought is detached.
+    bool keptLeaves      = false;
+    const auto keepWhole = wil::scope_exit([this, &keptLeaves, &ownerLifetime]() noexcept
+    {
+        if (keptLeaves && ! ownerLifetime.expired())
+            AttachPagesWhole();
+    });
+    Detail::PageInHand incoming(*this, nullptr);
+    // A page this call does not install is refused: detached from the host it was attached to, then destroyed.
+    const auto refuse = wil::scope_exit([&page, &incomingLifetime, &incoming]() noexcept
+    {
+        if (! page)
+            return;
+        if (! incomingLifetime.expired())
+        {
+            page->_parent     = nullptr; // the page outlives a PageHost that application code destroyed
+            incoming.page     = page.get();
+            incoming.lifetime = incomingLifetime;
+            page->PropagateHost(nullptr);
+        }
+        if (incomingLifetime.expired())
+            static_cast<void>(page.release());
+    });
     if (page)
     {
         if (IsRenderStageActive())
@@ -2034,70 +2218,103 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         }
     }
 
+    // In hand only now: the attach follows a PageHost taken out during it by itself, with the whole subtree. Detached inside its own
+    // attach, the page would be on no host while the attach goes on to put its other children on the host that was left.
+    // A PageHost taken out until now has the page with it.
+    incoming.page     = page.get();
+    incoming.lifetime = incomingLifetime;
+    incoming.left     = false;
+
     ControlHost* const host = GetHost();
-    // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h).
-    const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove;
+    // Asked after each step that runs application code (a page's detach, a page's destructor, a focus or capture callback): whether
+    // the call goes on. A PageHost that left its host there, even if it came back, has detached the page that arrives, and attached
+    // again the page that leaves, which must not be destroyed on that host: the call ends, also one that brings no page, and the
+    // PageHost stays as its own detach left it.
+    const auto goesOn = [&ownerLifetime, &rolesUnchanged, &page, &incomingLifetime, &incoming, host]() noexcept
+    { return ! ownerLifetime.expired() && rolesUnchanged() && ! incoming.left && (! page || (! incomingLifetime.expired() && page->_host == host)); };
+    // A page whose class keeps the host from it is refused before anything of the PageHost's own pages is touched.
+    if (page && ! goesOn())
+        return;
+    // W5.6: "remove" lands at once and makes no snapshot; "reduce" and "full" animate (DxUi.PageTransition.h), unless the PageHost
+    // is not shown: nothing would tick or paint the transition, which would keep the page that leaves until the next show.
+    const bool animate = host && _currentPage && page && Detail::ResolvePageTransitionMode(*host) != Detail::PageTransitionMode::Remove &&
+                         ! PageTransitionAccess::IsNotShown(*host, *this);
     if (! animate)
     {
+        // W5.4 slice two: a page change that does not animate lands at once: one landing, no start.
+        const bool landsAtOnce = host && _currentPage && page;
         if (_outgoingPage)
         {
-            Control* const outgoing = _outgoingPage.get();
-            outgoing->PropagateHost(nullptr);
-            if (ownerLifetime.expired())
+            keptLeaves = true;
+            _outgoingPage->PropagateHost(nullptr);
+            if (! goesOn())
             {
                 return;
             }
-            if (_outgoingPage.get() != outgoing || ! rolesUnchanged())
-            {
-                return;
-            }
+            keptLeaves = false;
             _outgoingPage.reset();
             expectedOutgoing = nullptr;
             expectedOutgoingLifetime.reset();
+            // Its destructor is application code: a page change made there won, and its page is not this call's to detach.
+            if (! goesOn())
+            {
+                return;
+            }
         }
         if (_currentPage)
         {
-            Control* const current = _currentPage.get();
-            current->PropagateHost(nullptr);
-            if (ownerLifetime.expired())
-            {
-                return;
-            }
-            if (_currentPage.get() != current || ! rolesUnchanged())
-            {
-                return;
-            }
+            keptLeaves = true;
+            _currentPage->PropagateHost(nullptr);
         }
-        if (ownerLifetime.expired() || ! rolesUnchanged())
+        if (! goesOn())
         {
             return;
         }
-        _currentPage = std::move(page);
-        if (! FinishTransition())
+        keptLeaves    = false;
+        incoming.page = nullptr;
+        _currentPage  = std::move(page); // destroys the page it replaces
+        if (ownerLifetime.expired() || ! FinishTransition())
         {
             return;
         }
+        if (ControlHost* const landedOn = GetHost(); landsAtOnce && landedOn)
+            Detail::NoteMotion(*this,
+                               nullptr,
+                               nullptr,
+                               Detail::PageChangeToken(Detail::ResolvePageTransitionMode(*landedOn)),
+                               Detail::AnimationClockUs(landedOn->GetAnimationTickMs()),
+                               true,
+                               Detail::MotionFieldKind::Value);
         RequestInvalidate();
         return;
     }
 
+    // W5.14: a slide the theme no longer allows (it turned to Reduce since the last tick) lands now, not at the next tick, so the
+    // cross-fade that starts here pictures its page at rest.
+    if (PageTransitionAccess::EndsAtPageChange(*this, *host))
+    {
+        if (! FinishTransition())
+            return;
+        expectedOutgoing = nullptr;
+        expectedOutgoingLifetime.reset();
+        if (! goesOn())
+            return;
+    }
+
     // W5.6: a SetPage during a transition that has painted starts from what it shows (the next paint renders it into the
     // outgoing snapshot); one before any of it was painted replaces only the incoming page, which was never shown.
-    const bool interrupted     = _transition.active && _outgoingPage;
+    const bool interrupted     = HasActiveTransition() && _outgoingPage;
     const bool retarget        = interrupted && TransitionPainted();
     const bool replaceIncoming = interrupted && ! retarget;
     if (replaceIncoming)
     {
-        Control* const current = _currentPage.get();
-        current->PropagateHost(nullptr);
-        if (ownerLifetime.expired())
+        keptLeaves = true;
+        _currentPage->PropagateHost(nullptr);
+        if (! goesOn())
         {
             return;
         }
-        if (_currentPage.get() != current || ! rolesUnchanged())
-        {
-            return;
-        }
+        keptLeaves = false;
         _currentPage.reset();
         expectedCurrent = nullptr;
         expectedCurrentLifetime.reset();
@@ -2115,16 +2332,13 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     }
     else if (_outgoingPage)
     {
-        Control* const outgoing = _outgoingPage.get();
-        outgoing->PropagateHost(nullptr);
-        if (ownerLifetime.expired())
+        keptLeaves = true;
+        _outgoingPage->PropagateHost(nullptr);
+        if (! goesOn())
         {
             return;
         }
-        if (_outgoingPage.get() != outgoing || ! rolesUnchanged())
-        {
-            return;
-        }
+        keptLeaves = false;
         _outgoingPage.reset();
         expectedOutgoing = nullptr;
         expectedOutgoingLifetime.reset();
@@ -2132,7 +2346,7 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
 
     // Review 3, finding 3: the callbacks above (PropagateHost, ReleaseRetiredPage) may have detached the PageHost and destroyed
     // `host`, which the block below reads.
-    if (ownerLifetime.expired() || GetHost() != host || ! rolesUnchanged())
+    if (! goesOn())
     {
         return;
     }
@@ -2143,17 +2357,16 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     // application moves into the incoming page after SetPage is left alone.
     if (Control* const leaving = replaceIncoming ? nullptr : _currentPage.get())
     {
-        const auto unchanged = [&]() noexcept { return ! ownerLifetime.expired() && GetHost() == host && rolesUnchanged(); };
         if (Control* const captured = host->_capturedControl; captured && IsControlInTree(leaving, captured))
             host->CancelCapturedControlInteraction();
-        if (! unchanged())
+        if (! goesOn())
             return;
         ControlCaptureAccess::CancelContactCapturesIn(*host, *leaving);
-        if (! unchanged())
+        if (! goesOn())
             return;
         if (Control* const focused = host->GetFocusControl(); focused && IsControlInTree(leaving, focused))
             host->SetFocusControl(nullptr);
-        if (! unchanged())
+        if (! goesOn())
             return;
         // Review 3, finding 2: a callback above may have put the focus or the capture back inside the page (a focus-lost
         // handler that focuses its control again). SetPage cannot refuse as Panel::TakeChild does: it ends them once more,
@@ -2161,23 +2374,23 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
         // dropped by the next message's prune, the page being no logical child by then.
         if (Control* const captured = host->_capturedControl; captured && IsControlInTree(leaving, captured))
             host->CancelCapturedControlInteraction();
-        if (! unchanged())
+        if (! goesOn())
             return;
         if (Control* const focused = host->GetFocusControl(); focused && IsControlInTree(leaving, focused))
             host->SetFocusControl(nullptr);
-        if (! unchanged())
+        if (! goesOn())
             return;
         // Review 3, finding 4: the page stays hosted until landing, so what ends when a control leaves its host
         // (Control::PropagateHost) is ended here: its scrollers' pans, flings and wheel springs stop where they are drawn, and
         // a tooltip shown or pending for one of its controls is resolved again at the next frame (the PageHost in transition
         // hits nothing, so it ends).
         Detail::ScrollFeelAccess::EndGesturesIn(*leaving, *host, Detail::ScrollFeelAccess::EndScope::EveryMotion);
-        if (! unchanged())
+        if (! goesOn())
             return;
         if (host->MarkTooltipTargetStale())
         {
             host->OnTooltipScheduleChanged();
-            if (! unchanged())
+            if (! goesOn())
                 return;
         }
     }
@@ -2185,24 +2398,17 @@ void PageHost::SetPage(std::unique_ptr<Control> page, std::wstring connectedAnim
     NoteHitTestChange(*this, HitRevisionSite::PageTransitionStart); // a PageHost in transition hits nothing
     // W5.6: what the page at rest drew (its reach included) is repainted; from now on the PageHost draws inside its bounds
     // alone, so every cached extent of the host is stale.
-    if (! _transition.active)
+    if (! HasActiveTransition())
         RequestInvalidate();
-    if (ownerLifetime.expired() || ! rolesUnchanged())
+    if (! goesOn())
     {
         return;
     }
     ++host->_paintTopologyRevision;
     if (! replaceIncoming)
         _outgoingPage = std::move(_currentPage);
-    _currentPage                      = std::move(page);
-    _transition.active                = true;
-    _transition.startTickMs           = host->GetAnimationTickMs();
-    _transition.linearProgress        = 0.0f;
-    _transition.hasConnectedAnimation = false;
-#if DXUI_ENABLE_DIAGNOSTICS
-    _transition.debugFrozen         = false;
-    _transition.debugFrozenProgress = 1.0f;
-#endif
+    incoming.page = nullptr;
+    _currentPage  = std::move(page);
 
     const Control* source = nullptr;
     const Control* target = nullptr;
@@ -2228,11 +2434,6 @@ const Control* PageHost::GetPage() const noexcept
     return _currentPage.get();
 }
 
-bool PageHost::HasActiveTransition() const noexcept
-{
-    return _transition.active;
-}
-
 void PageHost::Paint(ControlHost& host) const
 {
     Control* const current = _currentPage.get();
@@ -2241,7 +2442,7 @@ void PageHost::Paint(ControlHost& host) const
         return;
     }
 
-    if (! _transition.active)
+    if (! HasActiveTransition())
     {
         // W5.12: a hidden page paints nothing, as a panel's hidden child. Hidden, it is not arranged at the page host's
         // bounds either, so what it would draw stands where it was, outside this control's extent.
@@ -2254,20 +2455,18 @@ void PageHost::Paint(ControlHost& host) const
             current->Paint(host);
         return;
     }
-    // A transition that began or lapsed while the page host was hidden received no ticks (a panel ticks only visible
-    // children): it resumes when it paints again, instead of holding the incoming page at progress 0 and refusing
-    // input until some other animation runs.
+    // A page change made while not shown lands and a hidden page host lands its transition, so neither is resumed here. A transition
+    // whose ticks nobody asks for any more (its request was cancelled, or the diagnostics freeze that held it was lifted) resumes
+    // when it paints, instead of holding the incoming page part way and refusing input until some other animation runs.
 #if DXUI_ENABLE_DIAGNOSTICS
-    if (! _transition.debugFrozen)
+    if (! PageTransitionAccess::ProgressFrozen(*this))
 #endif
     {
         host.RequestAnimation(*this);
     }
 
-    Debug::Perf::Scope transitionPaintPerf(L"dxui.animation.page_transition.paint");
-    transitionPaintPerf.SetValue0(static_cast<uint64_t>(_transition.linearProgress * 1000.0f));
-    transitionPaintPerf.SetValue1(_transition.hasConnectedAnimation ? 1u : 0u);
-    // W5.6: the outgoing page from its snapshot, the incoming page live, the connected element at its moving rectangle.
+    // W5.6: the outgoing page from its snapshot, the incoming page live, the connected element at its moving rectangle (its
+    // performance scope, dxui.animation.page_transition.paint, reads the motion core's progress there).
     PaintTransition(host);
 }
 
@@ -2279,7 +2478,7 @@ void PageHost::PaintOverlay(ControlHost& host) const
         return;
     }
 
-    if (! _transition.active)
+    if (! HasActiveTransition())
     {
         if (! current->IsVisible()) // W5.12: as Paint
             return;
@@ -2298,6 +2497,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     Control* const outgoing                   = _outgoingPage.get();
     const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
     const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+    const ControlHost* const hostAtEntry      = GetHost();
     bool keepTicking                          = false;
     // The host's frame schedule ticks each requesting page control itself; only a direct call walks the pages.
     const bool walkPages = host._tickWakeFrame == nullptr;
@@ -2305,7 +2505,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         ++Detail::Work().frame.treeVisitsTick;
         keepTicking = RenderEffectsAccess::Tick(*current, host, nowTickMs) || keepTicking;
-        if (ownerLifetime.expired())
+        if (ownerLifetime.expired() || GetHost() != hostAtEntry) // a page's tick is application code: host may be gone
         {
             return false;
         }
@@ -2317,7 +2517,7 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         ++Detail::Work().frame.treeVisitsTick;
         keepTicking = RenderEffectsAccess::Tick(*outgoing, host, nowTickMs) || keepTicking;
-        if (ownerLifetime.expired())
+        if (ownerLifetime.expired() || GetHost() != hostAtEntry) // a page's tick is application code: host may be gone
         {
             return false;
         }
@@ -2328,52 +2528,57 @@ bool PageHost::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     }
     // W5.6: the page a retarget kept is detached once its composite exists (outside paint, its callbacks run once).
-    if (RetiredPageReleasable() && ! ReleaseRetiredPage())
+    // Here and below: a page that leaves runs application code, which may have taken the PageHost out of `host` and destroyed it.
+    if (RetiredPageReleasable() && (! ReleaseRetiredPage() || GetHost() != &host))
     {
         return false;
     }
-    if (Detail::ResolvePageTransitionMode(host) == Detail::PageTransitionMode::Remove)
-    {
-        if (_transition.active)
-        {
-            if (! FinishTransition())
-            {
-                return false;
-            }
-            Invalidate(host);
-            return true;
-        }
-        return keepTicking;
-    }
-
-    if (! _transition.active)
+    if (! HasActiveTransition())
     {
         return keepTicking;
     }
-
-#if DXUI_ENABLE_DIAGNOSTICS
-    if (_transition.debugFrozen)
+    if (PageTransitionAccess::EndsUnderTheme(*this, host))
     {
-        const float frozenProgress = ClampUnit(_transition.debugFrozenProgress);
-        if (_transition.linearProgress != frozenProgress)
-        {
-            _transition.linearProgress = frozenProgress;
-            Invalidate(host);
-        }
-        return keepTicking;
-    }
-#endif
-
-    // W5.6: the transition ends when its last motion lands (curve.page for the pages, spring.spatial and curve.fade for the
-    // connected element), or at once when its snapshots no longer match (size, DPI, device).
-    if (! AdvanceTransitionMotion(host, nowTickMs))
-    {
-        if (! FinishTransition())
+        if (! FinishTransition() || GetHost() != &host)
         {
             return false;
         }
+        const bool again = keepTicking || HasActiveTransition(); // as at the landing below
+        Invalidate(host);
+        return again;
     }
-    // Every transition tick moves the pages, including the tick that settles them into their final state.
+
+    // W5.9: held at its start while a compositor layer is left under the pages; repainted the tick the last one goes.
+    switch (PageTransitionAccess::HoldForLayers(*this, host, Detail::AnimationClockUs(nowTickMs)))
+    {
+        case PageTransitionAccess::LayerHold::Held: Invalidate(host); return true;
+        // Runs no application code: only a native window has compositor layers, and its invalidation calls nothing back.
+        case PageTransitionAccess::LayerHold::Released: Invalidate(host); break;
+        case PageTransitionAccess::LayerHold::None: break;
+    }
+
+#if DXUI_ENABLE_DIAGNOSTICS
+    // The diagnostics seam's frozen progress: the frame stays where the seam put it (DebugFreezeTransitionProgress).
+    if (PageTransitionAccess::ProgressFrozen(*this))
+        return keepTicking;
+#endif
+
+    // W5.6: the transition ends when its last motion lands (the pages' own curve, spring.spatial and curve.fade for the
+    // connected element), or at once when its snapshots no longer match (size, DPI, device).
+    if (! AdvanceTransitionMotion(host, nowTickMs))
+    {
+        if (! FinishTransition() || GetHost() != &host)
+        {
+            return false;
+        }
+        // Nothing is left for a tick once it landed: only the pages ticked above ask for one (by a direct call also the page that
+        // left, whose answer costs one needless tick), or the transition of a page change that it has just made here. Read before the repaint is asked, which
+        // may run application code.
+        const bool again = keepTicking || HasActiveTransition();
+        Invalidate(host);
+        return again;
+    }
+    // Every transition tick moves the pages; the tick that lands them asks for its repaint above.
     Invalidate(host);
     return true;
 }
@@ -2399,23 +2604,6 @@ PageHostDebugState PageHost::DebugGetTransitionState(uint64_t nowTickMs) const n
     const ThemePalette theme = GetHost() ? GetHost()->GetTheme() : MakeDefaultThemePalette(false);
     return ResolveDebugState(theme, nowTickMs);
 }
-
-void PageHost::DebugFreezeTransitionProgress(float linearProgress) noexcept
-{
-    if (! _transition.active)
-    {
-        return;
-    }
-
-    _transition.debugFrozen         = true;
-    _transition.debugFrozenProgress = ClampUnit(linearProgress);
-    _transition.linearProgress      = _transition.debugFrozenProgress;
-}
-
-void PageHost::DebugUnfreezeTransitionProgress() noexcept
-{
-    _transition.debugFrozen = false;
-}
 #endif
 
 Control* PageHost::HitTest(D2D1_POINT_2F point)
@@ -2428,7 +2616,7 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
 
     // Point 8: in transition a pointer inside the PageHost reaches nothing: the PageHost itself is the hit result, and it
     // ignores the input (nothing beneath receives it either).
-    if (_transition.active)
+    if (HasActiveTransition())
     {
         return this;
     }
@@ -2441,7 +2629,7 @@ Control* PageHost::HitTest(D2D1_POINT_2F point)
         Control* const hit = RenderEffectsAccess::HitTest(*page, point);
         if (ownerLifetime.expired())
             return nullptr;
-        if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
+        if (pageLifetime.expired() || _currentPage.get() != page || HasActiveTransition())
         {
             return this;
         }
@@ -2462,7 +2650,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
         return nullptr;
     }
 
-    if (_transition.active)
+    if (HasActiveTransition())
     {
         return this; // point 8: the PageHost itself, which ignores the input
     }
@@ -2475,7 +2663,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
         const Control* const hit = RenderEffectsAccess::HitTest(const_cast<Control&>(*page), point);
         if (ownerLifetime.expired())
             return nullptr;
-        if (pageLifetime.expired() || _currentPage.get() != page || _transition.active)
+        if (pageLifetime.expired() || _currentPage.get() != page || HasActiveTransition())
         {
             return this;
         }
@@ -2490,7 +2678,7 @@ const Control* PageHost::HitTest(D2D1_POINT_2F point) const
 
 Control* PageHost::HitTestOverlay(D2D1_POINT_2F point)
 {
-    if (_transition.active || ! IsVisible() || ! IsEnabled() || ! _currentPage)
+    if (HasActiveTransition() || ! IsVisible() || ! IsEnabled() || ! _currentPage)
     {
         return nullptr;
     }
@@ -2509,7 +2697,7 @@ Control* PageHost::HitTestOverlay(D2D1_POINT_2F point)
 
 const Control* PageHost::HitTestOverlay(D2D1_POINT_2F point) const
 {
-    if (_transition.active || ! IsVisible() || ! IsEnabled() || ! _currentPage)
+    if (HasActiveTransition() || ! IsVisible() || ! IsEnabled() || ! _currentPage)
     {
         return nullptr;
     }
@@ -2529,46 +2717,83 @@ const Control* PageHost::HitTestOverlay(D2D1_POINT_2F point) const
 void PageHost::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    const bool leaves                      = GetHost() != host;
+    const Detail::HostChange walk(Detail::g_hostWalks, *this, ownerLifetime, GetHost(), host);
     Control::PropagateHost(host);
-    if (ownerLifetime.expired())
+    // Whether this change goes on, here and after each page: application code that moved the PageHost had that move walk every page,
+    // those in hand included.
+    const auto standsOnHost = [this, host, &ownerLifetime]() noexcept { return ! ownerLifetime.expired() && GetHost() == host; };
+    // The pages only a running call holds stay behind: this PageHost's own pages may join the next host, these do not. The page's
+    // own host is not asked: a page this walk was called from has left the host itself while children of it are still there.
+    for (Detail::PageInHand* held = leaves && (ownerLifetime.expired() || standsOnHost()) ? Detail::g_pagesInHand : nullptr; held; held = held->outer)
+        [[unlikely]]
     {
+        if (held->owner != this)
+            continue;
+        held->left = true;
+        if (held->page && ! held->lifetime.expired())
+            held->page->PropagateHost(nullptr);
+    }
+    // W5.6: a transition ends with the host it runs on (its snapshots and their context belong to that host's device).
+    const auto endTransition = [this]() noexcept
+    {
+        if (HasActiveTransition() && ! FinishTransition())
+            return false;
+        // The destructor of a page that left may have started another, on the host the PageHost stands on by then.
+        if (! HasActiveTransition())
+            _transitionState.reset();
+        return true;
+    };
+    // Before a page joins the next host: the pages that leave go off the host they are still on, and join no other. The PageHost may
+    // have reached that host before them, in a change that is still running: the host they are on is then being destroyed.
+    const auto standsElsewhere = [host](const Control* page) noexcept { return page && page->_host && page->_host != host; };
+    if (host && standsOnHost() && (leaves || standsElsewhere(_outgoingPage.get()) || standsElsewhere(_retiredPage.get())) && ! endTransition())
         return;
-    }
+    if (standsOnHost())
+    {
+        if (host && _childBoundsPending)
+        {
+            host->_pendingStages.page = true;
+            LayoutScopeAccess::MarkPending(*this);
+        }
 
-    if (host && _childBoundsPending)
-    {
-        host->_pendingStages.page = true;
-        LayoutScopeAccess::MarkPending(*this);
+        Control* const current                    = _currentPage.get();
+        Control* const outgoing                   = _outgoingPage.get();
+        const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
+        const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
+        if (current && ! currentLifetime.expired())
+            current->PropagateHost(host);
+        if (standsOnHost() && outgoing && outgoing != current && ! outgoingLifetime.expired() &&
+            (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
+            outgoing->PropagateHost(host);
     }
-
-    Control* const current                    = _currentPage.get();
-    Control* const outgoing                   = _outgoingPage.get();
-    const std::weak_ptr<int> currentLifetime  = current ? GetControlLifetimeToken(*current) : std::weak_ptr<int>{};
-    const std::weak_ptr<int> outgoingLifetime = outgoing ? GetControlLifetimeToken(*outgoing) : std::weak_ptr<int>{};
-    if (current && ! currentLifetime.expired())
+    // Detached mid-flight: the current page has left first. Where a page's detach has put the PageHost on a host again, that change has
+    // ended the transition already.
+    if (! host && standsOnHost())
+        static_cast<void>(endTransition());
+}
+// A page or a child that is on the host already is passed over. What joins it runs application code, which may take the PageHost out
+// of the host, or put it in another, while the walk of the page goes on for the children after it: a second pass follows the PageHost
+// (to no host as well). There is no third: code that moves the PageHost at every attach and detach would never let the call return.
+void PageHost::AttachPagesWhole() noexcept
+{
+    const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
+    if (! GetHost())
+        return; // its own detach took every page out whole
+    for (int pass = 0; pass < 2; ++pass)
     {
-        current->PropagateHost(host);
-        if (ownerLifetime.expired())
+        ControlHost* const host = GetHost();
+        for (std::unique_ptr<Control> PageHost::* const kept : {&PageHost::_currentPage, &PageHost::_outgoingPage, &PageHost::_retiredPage})
         {
-            return;
+            if (Control* const page = (this->*kept).get())
+                page->PropagateHost(host);
+            if (ownerLifetime.expired())
+                return;
+            if (GetHost() != host)
+                break;
         }
-    }
-    if (outgoing && outgoing != current && ! outgoingLifetime.expired() && (_currentPage.get() == outgoing || _outgoingPage.get() == outgoing))
-    {
-        outgoing->PropagateHost(host);
-        if (ownerLifetime.expired())
-        {
+        if (GetHost() == host)
             return;
-        }
-    }
-    // W5.6: detached mid-flight, the transition ends (its snapshots and their context belong to the host's device).
-    if (! host)
-    {
-        if (_transition.active && ! FinishTransition())
-        {
-            return;
-        }
-        _transitionState.reset();
     }
 }
 
@@ -2639,7 +2864,7 @@ void PageHost::OnHidden() noexcept
 {
     // F6: a hidden PageHost is not ticked; its transition lands now and releases its snapshots, its context and its outgoing
     // page, so nothing of it is held while hidden. Shown again, it shows its page at rest.
-    if (_transition.active && ! FinishTransition())
+    if (HasActiveTransition() && ! FinishTransition())
         return;
     const std::weak_ptr<int> ownerLifetime    = GetLifetimeToken();
     Control* const current                    = _currentPage.get();
@@ -3505,42 +3730,50 @@ void ControlHost::PublishPreparedContent() noexcept
     NotifyTextInputLayoutChanged(_nativeTextInputControl);
 }
 
+// A page's destructor is application code, as its detach is: after one has run, `this` is read only once the lifetime token said
+// that the PageHost still exists. So both pages are destroyed before the answer is read, which says exactly that to the callers.
 bool PageHost::FinishTransition() noexcept
 {
-    const bool wasActive = _transition.active;
+    const bool wasActive = HasActiveTransition();
     if (wasActive)
     {
         NoteHitTestChange(*this, HitRevisionSite::PageTransitionEnd); // the current page is hit again
     }
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
-    _transition.active                     = false;
+    DeactivateTransition();
+    auto outgoing = std::move(_outgoingPage);
+    auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite
+    // Both pages outlive a PageHost their leaving destroys (application code): neither reads its ancestors through it.
+    if (outgoing)
+        outgoing->_parent = nullptr;
+    if (retired)
+        retired->_parent = nullptr;
+    // The request below, the detach of the first, or of a child of either, may take the PageHost out and destroy the host: the
+    // PageHost's own detach has taken both pages out of it by then, with every child still there.
+    Detail::PageInHand outgoingInHand(*this, outgoing.get());
+    Detail::PageInHand retiredInHand(*this, retired.get());
     if (ControlHost* const host = GetHost(); host && wasActive)
     {
         // W5.6: the transition drew inside the PageHost's bounds alone; the page at rest reaches as far as it does: every cached
         // extent of the host is stale, and the page's extent repaints.
         ++host->_paintTopologyRevision;
         RequestInvalidate();
-        if (ownerLifetime.expired())
-            return false;
     }
-    _transition.hasConnectedAnimation = false;
-    _transition.linearProgress        = 1.0f;
-    _transition.startTickMs           = 0u;
-#if DXUI_ENABLE_DIAGNOSTICS
-    _transition.debugFrozen         = false;
-    _transition.debugFrozenProgress = 1.0f;
-#endif
-    ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
-    auto outgoing = std::move(_outgoingPage);
-    auto retired  = std::move(_retiredPage); // W5.6: a retarget's page kept for its composite
+    if (! ownerLifetime.expired())
+        ReleaseTransitionSnapshots(); // W5.6: the snapshots end with their transition
     if (outgoing)
     {
         outgoing->PropagateHost(nullptr);
     }
-    if (retired)
+    if (retired && retired->_host)
     {
         retired->PropagateHost(nullptr);
     }
+    // Both have left the host whole. Their destructors are application code too: no record names a page being destroyed.
+    retiredInHand.page  = nullptr;
+    outgoingInHand.page = nullptr;
+    retired.reset();
+    outgoing.reset();
     return ! ownerLifetime.expired();
 }
 
@@ -3887,7 +4120,7 @@ void Button::MotionDeleter::operator()(Motion* motion) const noexcept
 namespace
 {
 // The design-system token of each Button::MotionField (W5.4 motion table): washes on spring.micro, the chevron, knob, mark,
-// dot, dash and mark on spring.control.
+// dot, dash and mark on spring.control. Under MotionMode::Reduce Checked runs on spring.micro (Button::MoveMotion).
 constexpr std::array kButtonMotionTokens{Detail::MotionToken::SpringMicro,
                                          Detail::MotionToken::SpringMicro,
                                          Detail::MotionToken::SpringMicro,
@@ -3904,10 +4137,27 @@ float Button::MotionRestProgress(MotionField field) const noexcept
 
 float Button::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    const auto index = static_cast<size_t>(field);
-    if (_motion)
-        return _motion->fields[index].Value(host);
-    return (_motionRest >> index) & 1u ? 1.0f : 0.0f;
+    const float rest = MotionRestProgress(field);
+    if (! _motion)
+        return rest;
+    // The washes are colors (with the small size each carries); the other fields travel.
+    const float shown = _motion->fields[static_cast<size_t>(field)].Value(host);
+    return field == MotionField::Hover || field == MotionField::Focus || field == MotionField::Press
+               ? Detail::PaintedColorProgress(host.GetTheme(), shown, rest)
+               : shown;
+}
+
+bool Button::CheckedFades() const noexcept
+{
+    if (! _motion)
+        return false;
+    const Detail::AnimatedFloat& checked = _motion->fields[static_cast<size_t>(MotionField::Checked)];
+    return ! checked.IsAtRest() && checked.Motion().Token() == Detail::MotionToken::SpringMicro;
+}
+
+float Button::CheckedPlaceProgress(const ControlHost& host) const noexcept
+{
+    return CheckedFades() ? MotionRestProgress(MotionField::Checked) : MotionProgress(host, MotionField::Checked);
 }
 
 void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
@@ -3917,13 +4167,20 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
     const auto bit          = static_cast<uint8_t>(1u << index);
     const bool wasOn        = (_motionRest & bit) != 0u;
     ControlHost* const host = GetHost();
+    // A checked change moves a place or a size (the knob, the dot) and mixes colors. Under MotionMode::Reduce it is the fade of
+    // those colors, on the washes' token, as a page change takes curve.fade there; the token then tells the paint that the place
+    // is at its end (CheckedPlaceProgress), whatever the theme becomes meanwhile. A change made while such a fade is in flight is
+    // one more fade also under full motion, so no knob starts from part way.
+    const MotionMode mode           = host ? Detail::HostMotionPolicy(*host).Mode() : MotionMode::Remove;
+    const bool fadesChecked         = field == MotionField::Checked && (mode == MotionMode::Reduce || (mode == MotionMode::Full && CheckedFades()));
+    const Detail::MotionToken token = fadesChecked ? Detail::MotionToken::SpringMicro : kButtonMotionTokens[index];
     // Lands at once: no host, a control not yet painted on it (a state set up before the first frame), a hidden or disabled
-    // control (nothing ticks unseen), or the host's motion policy (reduced motion). Focus lands in High Contrast, where its ring
-    // and tint do not fade (ResolveFocusAnimationProgress).
-    // (the shared rule, Detail::StateChangeLandsAtOnce).
-    const bool land    = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest        = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
-    const float target = on ? 1.0f : 0.0f;
+    // control (nothing ticks unseen), or the host's motion policy (reduced motion): the shared rule,
+    // Detail::StateChangeLandsAtOnce, and for a fade of colors Detail::ColorChangeLandsAtOnce.
+    const MotionClass moved = Detail::ClassOf(token);
+    const bool land         = moved == MotionClass::Fade ? Detail::ColorChangeLandsAtOnce(host, *this) : Detail::StateChangeLandsAtOnce(host, *this, moved);
+    _motionRest             = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const float target      = on ? 1.0f : 0.0f;
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it, each
@@ -3932,7 +4189,7 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
             return;
         if (land)
         {
-            Detail::NoteMotionLanding(*this, kButtonMotionTokens[index]);
+            Detail::NoteMotionLanding(*this, token);
             RouteAffects(affects);
             return;
         }
@@ -3942,7 +4199,7 @@ void Button::MoveMotion(MotionField field, bool on, Affects affects) noexcept
                 Detail::AnimatedFloat(other == index ? (wasOn ? 1.0f : 0.0f) : (((_motionRest >> other) & 1u) ? 1.0f : 0.0f), kButtonMotionTokens[other]);
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, kButtonMotionTokens[index], land, affects));
+    static_cast<void>(Detail::MoveAnimated(*this, _motion->fields[index], target, token, land, affects));
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
@@ -4629,13 +4886,26 @@ void Button::Paint(ControlHost& host) const
                                     MotionRestProgress(MotionField::Press),
                                     0.0f);
     };
-    const ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    ButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // The text's offset is a movement. Wherever the policy refuses movements, a size or a place that a wash carries is at its
+    // end: under MotionMode::Reduce while the colors fade, and under Remove in a frame painted between a turn of the theme and the
+    // tick that lands the colors. (A size at its end one frame before its color is a landing one frame early; a size that goes
+    // back from its end, as it would when the theme turns from Reduce to Remove, is a step back.)
+    const float offsetAtEnd = IsEnabled() && MotionRestProgress(MotionField::Press) >= 0.5f ? kButtonPressedTextOffsetDip : 0.0f;
+    if ((IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress)) && ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
+    {
+        style.textOffsetXDip = offsetAtEnd;
+        style.textOffsetYDip = offsetAtEnd;
+    }
     // The hover and focus blends in flight are in-between colors (TransitionBrushScope): those that differ from the style at
     // their targets.
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     const float focusRingOpacity   = Detail::ClampProgress(focusProgress);
     const float disclosureProgress = MotionProgress(host, MotionField::Disclosure);
+    // Only a press carries the text's offset, the same on both axes. Where the policy refuses movements it does not move.
+    Detail::NoteMotionOffsetPaint(pressProgress != MotionRestProgress(MotionField::Press) && style.textOffsetXDip != offsetAtEnd &&
+                                  Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial));
     const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     const auto drawContent         = [&](std::wstring_view text, const D2D1_RECT_F& bounds, FontRole role, const D2D1_COLOR_F& color, bool wrap = false)
     {
@@ -5060,11 +5330,13 @@ bool Button::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         return false;
     }
 
-    if (virtualKey == VK_SPACE || virtualKey == VK_RETURN)
+    // A press with Alt held is the system's or the application's (Alt+Space opens the window menu): never an invocation.
+    if ((virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers))
     {
         return Invoke(host, false);
     }
-    if ((virtualKey == VK_F4 || (virtualKey == VK_DOWN && ModifiersContainAlt(modifiers))) && InvokeDropDown(host))
+    // F4 opens the drop-down only while Alt is not held (Alt+F4 closes the window); Alt+Down opens it.
+    if (((virtualKey == VK_F4 && ! ModifiersContainAlt(modifiers)) || (virtualKey == VK_DOWN && ModifiersContainAlt(modifiers))) && InvokeDropDown(host))
     {
         return true;
     }
@@ -5113,7 +5385,13 @@ bool Button::Tick(ControlHost& host, uint64_t nowTickMs)
     // Every animated field of the family (W5.4) advances in one call, which repaints while any moved and asks for its next wake.
     if (! _motion)
         return false;
-    _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
+    _motion->tickedUs    = Detail::AnimationClockUs(nowTickMs);
+    const auto landColor = [&](MotionField field) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->fields[static_cast<size_t>(field)]); };
+    landColor(MotionField::Hover);
+    landColor(MotionField::Focus);
+    landColor(MotionField::Press);
+    if (CheckedFades())
+        landColor(MotionField::Checked);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released (W5.4): _motionRest holds each field's target.
@@ -5342,10 +5620,6 @@ float Button::ResolveHoverAnimationProgress(const ControlHost& host) const noexc
 
 float Button::ResolveFocusAnimationProgress(const ControlHost& host) const noexcept
 {
-    // In High Contrast the focus ring and tint do not fade (W5.4, A11): drawn opaque as soon as focus shows and gone as soon
-    // as it leaves, also when High Contrast arrives while a fade is in flight.
-    if (host.GetTheme().highContrast)
-        return MotionRestProgress(MotionField::Focus);
     return Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
 }
 
@@ -5356,7 +5630,8 @@ Toggle::Toggle(std::wstring text) : Button(std::move(text))
 
 void Toggle::SetChecked(bool checked) noexcept
 {
-    // The knob, track and knob colors move with the checked progress (W5.4: spring.control).
+    // The knob, track and knob colors move with the checked progress (W5.4: spring.control; under MotionMode::Reduce the colors
+    // alone, on spring.micro).
     Assign(_checked, checked, Affects::Paint | Affects::SemanticState, [this]() noexcept { SyncCheckedMotion(); });
 }
 
@@ -5417,8 +5692,10 @@ void Toggle::Paint(ControlHost& host) const
     const float hoverProgress         = ResolveHoverAnimationProgress(host);
     const float focusProgress         = ResolveFocusAnimationProgress(host);
     const float pressProgress         = MotionProgress(host, MotionField::Press);
-    const float checkedProgress       = MotionProgress(host, MotionField::Checked);
-    const bool focusShown             = HasFocus() || focusProgress > 0.0f;
+    // The checked colors; the knob's place is CheckedPlaceProgress.
+    const float checkedProgress =
+        Detail::PaintedColorProgress(host.GetTheme(), MotionProgress(host, MotionField::Checked), MotionRestProgress(MotionField::Checked));
+    const bool focusShown = HasFocus() || focusProgress > 0.0f;
     // The press wash and the checked track and knob colors (W5.4): the style at both ends of each, mixed by its progress.
     // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
     const auto resolveWith = [&](float hoverAt, float focusAt)
@@ -5444,8 +5721,17 @@ void Toggle::Paint(ControlHost& host) const
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
     // Knob diameter by state, 12 rest, 14 hover, 10 pressed (spec §3.5), continuous with the hover and press progress (W5.4).
+    // A size is a movement: where the policy refuses movements it is at its end (the rule at Button::Paint's text offset).
+    bool resized = false; // the hover progress shows in the size only while the press is short of its end
     if (IsEnabled())
-        style.knobDiameter = std::lerp(12.0f + 2.0f * hoverProgress, 10.0f, Detail::ClampProgress(pressProgress));
+    {
+        const bool sizeMoves  = Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
+        const float hoverSize = sizeMoves ? hoverProgress : MotionRestProgress(MotionField::Hover);
+        const float pressSize = sizeMoves ? pressProgress : MotionRestProgress(MotionField::Press);
+        style.knobDiameter    = std::lerp(12.0f + 2.0f * hoverSize, 10.0f, Detail::ClampProgress(pressSize));
+        resized =
+            Detail::ClampProgress(pressSize) != MotionRestProgress(MotionField::Press) || (hoverSize != hoverRest && Detail::ClampProgress(pressSize) < 1.0f);
+    }
     const ToggleLayoutMetrics metrics = GetLayoutMetrics();
     if (style.showRowFill)
     {
@@ -5457,11 +5743,14 @@ void Toggle::Paint(ControlHost& host) const
     }
 
     DrawRoundedRect(host, metrics.trackRect, style.trackFill, style.trackBorder, kToggleTrackHeightDip * 0.5f);
-    // The knob slides between its unchecked and checked places with the checked progress, its trace of overshoot included.
-    const float knobRadius     = style.knobDiameter * 0.5f;
-    const D2D1_RECT_F knobOff  = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
-    const D2D1_RECT_F knobOn   = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
-    const float knobCenterX    = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, checkedProgress);
+    // The knob slides between its unchecked and checked places with the checked progress, its trace of overshoot included; it is
+    // at its end where the checked change is a fade of the colors alone.
+    const float knobRadius    = style.knobDiameter * 0.5f;
+    const D2D1_RECT_F knobOff = BuildToggleLayoutMetrics(GetBounds(), false, GetDisplayedText().empty()).knobRect;
+    const D2D1_RECT_F knobOn  = BuildToggleLayoutMetrics(GetBounds(), true, GetDisplayedText().empty()).knobRect;
+    const float knobPlace     = CheckedPlaceProgress(host);
+    const float knobCenterX   = std::lerp((knobOff.left + knobOff.right) * 0.5f, (knobOn.left + knobOn.right) * 0.5f, knobPlace);
+    Detail::NoteMotionOffsetPaint(knobPlace != MotionRestProgress(MotionField::Checked) || resized);
     const D2D1_ELLIPSE ellipse = D2D1::Ellipse(D2D1::Point2F(knobCenterX, (metrics.knobRect.top + metrics.knobRect.bottom) * 0.5f), knobRadius, knobRadius);
     FillEllipseWithColor(host, ellipse, style.knobFill);
     DrawEllipseWithColor(host, ellipse, style.knobBorder, 1.0f);
@@ -5506,6 +5795,12 @@ bool Toggle::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 bool Toggle::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
+    // A press with Alt held is the system's or the application's (Alt+Space opens the window menu, Alt+Left is an application's
+    // "back"): the Toggle changes nothing for it. Button::OnKeyDown keeps the drop-down keys.
+    if (ModifiersContainAlt(modifiers))
+    {
+        return Button::OnKeyDown(host, virtualKey, modifiers);
+    }
     if (virtualKey == VK_LEFT)
     {
         ApplyCheckedState(host, false, true);
@@ -5601,7 +5896,8 @@ bool Checkbox::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         return false;
     }
 
-    if (virtualKey != VK_SPACE && virtualKey != VK_LEFT && virtualKey != VK_RIGHT)
+    // With Alt held the key is not the Checkbox's (Toggle::OnKeyDown leaves it): the indeterminate mark stays.
+    if (ModifiersContainAlt(modifiers) || (virtualKey != VK_SPACE && virtualKey != VK_LEFT && virtualKey != VK_RIGHT))
         return Toggle::OnKeyDown(host, virtualKey, modifiers);
 
     // As a click (OnMouseUp): the indicator's fields move with the checked state the key applies.
@@ -5655,7 +5951,9 @@ void Checkbox::Paint(ControlHost& host) const
     const float focusProgress = ResolveFocusAnimationProgress(host);
     // Each field draws its own quantity (W5.4): the fill (checked or indeterminate), the dash, the mark (checked and not
     // indeterminate); none is combined with another.
-    const float fillProgress  = MotionProgress(host, MotionField::Checked);
+    // The box's colors; the mark and the dash are drawn by their own progress.
+    const float fillProgress =
+        Detail::PaintedColorProgress(host.GetTheme(), MotionProgress(host, MotionField::Checked), MotionRestProgress(MotionField::Checked));
     const float dashProgress  = MotionProgress(host, MotionField::Indeterminate);
     const float markProgress  = MotionProgress(host, MotionField::Mark);
     const float pressProgress = MotionProgress(host, MotionField::Press);
@@ -5680,7 +5978,12 @@ void Checkbox::Paint(ControlHost& host) const
                                     MotionRestProgress(MotionField::Press),
                                     fillProgress);
     };
-    const CheckboxVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    CheckboxVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // A mark or a dash that appears with a fade of the checked colors, at its place from the first frame, is new ink, not a color
+    // that changes in place: it has its final color, and the colors of the box fade. (Mixed from the unchecked look, a dark mark
+    // on a light box became a light one on the accent and nearly vanished half way.)
+    if (CheckedFades() && MotionRestProgress(MotionField::Checked) >= 0.5f)
+        style.check = resolveWith(hoverRest, focusRest)(false, true).check;
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 
@@ -5704,9 +6007,10 @@ void Checkbox::Paint(ControlHost& host) const
     if (dashProgress > 0.0f)
     {
         // Horizontal dash (spec §3.6) — 1.5 DIP stroke, centered in indicator; it grows from the centre with its progress (W5.4).
-        const float centerY    = (indicator.top + indicator.bottom) * 0.5f;
-        const float centerX    = (indicator.left + indicator.right) * 0.5f;
-        const float dashInset  = 4.0f;
+        const float centerY   = (indicator.top + indicator.bottom) * 0.5f;
+        const float centerX   = (indicator.left + indicator.right) * 0.5f;
+        const float dashInset = 4.0f;
+        Detail::NoteMotionOffsetPaint(dashProgress < 1.0f);
         const float halfLength = (indicatorSize * 0.5f - dashInset) * dashProgress;
         const D2D1_POINT_2F p0 = D2D1::Point2F(dashProgress >= 1.0f ? indicator.left + dashInset : centerX - halfLength, centerY);
         const D2D1_POINT_2F p1 = D2D1::Point2F(dashProgress >= 1.0f ? indicator.right - dashInset : centerX + halfLength, centerY);
@@ -5727,6 +6031,7 @@ void Checkbox::Paint(ControlHost& host) const
             D2D1_MATRIX_3X2_F saved{};
             context->GetTransform(&saved);
             const float scale = 0.5f + 0.5f * markProgress;
+            Detail::NoteMotionOffsetPaint(true);
             const D2D1_POINT_2F center((checkRect.left + checkRect.right) * 0.5f, (checkRect.top + checkRect.bottom) * 0.5f);
             context->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale, center) * saved);
             const float revealed     = (checkRect.right - checkRect.left) * Detail::ClampProgress(markProgress);
@@ -5810,12 +6115,14 @@ void RadioButton::Paint(ControlHost& host) const
     // A state change in flight (W5.4) draws its in-between colors through the host's transition brushes (W2.8).
     const TransitionBrushScope transition(
         host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
-    const bool rightToLeft      = IsRightToLeft();
-    const float hoverProgress   = ResolveHoverAnimationProgress(host);
-    const float focusProgress   = ResolveFocusAnimationProgress(host);
-    const float checkedProgress = MotionProgress(host, MotionField::Checked);
-    const float pressProgress   = MotionProgress(host, MotionField::Press);
-    const bool focusShown       = HasFocus() || focusProgress > 0.0f;
+    const bool rightToLeft    = IsRightToLeft();
+    const float hoverProgress = ResolveHoverAnimationProgress(host);
+    const float focusProgress = ResolveFocusAnimationProgress(host);
+    // The checked colors; the dot's growth is CheckedPlaceProgress.
+    const float checkedProgress =
+        Detail::PaintedColorProgress(host.GetTheme(), MotionProgress(host, MotionField::Checked), MotionRestProgress(MotionField::Checked));
+    const float pressProgress = MotionProgress(host, MotionField::Press);
+    const bool focusShown     = HasFocus() || focusProgress > 0.0f;
     // Each color in the space of its ends at rest (hover and focus at their targets: one space per motion, W5.4).
     const auto resolveWith = [&](float hoverAt, float focusAt)
     {
@@ -5836,7 +6143,22 @@ void RadioButton::Paint(ControlHost& host) const
                                     MotionRestProgress(MotionField::Press),
                                     checkedProgress);
     };
-    const RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    RadioButtonVisualStyle style = resolveAt(hoverProgress, focusProgress);
+    // The dot's size is a movement: where the policy refuses movements it is at its end (the rule at Button::Paint's text
+    // offset), and so it is while the checked change is a fade of the colors alone.
+    const float dotPlace = CheckedPlaceProgress(host);
+    const bool reduced   = ! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial);
+    if ((reduced && (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(pressProgress))) || CheckedFades())
+    {
+        const auto sized      = resolveWith(reduced ? hoverRest : hoverProgress, focusRest);
+        const float pressSize = reduced ? MotionRestProgress(MotionField::Press) : Detail::ClampProgress(pressProgress);
+        // Of the look the change goes to: half way of a dot that still grows, the size of the look it leaves is the smaller one.
+        const bool dotShown  = MotionRestProgress(MotionField::Checked) >= 0.5f;
+        style.dotDiameterDip = std::lerp(sized(false, dotShown).dotDiameterDip, sized(true, dotShown).dotDiameterDip, pressSize);
+        // A dot that appears so is new ink: it has its final color, as the Checkbox's mark.
+        if (dotShown && CheckedFades())
+            style.dotFill = sized(false, true).dotFill;
+    }
     if (IsColorTransitionProgress(hoverProgress) || IsColorTransitionProgress(focusProgress))
         Detail::NoteMovingStyle(style, resolveAt(MotionRestProgress(MotionField::Hover), MotionRestProgress(MotionField::Focus)));
 
@@ -5861,12 +6183,20 @@ void RadioButton::Paint(ControlHost& host) const
     FillEllipseWithColor(host, outerRing, style.circleFill);
     DrawEllipseWithColor(host, outerRing, style.circleBorder, 1.0f);
 
-    if (checkedProgress > 0.0f)
+    if (dotPlace > 0.0f)
     {
         // The dot grows with the checked progress (W5.4: spring.control, its trace of overshoot included).
-        const float dotRadius       = style.dotDiameterDip * 0.5f * checkedProgress;
+        const float dotRadius = style.dotDiameterDip * 0.5f * dotPlace;
+        const float pressRest = MotionRestProgress(MotionField::Press);
+        // Its size once every wash in flight has landed. The resolver sets no size for the unselected look: the style's own default.
+        const bool restChecked      = MotionRestProgress(MotionField::Checked) >= 0.5f;
+        const float restDiameterDip = restChecked ? RadioButtonDotDiameterDip(pressRest >= 0.5f, hoverRest) : RadioButtonVisualStyle{}.dotDiameterDip;
+        const bool resized          = (hoverProgress != hoverRest || pressProgress != pressRest) && std::fabs(style.dotDiameterDip - restDiameterDip) > 0.001f;
+        Detail::NoteMotionOffsetPaint(dotPlace != 1.0f || resized);
         const D2D1_ELLIPSE innerDot = D2D1::Ellipse(D2D1::Point2F(circleCenterX, circleCenterY), dotRadius, dotRadius);
-        FillEllipseWithColor(host, innerDot, style.dotFill);
+        // The unselected look has no dot color: where colors never mix, a dot that shrinks away is ink, as the Checkbox's mark.
+        const bool leavingInk = Detail::ColorsNeverMix(host.GetTheme()) && MotionRestProgress(MotionField::Checked) < 0.5f;
+        FillEllipseWithColor(host, innerDot, leavingInk ? style.text : style.dotFill);
     }
 
     DrawTextWithMnemonic(
@@ -5908,7 +6238,8 @@ bool RadioButton::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
 bool RadioButton::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (virtualKey == VK_SPACE || virtualKey == VK_RETURN)
+    // A press with Alt held is the system's or the application's: never a selection.
+    if ((virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers))
     {
         SelectSelf(host);
         return true;
@@ -5969,7 +6300,8 @@ void RadioButton::SelectSelf(ControlHost& host)
 RadioButton* RadioButtons::AddItem(std::wstring text)
 {
     auto* item = AddChild<RadioButton>(std::move(text));
-    item->SetGroup(this);
+    if (item)
+        item->SetGroup(this);
     return item;
 }
 
@@ -6105,7 +6437,7 @@ struct ProgressTrack
 
 [[nodiscard]] float ResolveIndeterminatePhase(const MotionPolicy& policy, float animationPhase) noexcept
 {
-    return policy.ShouldAnimate() ? animationPhase : kReducedMotionIndeterminatePhase;
+    return policy.Allows(MotionClass::Loop) ? animationPhase : kReducedMotionIndeterminatePhase;
 }
 
 [[nodiscard]] D2D1_RECT_F ComputeIndeterminateSegmentRect(const D2D1_RECT_F& track, float phase) noexcept
@@ -6181,7 +6513,8 @@ bool ProgressBar::ShouldSweep() const noexcept
 {
     // An empty bar has nothing to sweep: it asks for no frames until it has bounds again.
     const D2D1_RECT_F bounds = GetBounds();
-    return _indeterminate && ! _animationPaused && ! Detail::MotionLandsAtOnce(GetHost(), *this) && bounds.right > bounds.left && bounds.bottom > bounds.top;
+    return _indeterminate && ! _animationPaused && ! Detail::MotionLandsAtOnce(GetHost(), *this, MotionClass::Loop) && bounds.right > bounds.left &&
+           bounds.bottom > bounds.top;
 }
 
 void ProgressBar::SyncSweep() noexcept
@@ -6208,7 +6541,7 @@ void ProgressBar::SyncSweep() noexcept
 void ProgressBar::MoveFraction(double from) noexcept
 {
     const auto target = static_cast<float>(GetRestFraction());
-    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the bar shows its fraction already. A change that lands needs none.
@@ -6419,10 +6752,11 @@ void ProgressBar::Paint(ControlHost& host) const
 
     if (_indeterminate)
     {
-        const D2D1_RECT_F seg =
-            oriented(ComputeIndeterminateSegmentRect(track, ResolveIndeterminatePhase(Detail::HostMotionPolicy(host), GetShownSweepPhase())));
+        const float phase     = ResolveIndeterminatePhase(Detail::HostMotionPolicy(host), GetShownSweepPhase());
+        const D2D1_RECT_F seg = oriented(ComputeIndeterminateSegmentRect(track, phase));
         if (seg.right > seg.left)
         {
+            Detail::NoteMotionOffsetPaint(_motion && ! _motion->sweep.IsAtRest() && phase != kReducedMotionIndeterminatePhase);
             DrawRoundedRect(host, seg, style.progressFill, style.progressFill, radius);
         }
     }
@@ -6470,6 +6804,7 @@ void ProgressBar::Paint(ControlHost& host) const
     else
     {
         const double fraction = GetShownFraction(); // W5.4: the fill moves under spring.control
+        Detail::NoteMotionOffsetPaint(fraction != GetRestFraction());
         const float fillWidth = static_cast<float>(fraction) * (bounds.right - bounds.left);
         if (fillWidth > 0.5f)
         {
@@ -6532,7 +6867,7 @@ void ProgressBar::OnBoundsChanged() noexcept
 D2D1_RECT_F ProgressBar::DebugGetIndeterminateSegmentRect(const ThemePalette& theme) const noexcept
 {
     const ProgressTrack progressTrack = ComputeProgressTrack(GetBounds(), true, _trackHeightDip);
-    auto rect = ComputeIndeterminateSegmentRect(progressTrack.rect, ResolveIndeterminatePhase(MotionPolicy{theme.reducedMotion}, GetShownSweepPhase()));
+    auto rect = ComputeIndeterminateSegmentRect(progressTrack.rect, ResolveIndeterminatePhase(Detail::ThemeMotionPolicy(theme), GetShownSweepPhase()));
     if (IsRightToLeft())
     {
         const auto bounds = GetBounds();
@@ -6589,7 +6924,7 @@ float PageIndicator::GetShownSelectionPosition() const noexcept
 void PageIndicator::MoveSelectionPosition(float from) noexcept
 {
     const auto target = static_cast<float>(_selectedIndex);
-    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the dots show _selectedIndex already. A change that lands needs none; the first motion allocates it, the
@@ -6623,10 +6958,8 @@ void PageIndicator::LandSelectionPosition() noexcept
 
 float PageIndicator::GetShownFocusRing(const ControlHost& host) const noexcept
 {
-    // In High Contrast the ring does not fade: drawn at its target.
-    if (! _motion || host.GetTheme().highContrast)
-        return HasFocus() ? 1.0f : 0.0f;
-    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+    const float rest = HasFocus() ? 1.0f : 0.0f;
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus)), rest) : rest;
 }
 
 void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
@@ -6638,7 +6971,7 @@ void PageIndicator::OnFocusChanged(ControlHost& host, bool focused)
     if (was == focused)
         return;
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    const bool land            = Detail::ColorChangeLandsAtOnce(current, *this);
     if (! _motion)
     {
         if (land)
@@ -6660,6 +6993,7 @@ bool PageIndicator::Tick(ControlHost& host, uint64_t nowTickMs)
     // for its next wake; once it lands the block is released.
     if (! _motion)
         return false;
+    Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->focus);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     if (! lifetime.expired())
@@ -6844,9 +7178,13 @@ void PageIndicator::Paint(ControlHost& host) const
         const float radius         = std::lerp(kDotRadiusDip, kSelectedDotRadiusDip, emphasis);
         const D2D1_POINT_2F center = DotCenter(index);
         const D2D1_ELLIPSE ellipse = D2D1::Ellipse(center, radius, radius);
-        const D2D1_COLOR_F fill    = Detail::MixMotionColor(theme.subduedText, theme.accent, emphasis);
+        const D2D1_COLOR_F fill =
+            Detail::MixMotionColor(theme.subduedText, theme.accent, Detail::PaintedColorProgress(theme, emphasis, index == _selectedIndex ? 1.0f : 0.0f));
         FillEllipseWithColor(host, ellipse, fill);
     }
+    // The dots' sizes and the focus ring travel with the position, away from the selected dot until it lands.
+    const bool traveling = position != static_cast<float>((std::min)(_selectedIndex, _pageCount - 1u));
+    Detail::NoteMotionOffsetPaint(traveling);
 
     // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
     if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
@@ -6855,6 +7193,7 @@ void PageIndicator::Paint(ControlHost& host) const
         const D2D1_POINT_2F first  = DotCenter(0u);
         const D2D1_POINT_2F center = D2D1::Point2F(first.x + kDotGapDip * position, first.y);
         const float pad            = kSelectedDotRadiusDip + 3.0f;
+        Detail::NoteMotionOffsetPaint(traveling);
         PaintFocusRing(host, D2D1::RectF(center.x - pad, center.y - pad, center.x + pad, center.y + pad), pad, focus);
     }
 }
@@ -7419,7 +7758,7 @@ double ThroughputGraph::GetDebugShownValue(bool latest) const noexcept
 void ThroughputGraph::MoveValue(bool latest, double previousTarget, bool land) noexcept
 {
     const double target = latest ? _targetLatestValue : _targetCurrentValue;
-    land                = land || Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    land                = land || Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the graph shows its targets already. A change that lands needs none.
@@ -7540,7 +7879,7 @@ ThroughputGraphDebugState ThroughputGraph::GetDebugState() const noexcept
 void ThroughputGraph::Paint(ControlHost& host) const
 {
     const ThemePalette& palette = host.GetTheme();
-    _lastReducedMotion          = palette.reducedMotion;
+    _lastReducedMotion          = ! Detail::ThemeMotionPolicy(palette).ShouldAnimate(); // reported: whether any class of motion is reduced
     _lastHighContrast           = palette.highContrast;
     _lastBandPaintMetrics       = {};
 
@@ -7588,6 +7927,9 @@ void ThroughputGraph::Paint(ControlHost& host) const
     const bool currentValueMarkerVisible = displayedCurrentValue > 0.0 || _targetCurrentValue > 0.0;
     const double graphMaximum            = currentValueMarkerVisible ? observedMaximum * 1.10 : observedMaximum;
     const double maximum                 = std::max({1.0, _limit, graphMaximum});
+    // A moving value moves the scale of everything drawn by it: counted once, where a line, the bands or the marker are drawn.
+    const bool valuesDrawn = _samples.size() > 1u || _secondarySamples.size() > 1u || currentValueMarkerVisible;
+    Detail::NoteMotionOffsetPaint(valuesDrawn && (displayedLatestValue != _targetLatestValue || displayedCurrentValue != _targetCurrentValue));
 
     if (_limit > 0.0 && _limit <= maximum)
     {
@@ -7819,6 +8161,13 @@ struct SliderThumbLook final
     if (target == kSliderThumbTouched)
         return shown <= kSliderThumbRest || current;
     return target == kSliderThumbRest && was == kSliderThumbTouched;
+}
+// The class the Thumb level lands and advances as (W5.14): the fade of the thumb's and the chrome's color, whose size
+// Slider::ThumbSizeLevel puts at its end under MotionMode::Reduce. High Contrast draws one color at every level, so there the
+// level moves a size alone.
+[[nodiscard]] constexpr MotionClass SliderThumbMotionClass(const ThemePalette& theme) noexcept
+{
+    return theme.highContrast ? MotionClass::Spatial : MotionClass::Fade;
 }
 // The plain Thumb level that shows the inner thumb at the size a direct `level` shows (W5.4 fixes 2, L1): a direct level
 // between rest and pressed shows a size between the rest and pressed sizes, which the plain form shows between rest and
@@ -8061,12 +8410,20 @@ float Slider::DebugMotionValueOf(MotionField field) const noexcept
     return value.Sample((std::max)(_motion->tickedUs, value.Motion().StartUs())).value;
 }
 
+float Slider::ThumbSizeLevel() const noexcept
+{
+    // Where the policy refuses movements a size is at its end (the rule at Button::Paint's text offset).
+    const ControlHost* const host = GetHost();
+    return host && ! Detail::HostMotionPolicy(*host).Allows(MotionClass::Spatial) ? MotionRest(MotionField::Thumb) : MotionValueOf(MotionField::Thumb);
+}
+
 void Slider::MoveMotion(MotionField field, float target) noexcept
 {
     // The Thumb level and the Focus ring move here; Position moves in SetValueInternal. Focus is moved before the control's focus
-    // changes (OnFocusChanged), so its rest is still the focus before the change. In High Contrast the ring does not fade.
+    // changes (OnFocusChanged), so its rest is still the focus before the change.
     ControlHost* const host = GetHost();
-    const bool land         = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
+    const bool land         = field == MotionField::Thumb && host ? Detail::StateChangeLandsAtOnce(host, *this, SliderThumbMotionClass(host->GetTheme()))
+                                                                  : Detail::ColorChangeLandsAtOnce(host, *this);
     const float rest        = MotionRest(field);
     const float shown       = MotionValueOf(field);
     if (field == MotionField::Thumb)
@@ -8196,7 +8553,7 @@ void Slider::SetValueInternal(ControlHost* host, double value, bool notifyChange
     // a retarget per move would trail the pointer for the whole drag), as SetValue does (by contract) and any change that lands
     // (no host, reduced motion, a hidden or disabled slider): a jump still in flight lands there.
     const bool travelling = _motion && ! _motion->fields[position].IsAtRest();
-    const bool lands      = ! host || Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool lands      = ! host || Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     const bool animate    = ! lands && animatePosition;
     if (animate)
         static_cast<void>(EnsureMotion()); // before the value changes: the position starts where the thumb shows
@@ -8249,7 +8606,7 @@ D2D1_POINT_2F Slider::GetThumbCenter() const noexcept
 float Slider::ResolveInnerThumbDiameter() const noexcept
 {
     // Piecewise on the Thumb level (W5.4): rest to hovered, then hovered to pressed; a direct look from rest to pressed.
-    const SliderThumbLook look = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb), _motion && _motion->direct);
+    const SliderThumbLook look = ResolveSliderThumbLook(ThumbSizeLevel(), _motion && _motion->direct);
     if (look.direct)
         return std::lerp(kSliderThumbDiameterDip, kSliderThumbPressedDiameterDip, look.press);
     if (look.press > 0.0f)
@@ -8331,7 +8688,7 @@ D2D1_RECT_F Slider::GetTouchHaloRect() const noexcept
     // Grows from the chrome disc to the grab area with a touch press, and shrinks back after the drag (W5.4: the Thumb level's
     // last stretch, from pressed to touch-pressed).
     const D2D1_POINT_2F center = GetThumbCenter();
-    const float touch          = ResolveSliderThumbLook(MotionValueOf(MotionField::Thumb)).halo;
+    const float touch          = ResolveSliderThumbLook(ThumbSizeLevel()).halo;
     const float diameter       = std::lerp(ResolveHaloDiameter(GetBounds()), kSliderTouchHaloDiameterDip, touch);
     const float radius         = diameter * 0.5f;
     return D2D1::RectF(center.x - radius, center.y - radius, center.x + radius, center.y + radius);
@@ -8455,7 +8812,9 @@ void Slider::Paint(ControlHost& host) const
             thumbFill = look.press > 0.0f ? Detail::MixMotionColor(theme.accentHover, theme.accentPressed, look.press)
                                           : Detail::MixMotionColor(theme.accent, theme.accentHover, look.hover);
     }
-    const float touch           = look.halo;
+    // The halo's opacity fades with the level of a press. (Of a release under MotionMode::Reduce nothing shows: the halo's size is
+    // at rest at once, and the opaque chrome disc covers the rest of the fade.) The High Contrast ring has none, only its size.
+    const float touch           = theme.highContrast ? ResolveSliderThumbLook(ThumbSizeLevel()).halo : look.halo;
     const float trackRadius     = kSliderTrackThicknessDip * 0.5f;
     const D2D1_COLOR_F noStroke = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
     DrawRoundedRect(host, track, trackColor, noStroke, trackRadius);
@@ -8501,7 +8860,10 @@ void Slider::Paint(ControlHost& host) const
     {
         // Constrain only the extra touch feedback; ancestor viewport and host clips stay stacked, ScrollPanel's transform included.
         dc->PushAxisAlignedClip(GetBounds(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        auto restoreClip            = wil::scope_exit([dc] { dc->PopAxisAlignedClip(); });
+        auto restoreClip = wil::scope_exit([dc] { dc->PopAxisAlignedClip(); });
+#if defined(_DEBUG)
+        const PaintExtentAccess::ShapeClipScope noteClip(host, GetBounds());
+#endif
         const D2D1_RECT_F touchHalo = GetTouchHaloRect();
         const float touchRadius     = (touchHalo.right - touchHalo.left) * 0.5f;
         if (theme.highContrast)
@@ -8520,8 +8882,10 @@ void Slider::Paint(ControlHost& host) const
         }
     }
 
-    const D2D1_RECT_F chrome         = GetHaloRect();
-    const float chromeRadius         = (chrome.right - chrome.left) * 0.5f;
+    const D2D1_RECT_F chrome = GetHaloRect();
+    const float chromeRadius = (chrome.right - chrome.left) * 0.5f;
+    Detail::NoteMotionOffsetPaint(
+        _motion && (! _motion->fields[static_cast<size_t>(MotionField::Position)].IsAtRest() || ThumbSizeLevel() != MotionRest(MotionField::Thumb)));
     const D2D1_ELLIPSE chromeEllipse = D2D1::Ellipse(center, chromeRadius, chromeRadius);
     FillEllipseWithColor(host, chromeEllipse, ResolveChromeColor(theme));
 
@@ -8530,7 +8894,7 @@ void Slider::Paint(ControlHost& host) const
     FillEllipseWithColor(host, thumbEllipse, thumbFill);
     // The ring fades in and out with the Focus field (W5.4: spring.micro opacity) while the keyboard cue shows; in High
     // Contrast it is drawn at its target.
-    const float focus = theme.highContrast ? MotionRest(MotionField::Focus) : Detail::ClampProgress(MotionValueOf(MotionField::Focus));
+    const float focus = Detail::PaintedColorProgress(theme, Detail::ClampProgress(MotionValueOf(MotionField::Focus)), MotionRest(MotionField::Focus));
     if ((HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible())
     {
         PaintFocusRing(host, chrome, chromeRadius, focus);
@@ -8553,7 +8917,11 @@ bool Slider::Tick(ControlHost& host, uint64_t nowTickMs)
         return false;
     _motion->tickedUs                 = Detail::AnimationClockUs(nowTickMs);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    auto& fields                      = _motion->fields;
+    Detail::LandColorsThatNeverMix(host.GetTheme(), fields[static_cast<size_t>(MotionField::Focus)]);
+    Detail::MovedAs thumb(fields[static_cast<size_t>(MotionField::Thumb)], SliderThumbMotionClass(host.GetTheme()));
+    const bool more = Detail::AdvanceAnimated(
+        *this, host, nowTickMs, thumb, fields[static_cast<size_t>(MotionField::Position)], fields[static_cast<size_t>(MotionField::Focus)]);
     // Once every field has landed the block is released: _motionRest and the value hold each field's target.
     if (! lifetime.expired())
         static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
@@ -9121,16 +9489,65 @@ void TagPicker::SetOnSelectionChanged(std::function<void(std::span<const std::ws
     ReplaceControlCallback(_onSelectionChanged, std::move(onSelectionChanged));
 }
 
+// The frame's hover motion (W5.4): one spring.micro progress for the pointer over the picker or its inner box.
+struct TagPicker::Motion final
+{
+    Detail::AnimatedFloat hover{};
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(hover);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(hover);
+    }
+};
+
 void TagPicker::Paint(ControlHost& host) const
 {
-    const ThemePalette& theme            = host.GetTheme();
-    const bool comboFocused              = _combo && _combo->HasFocus();
-    const bool comboHovered              = _combo && _combo->IsHovered();
-    const bool comboOpen                 = _combo && _combo->IsPopupOpen();
-    const ComboBoxVisualStyle fieldStyle = ResolveComboBoxVisualStyle(
-        theme, ComboBoxVariant::Edit, IsEnabled(), IsHovered() || comboHovered, comboOpen, comboFocused, host.IsKeyboardFocusVisible());
-    const D2D1_RECT_F frameBounds = SnapRectToPixel(host, GetBounds());
-    DrawRoundedRect(host, frameBounds, fieldStyle.fieldFill, fieldStyle.fieldBorder, fieldStyle.cornerRadiusDip);
+    const ThemePalette& theme = host.GetTheme();
+    const bool comboOpen      = _combo && _combo->IsPopupOpen();
+    // W5.4: the frame's fill and border at the frame hover's progress (the picker's own) and the inner box's focus progress (its
+    // own field), each color mixed in the space of its ends at rest; at rest, the Edit style of the frame hover's target and the
+    // box's focus, as before. A hover the picker has not taken up yet (the inner box's, which reaches it here unless it landed at
+    // once, TagPickerHoverAccess) is resolved at its next tick, and a focus motion of the box asks the picker's frames.
+    const ComboBoxMotionAccess::ShownFocus focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host) : ComboBoxMotionAccess::ShownFocus{};
+    const bool hoverPending                      = FrameHoverWanted() != _frameHovered;
+    // Only a paint of the picker on its own host asks anything: a picture painted outside it (a removed child's, a page's) and
+    // a verifier's reference paint, whose requests the host drops, leave no flag set that no tick would clear.
+    if (GetHost() == &host && ! Detail::VerifierPaintDropsRequests())
+    {
+        if (hoverPending && ! std::exchange(_frameHoverCheck, true))
+            MotionScheduleAccess::RequestOnce(host, *this);
+        if (focus.moving && ! std::exchange(_frameFollowsFocus, true))
+            static_cast<void>(Detail::AnimatedAssignmentDetail::RequestWake(host, *this, Detail::AnimationClockUs(host.GetAnimationTickMs()), *focus.moving));
+    }
+    // A pending hover that would land (the list open, or a theme that lands it turned in since) is drawn at once; one that moves is
+    // drawn from where it was until the tick starts it.
+    const bool hoverLands = hoverPending && (! _motion || _motion->hover.IsAtRest()) && (comboOpen || Detail::ColorChangeLandsAtOnce(&host, *this));
+    const float hoverRest = (hoverLands ? FrameHoverWanted() : _frameHovered) ? 1.0f : 0.0f;
+    const float hover =
+        _motion && ! hoverLands ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(_motion->hover.Value(host)), hoverRest) : hoverRest;
+    {
+        const TransitionBrushScope transition(host, (_motion && ! _motion->hover.IsAtRest()) || focus.moving != nullptr, TransitionBrushScope::NotedColors{});
+        const auto resolve = [&](bool hovered, bool focused) noexcept
+        { return ResolveComboBoxVisualStyle(theme, ComboBoxVariant::Edit, IsEnabled(), hovered, comboOpen, focused, host.IsKeyboardFocusVisible()); };
+        const auto mix = [](const ComboBoxVisualStyle& from,
+                            const ComboBoxVisualStyle& to,
+                            float t,
+                            const ComboBoxVisualStyle& restFrom,
+                            const ComboBoxVisualStyle& restTo) noexcept
+        {
+            ComboBoxVisualStyle mixed = t < 0.5f ? from : to;
+            mixed.fieldFill           = Detail::MixMotionColor(from.fieldFill, to.fieldFill, t, restFrom.fieldFill, restTo.fieldFill);
+            mixed.fieldBorder         = Detail::MixMotionColor(from.fieldBorder, to.fieldBorder, t, restFrom.fieldBorder, restTo.fieldBorder);
+            return mixed;
+        };
+        const ComboBoxVisualStyle fieldStyle = Detail::ResolveMixed(resolve, resolve, mix, hover, hoverRest, focus.progress);
+        const D2D1_RECT_F frameBounds        = SnapRectToPixel(host, GetBounds());
+        DrawRoundedRect(host, frameBounds, fieldStyle.fieldFill, fieldStyle.fieldBorder, fieldStyle.cornerRadiusDip);
+    }
 
     const D2D1_COLOR_F tagFill     = theme.highContrast ? theme.headerBackground : BlendColor(theme.accent, theme.cardBackground, theme.dark ? 0.78f : 0.86f);
     const D2D1_COLOR_F tagBorder   = theme.highContrast ? theme.borderStrong : BlendColor(theme.accent, theme.borderDefault, theme.dark ? 0.44f : 0.30f);
@@ -9239,6 +9656,202 @@ const ComboBox* TagPicker::DebugGetEmbeddedCombo() const noexcept
     return _combo;
 }
 #endif
+
+void TagPicker::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+bool TagPicker::FrameHoverWanted() const noexcept
+{
+    return IsHovered() || (_combo && _combo->IsHovered());
+}
+
+void TagPicker::MoveFrameHover(bool hovered) noexcept
+{
+    constexpr Detail::MotionToken token = Detail::MotionToken::SpringMicro;
+    const bool was                      = std::exchange(_frameHovered, hovered);
+    ControlHost* const host             = GetHost();
+    // As the ComboBox field's: at once with no motion without a host, before the first paint on it, hidden, disabled or under
+    // reduced motion, and while the host resets its interaction state. Also with the inner box's list open: the frame's region
+    // meets the open list, so each frame of a motion would repaint the whole view (measured on a 480 x 240 view).
+    const bool land =
+        Detail::ColorChangeLandsAtOnce(host, *this) || ControlModelQueryAccess::IsResettingInteractionState(*host) || (_combo && _combo->IsPopupOpen());
+    if (! _motion)
+    {
+        if (was == hovered)
+            return;
+        if (land)
+        {
+            Detail::NoteMotionLanding(*this, token);
+            if (host)
+                InvalidateFrameMotion(*host);
+            return;
+        }
+        static_cast<void>(Detail::EnsureMotionBlock(_motion));
+        _motion->hover = Detail::AnimatedFloat(was ? 1.0f : 0.0f, token);
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    // The frame's start repaints the frame alone (InvalidateFrameMotion), never the open list over the view.
+    if (Detail::MoveAnimated(*this, _motion->hover, hovered ? 1.0f : 0.0f, token, land, Affects::None) && ! lifetime.expired())
+    {
+        if (ControlHost* const current = GetHost())
+            InvalidateFrameMotion(*current);
+    }
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void TagPicker::LandFrameMotion() noexcept
+{
+    _frameHoverCheck   = false;
+    _frameFollowsFocus = false;
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    // A hover change left to a tick (the check just cleared) lands on the union as it is now: nothing stays pending. No repaint
+    // here: an embedded host's request calls the application at once, which may destroy the picker. SetEnabled repaints the whole
+    // picker after this, and a hidden one needs none.
+    if (const bool hovered = FrameHoverWanted(); hovered != _frameHovered && Detail::ColorChangeLandsAtOnce(GetHost(), *this))
+    {
+        _frameHovered = hovered;
+        if (_motion)
+            _motion->hover.Snap(hovered ? 1.0f : 0.0f);
+        Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+    }
+    // Last: asking the tick that releases the block can run the application's code too.
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void TagPicker::InvalidateFrameMotion(ControlHost& host) const noexcept
+{
+    if (GetHost() != &host)
+    {
+        RequestInvalidate();
+        return;
+    }
+    // As ComboBox::InvalidateOverlayRect: the rectangle mapped to the view as an ink rectangle is, whatever the open list makes
+    // of the picker's painted reach; what the list draws over it repaints inside it. Drawn, never published.
+    const AttestedInvalidation reported(&host);
+    const D2D1_RECT_F bounds = GetBounds();
+    D2D1_RECT_F rect         = D2D1::RectF(
+        bounds.left - kLibraryPaintReachDip, bounds.top - kLibraryPaintReachDip, bounds.right + kLibraryPaintReachDip, bounds.bottom + kLibraryPaintReachDip);
+    RenderEffectsAccess::Apply(*this, false, rect);
+    if (! Detail::PaintRegionsEnabled() || ! PaintExtentAccess::MapToView(host, GetParent(), false, rect))
+    {
+        Invalidate(host);
+        return;
+    }
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    PaintExtentAccess::AddDip(host, rect);
+    PaintExtentAccess::RequestHoverFrame(host);
+}
+
+void TagPicker::OnHoverChanged(ControlHost& host, bool hovered)
+{
+    Panel::OnHoverChanged(host, hovered);
+    // A hover arriving is the frame's at once. One leaving may be the pointer moving onto the inner box, whose hover the host
+    // gives it after this call: the next tick resolves it, so that move starts nothing. A change that lands is taken at once (while
+    // the host resets, or the picker hidden, disabled or under reduced motion): it asks for no tick, which a hidden picker would
+    // not get.
+    if (hovered || ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::ColorChangeLandsAtOnce(&host, *this))
+    {
+        MoveFrameHover(FrameHoverWanted());
+        return;
+    }
+    if (FrameHoverWanted() != _frameHovered && ! std::exchange(_frameHoverCheck, true))
+        MotionScheduleAccess::RequestOnce(host, *this);
+}
+
+void TagPickerHoverAccess::InnerHoverChanged(Control* parent, const ComboBox& box, ControlHost& host) noexcept
+{
+    auto* const picker = dynamic_cast<TagPicker*>(parent);
+    // A change that lands is taken at once, as the picker's own (OnHoverChanged): while the host resets its interaction state the
+    // box's hover lands, and the frame lands with it, where a tick after the reset would start a fade.
+    if (picker && picker->_combo == &box && picker->GetHost() == &host &&
+        (ControlModelQueryAccess::IsResettingInteractionState(host) || Detail::ColorChangeLandsAtOnce(&host, *picker)))
+        picker->MoveFrameHover(picker->FrameHoverWanted());
+}
+
+void TagPicker::OnEnabledChanged(bool enabled) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    Panel::OnEnabledChanged(enabled);
+    if (! enabled && ! lifetime.expired())
+        LandFrameMotion();
+}
+
+void TagPicker::OnHidden() noexcept
+{
+    // A hidden picker is not ticked: its frame's hover lands, and no hover check or focus follow stays asked. It lands at rest:
+    // the host takes the hover of a hidden picker and of its box (on a TabControl page that leaves, after this call), which the
+    // picker, not ticked, would take up only once shown again, its first frames moving away from a stale hover.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    LandFrameMotion();
+    if (lifetime.expired())
+        return;
+    if (std::exchange(_frameHovered, false) && _motion)
+        _motion->hover = Detail::AnimatedFloat(0.0f, Detail::MotionToken::SpringMicro);
+    Panel::OnHidden();
+}
+
+void TagPicker::PropagateHost(ControlHost* host) noexcept
+{
+    // A motion in flight lands where it goes (no host ticks it there); its block goes at the next tick on the new host.
+    if (GetHost() != host)
+    {
+        _frameHoverCheck   = false;
+        _frameFollowsFocus = false;
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    }
+    Panel::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+bool TagPicker::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = Panel::Tick(host, nowTickMs);
+    if (lifetime.expired() || GetHost() != &host)
+        return false;
+    // A hover change left to this tick (OnHoverChanged, Paint): the frame moves only if the union of the picker's hover and
+    // its inner box's changed.
+    if (std::exchange(_frameHoverCheck, false))
+    {
+        MoveFrameHover(FrameHoverWanted());
+        if (lifetime.expired() || GetHost() != &host)
+            return false;
+    }
+    // One repaint of the frame per frame while its hover or the inner box's focus moves, and one at the landing.
+    const uint64_t nowUs               = Detail::AnimationClockUs(nowTickMs);
+    const Detail::AnimatedFloat* focus = _combo ? ComboBoxMotionAccess::Focus(*_combo, host).moving : nullptr;
+    if (focus && focus->SettleUs() <= nowUs)
+        focus = nullptr;
+    const bool following = std::exchange(_frameFollowsFocus, focus != nullptr);
+    if (_motion)
+        Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->hover);
+    const bool hoverMoves = _motion && ! _motion->hover.IsAtRest();
+    if (! hoverMoves && ! following && ! focus)
+    {
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        return more;
+    }
+    if (hoverMoves)
+    {
+        // A list opened in flight lands the hover (MoveFrameHover): one repaint, not a whole view per frame.
+        if (_motion->hover.StartsAfter(nowUs) || (_combo && _combo->IsPopupOpen()))
+            _motion->hover.Land();
+        else
+            static_cast<void>(_motion->hover.Advance(nowUs, Detail::HostMotionPolicy(host)));
+    }
+    const Detail::AnimatedFloat resting{};
+    const bool frame = Detail::AnimatedAssignmentDetail::WakeThenRoute(
+        host, *this, nowUs, [&]() noexcept { InvalidateFrameMotion(host); }, _motion ? _motion->hover : resting, focus ? *focus : resting);
+    if (lifetime.expired())
+        return false;
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return frame || more;
+}
 
 void TagPicker::OnBoundsChanged() noexcept
 {
@@ -9493,23 +10106,33 @@ void TagPicker::PruneSelectedValues()
 Button* Toolbar::AddButton(std::wstring tooltip, std::wstring iconGlyph)
 {
     auto* btn = AddChild<Button>(std::move(iconGlyph));
+    if (! btn)
+        return nullptr;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*btn);
     btn->SetVariant(ButtonVariant::IconOnly);
+    if (lifetime.expired())
+        return nullptr;
     btn->SetTooltipText(std::move(tooltip));
-    return btn;
+    return lifetime.expired() ? nullptr : btn;
 }
 
 Toggle* Toolbar::AddToggleButton(std::wstring tooltip, std::wstring iconGlyph)
 {
     auto* toggle = AddChild<Toggle>(std::move(iconGlyph));
+    if (! toggle)
+        return nullptr;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*toggle);
     toggle->SetVariant(ButtonVariant::IconOnly);
+    if (lifetime.expired())
+        return nullptr;
     toggle->SetTooltipText(std::move(tooltip));
-    return toggle;
+    return lifetime.expired() ? nullptr : toggle;
 }
 
 void Toolbar::AddSeparator()
 {
-    auto* separator          = AddChild<Separator>();
-    separator->_toolbarStyle = true;
+    if (auto* const separator = AddChild<Separator>())
+        separator->_toolbarStyle = true;
 }
 
 void Toolbar::Paint(ControlHost& host) const
@@ -9532,9 +10155,161 @@ void Toolbar::Paint(ControlHost& host) const
 
 // --- MenuBar ---
 
+// The MenuBar's motion (W5.4): the item highlight under spring.micro, as three progresses whatever the number of items. The
+// highlighted item (`currentIndex`) shows its highlight by `shown` (0 none, 1 the whole fill) and its pressed tint by `press`
+// (0 the header hover fill, 1 the header pressed fill); the item the highlight left last (`leavingIndex`) fades out by
+// `leaving` with the tint it left with. A highlight that leaves an item while another one still fades out replaces it: at most
+// two items are drawn in between, however fast the pointer sweeps the bar. The block is released once every field rests.
+struct MenuBar::Motion final
+{
+    static constexpr size_t kNoItem = (std::numeric_limits<size_t>::max)();
+
+    Detail::AnimatedFloat shown{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat press{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat leaving{0.0f, Detail::MotionToken::SpringMicro};
+    size_t currentIndex = kNoItem;
+    size_t leavingIndex = kNoItem;
+    float leavingPress  = 0.0f;
+
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(shown, press, leaving);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(shown, press, leaving);
+    }
+};
+
+void MenuBar::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
 MenuBar::MenuBar()
 {
     SetFocusable(true);
+}
+
+void MenuBar::SyncHighlightMotion() noexcept
+{
+    // W5.4: the highlight moves from the look the last change left to the one the state now asks for, one start per field
+    // whose target changes: the item it leaves fades out (`leaving`), the item it reaches fades in (`shown`), the same item's
+    // press moves its tint (`press`). With no host, before the first paint, hidden, disabled or under reduced motion it lands
+    // at once (one landing per such field, no tick). The callers repaint the bar.
+    constexpr Detail::MotionToken token   = Detail::MotionToken::SpringMicro;
+    constexpr size_t kNoItem              = Motion::kNoItem;
+    const std::optional<size_t> highlight = GetVisualHighlightIndex();
+    const size_t index                    = highlight.value_or(kNoItem);
+    const bool pressed                    = highlight.has_value() && _pressedIndex == highlight;
+    const size_t fromIndex                = _highlightRestIndex;
+    const bool fromPressed                = _highlightRestPressed;
+    if (index == fromIndex && pressed == fromPressed)
+        return;
+    _highlightRestIndex     = index;
+    _highlightRestPressed   = pressed;
+    ControlHost* const host = GetHost();
+    const bool land         = Detail::ColorChangeLandsAtOnce(host, *this);
+    if (land && ! _motion)
+    {
+        if (index == fromIndex)
+            Detail::NoteMotionLanding(*this, token);
+        else
+        {
+            if (fromIndex != kNoItem)
+                Detail::NoteMotionLanding(*this, token);
+            if (index != kNoItem)
+                Detail::NoteMotionLanding(*this, token);
+        }
+        return;
+    }
+    if (Detail::EnsureMotionBlock(_motion))
+    {
+        // A block made now starts from the look the bar showed (the rest above): that item fully shown, with its tint.
+        _motion->currentIndex = fromIndex;
+        _motion->shown.Snap(fromIndex != kNoItem ? 1.0f : 0.0f);
+        _motion->press.Snap(fromPressed ? 1.0f : 0.0f);
+    }
+    Motion& motion                    = *_motion;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const auto move                   = [&](Detail::AnimatedFloat& field, float target) noexcept
+    {
+        // A start asks the host for its wake, which can run the application's code: nothing of the bar is read once it is gone.
+        if (! lifetime.expired())
+            static_cast<void>(Detail::MoveAnimated(*this, field, target, token, land, Affects::Paint));
+    };
+    if (index == motion.currentIndex)
+    {
+        // The same item: its pressed tint moves (and its highlight, if it was still coming in, keeps coming in).
+        move(motion.press, pressed ? 1.0f : 0.0f);
+    }
+    else
+    {
+        const float shownNow = motion.currentIndex != kNoItem ? Detail::ShownValue(host, motion.shown) : 0.0f;
+        const float pressNow = Detail::ShownValue(host, motion.press);
+        // An item coming back while it fades out continues from the highlight it shows; any other starts from none.
+        const bool returning = index != kNoItem && index == motion.leavingIndex && ! motion.leaving.IsAtRest();
+        const float incoming = returning ? Detail::ShownValue(host, motion.leaving) : 0.0f;
+        const float tint     = returning ? motion.leavingPress : (pressed ? 1.0f : 0.0f);
+        if (motion.currentIndex != kNoItem)
+        {
+            motion.leavingIndex = motion.currentIndex;
+            motion.leavingPress = pressNow;
+            motion.leaving.Snap(shownNow);
+        }
+        else if (returning)
+        {
+            motion.leavingIndex = kNoItem;
+            motion.leaving.Snap(0.0f);
+        }
+        motion.currentIndex = index;
+        motion.shown.Snap(incoming);
+        motion.press.Snap(tint);
+        if (motion.leavingIndex != kNoItem && motion.leaving.Target() != 0.0f)
+            move(motion.leaving, 0.0f);
+        if (index != kNoItem)
+            move(motion.shown, 1.0f);
+        if (! lifetime.expired() && pressed != (tint >= 1.0f))
+            move(motion.press, pressed ? 1.0f : 0.0f);
+    }
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+void MenuBar::LandHighlightMotion() noexcept
+{
+    // A hidden, disabled or moved bar lands its highlight where it goes; its block goes at the next tick.
+    if (_motion)
+    {
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        _motion->leavingIndex = Motion::kNoItem;
+    }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+bool MenuBar::Tick(ControlHost& host, uint64_t nowTickMs)
+{
+    if (! _motion)
+        return false;
+    _motion->Apply([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+    // Once every field has landed the block is released: the rest record holds the highlight's look.
+    if (! lifetime.expired())
+        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return more;
+}
+
+void MenuBar::OnHidden() noexcept
+{
+    LandHighlightMotion();
+    Control::OnHidden();
+}
+
+void MenuBar::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    if (! enabled)
+        LandHighlightMotion();
 }
 
 void MenuBar::SetItems(std::vector<MenuBarItem> items)
@@ -9556,6 +10331,17 @@ void MenuBar::SetItems(std::vector<MenuBarItem> items)
         if (_pressedIndex.has_value() && _pressedIndex.value() >= _items.size())
         {
             _pressedIndex.reset();
+        }
+        // W5.4: new items show the highlight they now have at once (an index may name another item).
+        LandHighlightMotion();
+        const std::optional<size_t> highlight = GetVisualHighlightIndex();
+        _highlightRestIndex                   = highlight.value_or(Motion::kNoItem);
+        _highlightRestPressed                 = highlight.has_value() && _pressedIndex == highlight;
+        if (_motion)
+        {
+            _motion->currentIndex = _highlightRestIndex;
+            _motion->shown.Snap(highlight.has_value() ? 1.0f : 0.0f);
+            _motion->press.Snap(_highlightRestPressed ? 1.0f : 0.0f);
         }
     });
 }
@@ -9581,7 +10367,10 @@ void MenuBar::SetSelectedIndex(std::optional<size_t> index) noexcept
     {
         index.reset();
     }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     Assign(_selectedIndex, index, Affects::Paint);
+    if (! lifetime.expired())
+        SyncHighlightMotion(); // W5.4
 }
 
 void MenuBar::ClearInteractionState() noexcept
@@ -9592,7 +10381,10 @@ void MenuBar::ClearInteractionState() noexcept
     _pressedIndex.reset();
     if (changed)
     {
-        RequestInvalidate();
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncHighlightMotion(); // W5.4
+        if (! lifetime.expired())
+            RequestInvalidate();
     }
 }
 
@@ -9661,6 +10453,12 @@ bool MenuBar::ActivateItem(ControlHost& host, size_t index, bool keyboardInvocat
         itemRect.bottom,
         std::wstring_view{_items[index].text});
     const auto openItem = _onOpenItem;
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        SyncHighlightMotion(); // W5.4
+        if (lifetime.expired())
+            return true;
+    }
     RequestInvalidate();
     (*openItem)(index, screenPoint, keyboardInvocation);
     return true;
@@ -9716,6 +10514,9 @@ void MenuBar::Paint(ControlHost& host) const
     const MenuBarLayoutCache& layout             = EnsureMenuBarLayoutCache(host);
     const FontRole fontRole                      = layout.fontRole;
     const std::optional<size_t> highlightedIndex = GetVisualHighlightIndex();
+    // W5.4: a highlight in flight draws its in-between fills through the host's transition brushes.
+    const TransitionBrushScope transition(
+        host, _motion && _motion->Apply([](const auto&... fields) noexcept { return Detail::AnyAnimated(fields...); }), TransitionBrushScope::NotedColors{});
     FillRectangleWithColor(host, bgRect, theme.windowBackground);
     FillRectangleWithColor(host, border, theme.borderDefault);
 
@@ -9730,9 +10531,24 @@ void MenuBar::Paint(ControlHost& host) const
 
         const bool highlighted = highlightedIndex == std::optional<size_t>{index};
         const bool pressed     = _pressedIndex.has_value() && _pressedIndex.value() == index;
-        if (highlighted && item.enabled)
+        // W5.4: the highlighted item at its resting look, or as its fields show it while they move; the item the highlight
+        // left fades out with the tint it left with.
+        float shown = highlighted && item.enabled ? 1.0f : 0.0f;
+        float press = pressed ? 1.0f : 0.0f;
+        if (_motion && highlighted && _motion->currentIndex == index)
         {
-            const D2D1_COLOR_F fill = pressed ? theme.headerPressed : theme.headerHovered;
+            shown = Detail::PaintedColorProgress(theme, Detail::ShownValue(&host, _motion->shown), shown);
+            press = Detail::PaintedColorProgress(theme, Detail::ShownValue(&host, _motion->press), press);
+        }
+        else if (_motion && ! highlighted && _motion->leavingIndex == index && item.enabled)
+        {
+            shown = Detail::PaintedColorProgress(theme, Detail::ShownValue(&host, _motion->leaving), 0.0f);
+            press = _motion->leavingPress;
+        }
+        if (shown > 0.0f)
+        {
+            const D2D1_COLOR_F tint = Detail::MixMotionColor(theme.headerHovered, theme.headerPressed, press);
+            const D2D1_COLOR_F fill = Detail::MixMotionColor(Detail::ShownColor(tint, false), tint, shown);
             DrawRoundedRect(host, itemRect, fill, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), kMenuBarItemCornerRadiusDip);
         }
 
@@ -9861,11 +10677,18 @@ bool MenuBar::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton
 void MenuBar::PropagateHost(ControlHost* host) noexcept
 {
     const bool hostChanged = GetHost() != host;
+    // W5.4: a highlight in flight lands where it goes (no host ticks it there); its block goes at the next tick.
+    if (hostChanged && _motion)
+    {
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        _motion->leavingIndex = Motion::kNoItem;
+    }
     Control::PropagateHost(host);
     if (hostChanged)
     {
         InvalidateMenuBarLayoutCache();
     }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void MenuBar::OnBoundsChanged() noexcept
@@ -10201,6 +11024,11 @@ std::optional<size_t> MenuBar::FindMnemonicItem(wchar_t mnemonic) const noexcept
 
 void MenuBar::InvalidateIfInteractive(ControlHost& host) noexcept
 {
+    // W5.4: the highlight moves to the state just changed (a start's wake can run the application's code).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    SyncHighlightMotion();
+    if (lifetime.expired())
+        return;
     if (IsVisible())
     {
         Invalidate(host);
@@ -10221,23 +11049,160 @@ TabControl::TabControl()
 // position is at rest (_selectedIndex holds it). `fromTab` is the tab the motion started on, when it started exactly on one;
 // the preparation pass prepares `from`, that tab's chrome geometry, so a frame that shows the chrome there draws it as at rest.
 // `focus` is the focus ring's opacity under spring.micro (W5.4); the block is released once it is at rest too.
+// `glide` is the reorder glide (W5.5): one spring.spatial field per tab, in the model's order, whose value is where the strip
+// draws the tab's leading edge and whose target is its place at rest, both along the strip's content (a scroll moves neither).
+// Sized at a reorder drag's start and kept until the drag ends and every tab has landed; the block is not released before.
+// `page` is the page change's cross-fade (W5.4): the incoming page's opacity under curve.page (curve.fade
+// under the Reduce form of reduced motion), from 0 to 1, over `pageShot`, the picture of what the page area showed at the change
+// (made by the PageHost's snapshot mechanism on `pageContext`, a device context of its own). The picture and the context are
+// released when the fade lands, at once or at its end; `pageDpi` and `pageTheme` are what the picture was made under (a frame
+// under another DPI, theme or device lands the fade).
+// `lifted` is the dragged tab's picture, from a reorder drag's start to its end, or to the end of its travel to the tab's slot
+// after a drop or a cancel; the block is not released before.
+struct TabControl::LiftedTab final
+{
+    LiftedTab()                            = default;
+    LiftedTab(const LiftedTab&)            = delete;
+    LiftedTab& operator=(const LiftedTab&) = delete;
+    LiftedTab(LiftedTab&&)                 = delete;
+    LiftedTab& operator=(LiftedTab&&)      = delete;
+    // It can go long before the block, whose release alone tells a probe to forget its fields: an installed probe forgets the
+    // travel's here.
+    ~LiftedTab()
+    {
+        Detail::ForgetMotionField(&travel);
+    }
+
+    uint32_t tabId = 0u;       // the tab, by the low 32 bits of its identity, as the gesture names it
+    bool wanted    = true;     // a picture may be made; false once one could not be
+    bool moved     = false;    // made since the last MoveLiftedTab
+    float leftDip  = 0.0f;     // where the tab's left edge is held, before Paint puts it on whole device pixels
+    bool travels   = false;    // the drag is over: `travel` holds the place, no longer leftDip
+    D2D1_RECT_F tabRect{};     // the tab's rectangle when the picture was made
+    Detail::PageSnapshot shot; // the tab and its shadow
+    // The travel: the distance along the row from the tab's slot, to 0. A scroll of the strip takes the picture with the slot.
+    Detail::AnimatedFloat travel{0.0f, Detail::MotionToken::SpringSpatial};
+    float travelSide = 1.0f; // the side of the slot the travel started on: the sign of its first distance
+    // A value of the travel as the picture is drawn: the spring passes the slot and comes back, the picture stops where it first
+    // reaches it (unlike a gliding tab, which shows its spring's pass). The tick and the paint both read the travel through this.
+    [[nodiscard]] float DrawnTravel(float value) const noexcept
+    {
+        return travelSide < 0.0f ? (std::min)(value, 0.0f) : (std::max)(value, 0.0f);
+    }
+    // What the picture was made under: a paint under another releases it.
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    float dpi = 0.0f;
+    std::array<D2D1_COLOR_F, 6u> theme{};
+    bool highContrast = false;
+
+    void ReleasePicture() noexcept
+    {
+        shot = Detail::PageSnapshot{};
+        device.reset();
+        wanted = true;
+    }
+};
+
 struct TabControl::Motion final
 {
+    Motion()                         = default;
+    Motion(const Motion&)            = delete;
+    Motion& operator=(const Motion&) = delete;
+    Motion(Motion&&)                 = delete;
+    Motion& operator=(Motion&&)      = delete;
+    ~Motion()                        = default;
+    std::unique_ptr<LiftedTab> lifted;
     Detail::AnimatedFloat position;
     Detail::AnimatedFloat focus;
+    Detail::AnimatedFloat page{1.0f, Detail::MotionToken::CurvePage};
     mutable float painted = 0.0f;
     std::optional<size_t> fromTab;
     PreparedAttachedGeometry from;
+    std::vector<Detail::AnimatedFloat> glide;
+    Detail::PageSnapshot pageShot;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> pageContext;
+    float pageDpi = 0.0f;
+    std::array<D2D1_COLOR_F, 3u> pageTheme{};
+    bool pageHighContrast = false;
 
     template <typename Function> decltype(auto) Apply(Function&& function)
     {
-        return function(position, focus);
+        return function(position, focus, page);
     }
     template <typename Function> decltype(auto) Apply(Function&& function) const
     {
-        return function(position, focus);
+        return function(position, focus, page);
+    }
+    // Releases the page change's picture and its device context (nothing of a fade outlives it).
+    void ReleasePagePicture() noexcept
+    {
+        pageShot = Detail::PageSnapshot{};
+        pageContext.reset();
     }
 };
+
+namespace
+{
+// What a page change's picture holds: `previous` (the picture of a fade the change interrupts) at `previousOpacity`, under the
+// page that shows now at `pageOpacity` (under a layer below 1), both inside the content rectangle `clip`.
+struct TabPagePicturePaint final
+{
+    const Control* page                  = nullptr;
+    const Detail::PageSnapshot* previous = nullptr;
+    float previousOpacity                = 0.0f;
+    float pageOpacity                    = 1.0f;
+    D2D1_RECT_F clip{};
+};
+
+void PaintTabPagePicture(ControlHost& host, const void* context)
+{
+    const auto& paint      = *static_cast<const TabPagePicturePaint*>(context);
+    ID2D1DeviceContext& dc = *host.GetDeviceContext();
+    if (paint.previous && paint.previous->bitmap)
+        PageTransitionAccess::DrawSnapshot(dc, *paint.previous->bitmap, paint.previous->rectDip, paint.previousOpacity, paint.clip);
+    if (paint.pageOpacity <= 0.0f)
+        return;
+    const bool fades = paint.pageOpacity < 1.0f;
+    if (fades)
+        SurfaceBackdropAccess::PushLayer(
+            host,
+            dc,
+            D2D1::LayerParameters1(
+                paint.clip, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), paint.pageOpacity, nullptr, D2D1_LAYER_OPTIONS1_NONE),
+            nullptr);
+    const auto pop = wil::scope_exit([&]() noexcept
+    {
+        if (fades)
+            SurfaceBackdropAccess::PopLayer(host, dc);
+    });
+    {
+        Detail::NotePaintDispatch();
+        const PaintExtentAccess::PaintingScope painting(host, *paint.page);
+        if (! painting.SkipsPaint())
+            paint.page->Paint(host);
+    }
+    const PaintExtentAccess::OverlayScope overlay(host, *paint.page);
+    paint.page->PaintOverlay(host);
+}
+
+// The theme colours a page change's picture is compared under: the page area's card, the window and the text.
+[[nodiscard]] std::array<D2D1_COLOR_F, 3u> TabPageThemeMark(const ThemePalette& theme) noexcept
+{
+    return {theme.cardBackground, theme.windowBackground, theme.text};
+}
+// Every color the dragged tab's picture draws with (PaintLiftedTabPicture and the tab's content).
+[[nodiscard]] std::array<D2D1_COLOR_F, 6u> LiftedTabThemeMark(const ThemePalette& theme) noexcept
+{
+    return {theme.cardBackground, theme.windowBackground, theme.text, theme.subduedText, theme.borderDefault, theme.border};
+}
+template <size_t Count> [[nodiscard]] bool SameTabPageThemeMark(const std::array<D2D1_COLOR_F, Count>& a, const std::array<D2D1_COLOR_F, Count>& b) noexcept
+{
+    for (size_t index = 0u; index < a.size(); ++index)
+        if (a[index].r != b[index].r || a[index].g != b[index].g || a[index].b != b[index].b || a[index].a != b[index].a)
+            return false;
+    return true;
+}
+} // namespace
 
 void TabControl::MotionDeleter::operator()(Motion* motion) const noexcept
 {
@@ -10253,10 +11218,11 @@ std::optional<float> TabControl::GetShownSelectionPosition() const noexcept
     return Detail::ShownValue(GetHost(), _motion->position);
 }
 
-D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position) const noexcept
+D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position, float pixelScale) const noexcept
 {
     // Between the visible tabs on either side of the position (a hidden tab has no rectangle), by the position's share of the
-    // way from one to the other: the left edge, the right edge and so the width move together. Held on the row of tabs.
+    // way from one to the other: the left edge, the right edge and so the width move together. Held on the row of tabs. Each of
+    // the two is taken where it is drawn, so a selection change while the tabs glide starts from the chrome's drawn place.
     const std::vector<D2D1_RECT_F>& rects = EnsureTabHeaderLayoutCache().tabRects;
     if (rects.empty())
         return D2D1::RectF();
@@ -10272,17 +11238,21 @@ D2D1_RECT_F TabControl::GetSelectionIndicatorRect(float position) const noexcept
         lower = upper;
     if (! shown(upper))
         upper = lower;
+    const D2D1_RECT_F from = GetDrawnTabRect(lower, pixelScale);
     if (lower == upper)
-        return rects[lower];
-    const float t          = Detail::ClampProgress((clamped - static_cast<float>(lower)) / static_cast<float>(upper - lower));
-    const D2D1_RECT_F from = rects[lower];
-    const D2D1_RECT_F to   = rects[upper];
+        return from;
+    const float t        = Detail::ClampProgress((clamped - static_cast<float>(lower)) / static_cast<float>(upper - lower));
+    const D2D1_RECT_F to = GetDrawnTabRect(upper, pixelScale);
     return D2D1::RectF(
         std::lerp(from.left, to.left, t), std::lerp(from.top, to.top, t), std::lerp(from.right, to.right, t), std::lerp(from.bottom, to.bottom, t));
 }
 
 void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
 {
+    // Another tab selected while a dropped tab's picture travels: the picture has the selected look, so it goes at once. The
+    // selection's own change repaints the strip.
+    if (IsLiftedTabTravelling() && ! GetShownLiftedTab())
+        ReleaseLiftedTab();
     if (! _selectedIndex || ! from)
     {
         // From or to no selection: nothing to move between; a changed selection lands at once.
@@ -10293,7 +11263,7 @@ void TabControl::MoveSelectionPosition(std::optional<float> from) noexcept
         return;
     }
     const auto target = static_cast<float>(_selectedIndex.value());
-    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this);
+    const bool land   = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial);
     if (! _motion)
     {
         // No block: the chrome shows on the selected tab already. A change that lands needs none; the first motion allocates
@@ -10331,12 +11301,175 @@ void TabControl::LandSelectionPosition() noexcept
     if (! _motion)
         return;
     const float target = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : _motion->position.Target();
-    // The focus ring around the chrome lands with it (its place jumps with the structure). A landing routes no code before the
-    // last one.
+    // The focus ring around the chrome lands with it (its place jumps with the structure), and a page change's fade with them
+    // (its picture is released). A landing routes no code before the last one.
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const bool pageLanded             = LandPageFade();
     static_cast<void>(Detail::MoveAnimated(*this, _motion->focus, HasFocus() ? 1.0f : 0.0f, Detail::MotionToken::SpringMicro, true, Affects::None));
-    static_cast<void>(Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint));
+    const bool moved = Detail::MoveAnimated(*this, _motion->position, target, Detail::MotionToken::SpringSpatial, true, Affects::Paint);
+    if (pageLanded && ! moved && ! lifetime.expired())
+        RouteAffects(Affects::Paint);
     Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool TabControl::LandPageFade() noexcept
+{
+    if (! _motion || (_motion->page.IsAtRest() && ! _motion->pageShot.bitmap))
+        return false;
+    _motion->ReleasePagePicture();
+    if (_motion->page.IsAtRest())
+        return false;
+    const Detail::MotionToken token = _motion->page.Motion().Token();
+    _motion->page.Snap(1.0f);
+    Detail::NoteMotion(*this, &_motion->page, &_motion->page, token, 0u, true, Detail::MotionFieldKind::Scalar);
+    return true;
+}
+
+TabControl::PageChange TabControl::PreparePageChange(std::optional<size_t> index) noexcept
+{
+    // The page area changes when a shown page gives way to another one: with no page before or after, no host or no content
+    // area there is nothing to fade and nothing is recorded (as a PageHost given its first page).
+    ControlHost* const host = GetHost();
+    const auto& children    = AccessChildren();
+    Control* const leaving  = GetSelectedPage();
+    Control* const arriving = index && index.value() < children.size() ? children[index.value()].get() : nullptr;
+    const D2D1_RECT_F area  = GetContentRect();
+    if (! host || ! leaving || ! arriving || leaving == arriving || ! (area.right > area.left) || ! (area.bottom > area.top))
+        return PageChange::None;
+    // At once, with no picture (W5.6's Remove form and the shared rules): under Remove, a tab control not yet painted, disabled or
+    // not shown (PageTransitionAccess::IsNotShown) or outside the view, a page that was not shown, a last
+    // paint whose transform was not a translation, no device context.
+    ID2D1DeviceContext* const dc = host->GetDeviceContext();
+    if (! IsEnabled() || PageTransitionAccess::IsNotShown(*host, *this) || ! PaintExtentAccess::HasPainted(*this) ||
+        Detail::ResolvePageTransitionMode(*host) == Detail::PageTransitionMode::Remove || ! MotionScheduleAccess::IsSeen(*host, *this) ||
+        ! leaving->IsVisible() || ! std::isfinite(_paintOrigin.x) || ! std::isfinite(_paintOrigin.y) || ! dc)
+        return PageChange::Lands;
+    // The picture of what the page area shows now: the page that leaves, over a fade it interrupts at that fade's progress.
+    const bool interrupts = _motion && ! _motion->page.IsAtRest() && _motion->pageShot.bitmap;
+    const float shown     = interrupts ? Detail::ClampProgress(Detail::ShownValue(host, _motion->page)) : 1.0f;
+    const TabPagePicturePaint paint{leaving, interrupts ? &_motion->pageShot : nullptr, 1.0f - shown, shown, area};
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context = _motion ? _motion->pageContext : nullptr;
+    Detail::PageSnapshot shot;
+    bool made                         = false;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    {
+        // Outside a frame its text goes through the host's layout table as a paint's does (the Panel's removed-child picture
+        // does the same); the picture is drawn on its own context, never on the host's.
+        const TextLayoutPaintScope textScope(*host, true);
+        static_cast<void>(TryControlCallback([&]
+        {
+            made = PageTransitionAccess::RenderSnapshot(*this,
+                                                        *host,
+                                                        *dc,
+                                                        D2D1::Matrix3x2F::Translation(_paintOrigin.x, _paintOrigin.y),
+                                                        context,
+                                                        area,
+                                                        0u,
+                                                        Detail::PageSnapshotBudget(),
+                                                        &PaintTabPagePicture,
+                                                        &paint,
+                                                        shot,
+                                                        true);
+        }));
+    }
+    // The page's paint is application code: it may have retired the tab control or moved it to another host.
+    if (lifetime.expired())
+        return PageChange::None;
+    if (! made || GetHost() != host)
+        return PageChange::Lands; // over the budget or not drawable: the page changes at once (a hidden page is never painted live)
+    const float position = GetShownSelectionPosition().value_or(0.0f);
+    if (! _motion)
+    {
+        EnsureSelectionMotionBlock(_motion, position, HasFocus());
+        _motion->painted = position;
+    }
+    // The interrupted fade's picture is released here: at most two pictures exist, for the length of this call.
+    float dpiY = 96.0f;
+    dc->GetDpi(&_motion->pageDpi, &dpiY);
+    _motion->pageShot         = std::move(shot);
+    _motion->pageContext      = std::move(context);
+    _motion->pageTheme        = TabPageThemeMark(host->GetTheme());
+    _motion->pageHighContrast = host->GetTheme().highContrast;
+    return PageChange::Fades;
+}
+
+void TabControl::FinishPageChange(PageChange change) noexcept
+{
+    if (change == PageChange::None)
+        return;
+    ControlHost* const host               = GetHost();
+    const Detail::PageTransitionMode mode = host ? Detail::ResolvePageTransitionMode(*host) : Detail::PageTransitionMode::Remove;
+    const Detail::MotionToken token       = Detail::PageChangeToken(mode);
+    const MotionPolicy policy             = Detail::PageChangePolicy(mode);
+    if (change == PageChange::Lands)
+    {
+        // One landing, no start and no tick (a fade it interrupts lands with it and releases its picture).
+        if (! LandPageFade())
+            Detail::NoteMotionLanding(*this, token);
+        return;
+    }
+    if (! _motion || ! _motion->pageShot.bitmap)
+        return;
+    // From the picture at full opacity (what the area showed at the change) to the page that arrives; the selection's own
+    // change routed the repaint.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    _motion->page.Snap(0.0f);
+    static_cast<void>(Detail::AssignAnimated(*this, _motion->page, 1.0f, token, Affects::None, Detail::BeforeFirstPaint::Lands, &policy));
+    if (! lifetime.expired() && _motion && _motion->page.IsAtRest())
+        _motion->ReleasePagePicture(); // landed by the shared rules after all
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+bool TabControl::PaintPageFade(ControlHost& host) const
+{
+    Motion* const motion = _motion.get();
+    if (! motion || motion->page.IsAtRest() || ! motion->pageShot.bitmap)
+        return false;
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return false;
+    // A picture made under another DPI, theme or device no longer matches what the page draws: released now, the page drawn at
+    // rest, and the next tick lands the fade.
+    float dpiX = 96.0f;
+    float dpiY = 96.0f;
+    dc->GetDpi(&dpiX, &dpiY);
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    wil::com_ptr_nothrow<ID2D1Device> own;
+    dc->GetDevice(device.put());
+    if (motion->pageContext)
+        motion->pageContext->GetDevice(own.put());
+    if (dpiX != motion->pageDpi || device.get() != own.get() || host.GetTheme().highContrast != motion->pageHighContrast ||
+        ! SameTabPageThemeMark(motion->pageTheme, TabPageThemeMark(host.GetTheme())))
+    {
+        motion->ReleasePagePicture();
+        host.RequestAnimation(*this);
+        return false;
+    }
+    const D2D1_RECT_F area = GetContentRect();
+    const float shown      = Detail::ClampProgress(Detail::ShownValue(&host, motion->page));
+    {
+        // The picture is at the surface's DPI: drawn at it (W5.13), so a whole-pixel place is not resampled.
+        const PaintExtentAccess::HostScaleScope hostScale(host);
+        PageTransitionAccess::DrawSnapshot(*dc, *motion->pageShot.bitmap, motion->pageShot.rectDip, 1.0f - shown, area);
+    }
+    if (shown <= 0.0f)
+        return true;
+    // The page that arrives, live, under Direct2D's pooled layer while it fades (no layer resource is created), as a PageHost's
+    // incoming page: its text is grayscale until the fade lands.
+    const bool fades = shown < 1.0f;
+    if (fades)
+        SurfaceBackdropAccess::PushLayer(
+            host,
+            *dc,
+            D2D1::LayerParameters1(area, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::Matrix3x2F::Identity(), shown, nullptr, D2D1_LAYER_OPTIONS1_NONE),
+            nullptr);
+    const auto pop = wil::scope_exit([&]() noexcept
+    {
+        if (fades)
+            SurfaceBackdropAccess::PopLayer(host, *dc);
+    });
+    Panel::Paint(host);
+    return true;
 }
 
 bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -10345,30 +11478,67 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
     // they change, from where the last frame drew the indicator to where this one draws it with the ring around it, and never
     // the page under it (Detail::AdvanceAnimatedInk). Without a selection there is no ring to draw: it lands. Then the
     // children, as Panel::Tick does.
-    // W5.9: a reorder drag resting near the strip's edge scrolls it.
-    bool more = TickDragAutoScroll(host, nowTickMs);
+    // W5.9: a reorder drag resting near the strip's edge scrolls it. W5.5: then the tabs its slot passed glide, from the places
+    // the scroll left them at (the glide is held along the strip's content, so the two add up without a jump).
+    const std::weak_ptr<int> scrollLifetime = GetLifetimeToken();
+    bool more                               = TickDragAutoScroll(host, nowTickMs);
+    if (scrollLifetime.expired())
+        return false;
+    // W5.4: a page change's fade repaints the content rectangle alone, declared (never the header strip, the whole control or
+    // the view); a fade whose picture a paint released (another DPI, theme or device) lands. Its picture and device context go
+    // when it lands.
+    if (_motion && ! _motion->page.IsAtRest())
+    {
+        if (! _motion->pageShot.bitmap)
+            static_cast<void>(LandPageFade()); // the paint that released the picture drew the page at rest; one landing is noted
+        else
+        {
+            const std::weak_ptr<int> pageLifetime = GetLifetimeToken();
+            // Judged by the page change's own mode: a fade lands under Remove, one on curve.page under Reduce too.
+            const MotionPolicy policy = Detail::PageChangePolicy(Detail::ResolvePageTransitionMode(host));
+            more = Detail::AdvanceAnimatedInkUnder(policy, *this, host, nowTickMs, [this]() noexcept { return GetContentRect(); }, _motion->page) || more;
+            if (pageLifetime.expired())
+                return false;
+        }
+        if (_motion && _motion->page.IsAtRest())
+            _motion->ReleasePagePicture();
+    }
+    if (_motion)
+    {
+        const std::weak_ptr<int> glideLifetime = GetLifetimeToken();
+        more                                   = TickReorderGlide(host, nowTickMs) || more;
+        if (glideLifetime.expired())
+            return false;
+        more = TickLiftedTab(host, nowTickMs) || more;
+        if (glideLifetime.expired())
+            return false;
+    }
     if (_motion)
     {
         if (! _selectedIndex)
             _motion->focus.Land();
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         const uint64_t nowUs              = Detail::AnimationClockUs(nowTickMs);
-        const auto strip                  = [this, nowUs]() noexcept
+        const float glideScale            = PaintExtentAccess::PixelScale(host);
+        const auto strip                  = [this, nowUs, glideScale]() noexcept
         {
             const Detail::AnimatedFloat& field = _motion->position;
             const float shown                  = field.IsAtRest() ? field.Target() : field.Sample(nowUs).value;
-            const D2D1_RECT_F was              = GetSelectionIndicatorRect(_motion->painted);
-            const D2D1_RECT_F is               = GetSelectionIndicatorRect(shown);
+            const D2D1_RECT_F was              = GetSelectionIndicatorRect(_motion->painted, glideScale);
+            const D2D1_RECT_F is               = GetSelectionIndicatorRect(shown, glideScale);
             constexpr float reach              = kLibraryPaintReachDip + 1.0f; // the focus ring around the chrome, and antialiasing
             return D2D1::RectF((std::min)(was.left, is.left) - reach,
                                (std::min)(was.top, is.top) - reach,
                                (std::max)(was.right, is.right) + reach,
                                (std::max)(was.bottom, is.bottom) + kTabAttachFillExtensionDip + reach);
         };
+        Detail::LandColorsThatNeverMix(host.GetTheme(), _motion->focus);
         more = Detail::AdvanceAnimatedInk(*this, host, nowTickMs, strip, _motion->position, _motion->focus) || more;
         if (lifetime.expired())
             return false;
-        static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+        // W5.5: the block holds the reorder glide, and the dragged tab's picture, until they are dropped.
+        if (_motion->glide.empty() && ! _motion->lifted)
+            static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
     }
     return Panel::Tick(host, nowTickMs) || more;
 }
@@ -10376,37 +11546,96 @@ bool TabControl::Tick(ControlHost& host, uint64_t nowTickMs)
 void TabControl::StateMotion(const ControlHost& /*host*/, bool& loop, uint64_t& settleTickMs) const noexcept
 {
     // Its animated field (W5.4): it never loops; the motion settles when the position lands. Its pages request and state their
-    // own motion.
+    // own motion. W5.5: the reorder glide settles when its last tab lands, a dropped tab's picture when it is at its slot.
     loop         = false;
     settleTickMs = 0u;
     if (_motion)
+    {
         _motion->Apply([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
+        for (const Detail::AnimatedFloat& field : _motion->glide)
+            Detail::StateAnimatedMotion(loop, settleTickMs, field);
+        if (_motion->lifted)
+            Detail::StateAnimatedMotion(loop, settleTickMs, _motion->lifted->travel);
+    }
 }
 
 void TabControl::OnEnabledChanged(bool enabled) noexcept
 {
     // W5.9: a disabled tab control ends its reorder drag.
-    if (! enabled)
-        CancelTabReorderDrag(GetHost());
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (! enabled && ! CancelTabReorderDrag(GetHost()))
+        return;
     Panel::OnEnabledChanged(enabled);
     // Nothing keeps moving on a disabled tab control (W5.4): the position and the focus ring land, and the block is released.
-    if (! enabled)
+    if (! enabled && ! lifetime.expired())
         LandSelectionPosition();
 }
 
 void TabControl::OnHidden() noexcept
 {
-    // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag.
-    CancelTabReorderDrag(GetHost());
+    // W5.9: a hidden tab control (or one under a hidden ancestor) ends its reorder drag. W5.4: a page change's fade lands and
+    // releases its picture (nothing is held for an unseen fade).
+    const bool heldDrag = _motion && (! _motion->glide.empty() || _motion->lifted);
+    if (! CancelTabReorderDrag(GetHost()))
+        return;
+    if (LandPageFade() || heldDrag)
+    {
+        // The tick asked for the block's release can run the application's code.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+        if (lifetime.expired())
+            return;
+    }
     Panel::OnHidden();
+}
+
+uint64_t PageTransitionAccess::TabPagePictureBytes(const TabControl& tabs) noexcept
+{
+    return tabs._motion ? tabs._motion->pageShot.Bytes() : 0u;
+}
+
+void PageTransitionAccess::LandTabPageFade(TabControl& tabs) noexcept
+{
+    // A drag goes on without its picture, which the next move of a shown window makes again. A travel ends: the tick it asked
+    // for already releases the block.
+    if (tabs.IsLiftedTabTravelling())
+        tabs.ReleaseLiftedTab();
+    else if (tabs._motion && tabs._motion->lifted)
+        tabs._motion->lifted->ReleasePicture();
+    // W10.1: what OnHidden lands of a page change, for a window hidden or minimized around a shown tab control.
+    if (tabs.LandPageFade())
+        Detail::ReleaseMotionAtNextTick(tabs, tabs._motion);
+}
+
+uint64_t PageTransitionAccess::TabLiftedPictureBytes(const TabControl& tabs) noexcept
+{
+    return tabs._motion && tabs._motion->lifted ? tabs._motion->lifted->shot.Bytes() : 0u;
+}
+
+bool PageTransitionAccess::TabLiftedPictureTravels(const TabControl& tabs) noexcept
+{
+    return tabs.IsLiftedTabTravelling();
+}
+
+bool PageTransitionAccess::TabMotionHeld(const TabControl& tabs) noexcept
+{
+    return static_cast<bool>(tabs._motion);
+}
+
+D2D1_RECT_F PageTransitionAccess::TabLiftedPictureRect(const TabControl& tabs) noexcept
+{
+    const auto* const lifted      = tabs.GetShownLiftedTab();
+    const ControlHost* const host = tabs.GetHost();
+    if (! lifted || ! host)
+        return D2D1::RectF();
+    const float offset = tabs.GetLiftedOffsetDip(*lifted, PaintExtentAccess::PixelScale(*host));
+    return D2D1::RectF(lifted->tabRect.left + offset, lifted->tabRect.top, lifted->tabRect.right + offset, lifted->tabRect.bottom);
 }
 
 float TabControl::GetShownFocusRing(const ControlHost& host) const noexcept
 {
-    // In High Contrast the ring does not fade: drawn at its target.
-    if (! _motion || host.GetTheme().highContrast)
-        return HasFocus() ? 1.0f : 0.0f;
-    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus));
+    const float rest = HasFocus() ? 1.0f : 0.0f;
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), Detail::ClampProgress(Detail::ShownValue(&host, _motion->focus)), rest) : rest;
 }
 
 void TabControl::OnFocusChanged(ControlHost& host, bool focused)
@@ -10418,7 +11647,7 @@ void TabControl::OnFocusChanged(ControlHost& host, bool focused)
     if (was == focused)
         return;
     ControlHost* const current = GetHost();
-    const bool land            = Detail::StateChangeLandsAtOnce(current, *this) || current->GetTheme().highContrast;
+    const bool land            = Detail::ColorChangeLandsAtOnce(current, *this);
     if (! _motion)
     {
         if (land)
@@ -10492,12 +11721,15 @@ std::unique_ptr<Control> TabControl::TakeChild(size_t index) noexcept
 
 void TabControl::ClearChildren() noexcept
 {
-    CancelTabReorderDrag(GetHost()); // W5.9: the tabs removed end a reorder drag
+    if (! CancelTabReorderDrag(GetHost())) // W5.9: the tabs removed end a reorder drag
+        return;
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     _tabs.clear();
     _selectedIndex.reset();
     InvalidateTabHeaderLayoutCache();
     LandSelectionPosition();
+    if (lifetime.expired())
+        return;
     Panel::ClearChildren();
     if (! lifetime.expired())
         static_cast<void>(SyncLayout());
@@ -10511,8 +11743,20 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
     {
         return false;
     }
-    // W5.9: a tab removed ends a reorder drag (its capture is released without telling anyone, so nothing runs here).
-    CancelTabReorderDrag(GetHost());
+    // W5.9: a tab removed ends a reorder drag. The control is not told that its capture is released, but its window is
+    // (WM_CAPTURECHANGED), where the application may destroy the control or change the tabs. The removal repaints the strip; one
+    // refused below does not, so where a drag or a glide ended the strip is repainted then.
+    const bool endsReorder = _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag || (_motion && (! _motion->glide.empty() || _motion->lifted));
+    auto repaintRefused    = wil::scope_exit([&]() noexcept
+    {
+        if (! endsReorder || controlLifetime.expired())
+            return;
+        Detail::ReleaseMotionAtNextTick(*this, _motion);
+        if (! controlLifetime.expired())
+            RequestInvalidate();
+    });
+    if (! CancelTabReorderDrag(GetHost()) || ! FindTabIndex(page, pageLifetime))
+        return false;
     ControlHost* const initialHost      = GetHost();
     const uint64_t focusBeforeObservers = initialHost ? initialHost->_focusRequestRevision : 0u;
     // Cancel forwarded capture while the page is still attached.
@@ -10580,6 +11824,7 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
             return false;
     }
 
+    repaintRefused.release();
     auto& children                       = AccessChildren();
     const size_t index                   = currentIndex.value();
     std::unique_ptr<Control> removedPage = std::move(children[index]);
@@ -10616,11 +11861,13 @@ bool TabControl::RemoveTabByIdentity(Control* page, const std::weak_ptr<int>& pa
             }
         }
     }
-    // A structural change lands the moving selection indicator on the selected tab (W5.4).
-    LandSelectionPosition();
 
     // Detach before hover callbacks so the removed page cannot regain focus.
     DetachChildPreservingInheritance(*removedPage);
+    // A structural change lands the moving selection indicator on the selected tab (W5.4). After the detach, which reads this
+    // control: the landing's requests can run the application's code, which may destroy it.
+    if (! controlLifetime.expired())
+        LandSelectionPosition();
     if (pageLifetime.expired())
     {
         static_cast<void>(removedPage.release());
@@ -10652,12 +11899,16 @@ void TabControl::SetTabTitle(size_t index, std::wstring title)
            Affects::Paint | Affects::SemanticName,
            [this, index]() noexcept
     {
-        CancelTabReorderDrag(GetHost()); // W5.9: a tab retitled ends a reorder drag
+        // The tab first: ending the drag can run the application's code, which may change the tabs.
         _tabs[index].measuredTitleWidthDip.reset();
         _tabs[index].measuredTitleTextFormat = nullptr;
         InvalidateTabHeaderLayoutCache();
+        if (! CancelTabReorderDrag(GetHost())) // W5.9: a tab retitled ends a reorder drag
+            return;
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         LandSelectionPosition();
-        static_cast<void>(SyncLayout(false));
+        if (! lifetime.expired())
+            static_cast<void>(SyncLayout(false));
     });
 }
 
@@ -10694,10 +11945,13 @@ void TabControl::SetTabClosable(size_t index, bool closable) noexcept
            Affects::Paint | Affects::SemanticState,
            [this]() noexcept
     {
-        CancelTabReorderDrag(GetHost()); // W5.9: a tab made closable or not ends a reorder drag
         InvalidateTabHeaderLayoutCache();
+        if (! CancelTabReorderDrag(GetHost())) // W5.9: a tab made closable or not ends a reorder drag
+            return;
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
         LandSelectionPosition();
-        static_cast<void>(SyncLayout(false));
+        if (! lifetime.expired())
+            static_cast<void>(SyncLayout(false));
     });
 }
 
@@ -10718,17 +11972,10 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
            Affects::Paint | Affects::SemanticState,
            [this, index, visible]() noexcept
     {
-        CancelTabReorderDrag(GetHost()); // W5.9: a tab hidden or shown ends a reorder drag
-        if (! visible)
+        const bool endsPress = ! visible && IsPressedTab(index);
+        if (! visible && _hoveredTabIndex == index)
         {
-            if (_hoveredTabIndex == index)
-            {
-                _hoveredTabIndex.reset();
-            }
-            if (_headerGesture.index == index)
-            {
-                CancelPointerGesture(GetHost());
-            }
+            _hoveredTabIndex.reset();
         }
 
         if (_selectedIndex == index && ! visible)
@@ -10749,8 +11996,17 @@ void TabControl::SetTabVisible(size_t index, bool visible) noexcept
         }
 
         InvalidateTabHeaderLayoutCache();
+        // After the change of the tabs: ending the drag or the press can run the application's code, which may change them again.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        if (! CancelTabReorderDrag(GetHost())) // W5.9: a tab hidden or shown ends a reorder drag
+            return;
+        if (endsPress)
+            CancelPointerGesture(GetHost());
+        if (lifetime.expired())
+            return;
         LandSelectionPosition();
-        static_cast<void>(SyncLayout(false));
+        if (! lifetime.expired())
+            static_cast<void>(SyncLayout(false));
     });
 }
 
@@ -10768,7 +12024,7 @@ void TabControl::SetTabReorderingEnabled(bool enabled) noexcept
     {
         if (! enabled)
         {
-            CancelTabReorderDrag(GetHost());
+            static_cast<void>(CancelTabReorderDrag(GetHost(), true)); // W5.5: the passed tabs glide back
         }
     });
 }
@@ -10803,12 +12059,18 @@ void TabControl::SetSelectedIndex(std::optional<size_t> index) noexcept
         }
     }
     // The selected tab item, and the one a focused tab control reports focused; the page switches at once and the selected tab
-    // chrome moves there from where it shows (W5.4).
+    // chrome moves there from where it shows (W5.4). The page area cross-fades from a picture of the page that leaves, made
+    // before it is hidden.
     const std::optional<float> from   = GetShownSelectionPosition();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    const PageChange change           = index != _selectedIndex ? PreparePageChange(index) : PageChange::None;
+    if (lifetime.expired())
+        return;
     Assign(_selectedIndex, index, Affects::Paint | Affects::SemanticState, [this]() noexcept { static_cast<void>(SyncLayout(false)); });
     if (! lifetime.expired())
         MoveSelectionPosition(from);
+    if (! lifetime.expired())
+        FinishPageChange(change);
 }
 
 std::optional<size_t> TabControl::GetSelectedIndex() const noexcept
@@ -11091,6 +12353,11 @@ D2D1_RECT_F TabControl::GetForwardButtonRect() const noexcept
 
 D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
 {
+    return IsTabReorderPreviewShown() ? GetTabRectForSlot(index, _headerGesture.index, _headerGesture.targetIndex) : GetTabRectForSlot(index, std::nullopt, 0u);
+}
+
+D2D1_RECT_F TabControl::GetTabRectForSlot(size_t index, std::optional<size_t> dragged, size_t target) const noexcept
+{
     const TabHeaderLayoutCache& layout = EnsureTabHeaderLayoutCache();
     if (index >= layout.tabRects.size())
     {
@@ -11101,15 +12368,15 @@ D2D1_RECT_F TabControl::GetTabRect(size_t index) const noexcept
     // W5.9: during a reorder drag the strip shows the tabs as they will be after the drop, from the cached rectangles (the
     // layout is not rebuilt): the dragged tab in its target slot, and the tabs it passed shifted by its width and one gap
     // toward its old place. The model keeps its order until the drop.
-    if (! IsTabReorderPreviewShown() || rect.right <= rect.left)
+    if (! dragged || rect.right <= rect.left)
         return rect;
-    const size_t from = _headerGesture.index.value();
-    const size_t to   = _headerGesture.targetIndex;
+    const size_t from = dragged.value();
+    const size_t to   = target;
     if (from >= layout.tabRects.size() || to >= layout.tabRects.size())
         return rect;
-    const D2D1_RECT_F& dragged = layout.tabRects[from];
-    const float width          = dragged.right - dragged.left;
-    const bool later           = to > from;
+    const D2D1_RECT_F& draggedRect = layout.tabRects[from];
+    const float width              = draggedRect.right - draggedRect.left;
+    const bool later               = to > from;
     // Toward the strip's end on screen: rightward in left-to-right, leftward in right-to-left.
     const bool rightward = later != IsRightToLeft();
     if (index == from)
@@ -11370,9 +12637,16 @@ bool TabControl::SelectTab(ControlHost& host, size_t index, bool focusSelf) noex
     // is asked for before the focus changes (review B, M-1): the focus change of an unfocused control makes the motion block,
     // which must then hold the motion from the tab the chrome showed on, not a block at rest on the new tab.
     const std::optional<float> from = GetShownSelectionPosition();
-    _selectedIndex                  = index;
+    // W5.4: the picture of the page that leaves, before it is hidden; the fade starts after the chrome's motion.
+    const PageChange change = PreparePageChange(index);
+    if (controlLifetime.expired())
+        return false;
+    _selectedIndex = index;
     MoveSelectionPosition(from);
-    if (controlLifetime.expired() || (focusSelf && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
+    if (! controlLifetime.expired())
+        FinishPageChange(change);
+    // A control the application moved to another host in one of these requests asks this one for no focus.
+    if (controlLifetime.expired() || (focusSelf && GetHost() == &host && (! FocusControlAndSurvive(host, *this) || controlLifetime.expired())))
     {
         return false;
     }
@@ -11432,7 +12706,9 @@ void TabControl::CloseTab(ControlHost& host, size_t index) noexcept
         }
         if (closeCanceled)
         {
-            Invalidate(host);
+            // A control the application moved to another host asks this one nothing more: it may be gone.
+            if (GetHost() == &host)
+                Invalidate(host);
             return;
         }
     }
@@ -11456,7 +12732,8 @@ void TabControl::CloseTab(ControlHost& host, size_t index) noexcept
             return;
         }
     }
-    Invalidate(host);
+    if (GetHost() == &host)
+        Invalidate(host);
 }
 
 void TabControl::ReorderTab(size_t fromIndex, size_t toIndex) noexcept
@@ -11473,6 +12750,16 @@ void TabControl::ReorderTab(size_t fromIndex, size_t toIndex) noexcept
     children.erase(children.begin() + static_cast<ptrdiff_t>(fromIndex));
     _tabs.insert(_tabs.begin() + static_cast<ptrdiff_t>(toIndex), std::move(movedTab));
     children.insert(children.begin() + static_cast<ptrdiff_t>(toIndex), std::move(movedChild));
+    // W5.5: each tab keeps its reorder glide (the fields are in the model's order). A drop moves no other tab: the strip already
+    // showed them at these places, so a tab still gliding there goes on from where it is drawn.
+    if (_motion && _motion->glide.size() == _tabs.size())
+    {
+        const auto glide = _motion->glide.begin();
+        if (fromIndex < toIndex)
+            std::rotate(glide + static_cast<ptrdiff_t>(fromIndex), glide + static_cast<ptrdiff_t>(fromIndex) + 1, glide + static_cast<ptrdiff_t>(toIndex) + 1);
+        else
+            std::rotate(glide + static_cast<ptrdiff_t>(toIndex), glide + static_cast<ptrdiff_t>(fromIndex), glide + static_cast<ptrdiff_t>(fromIndex) + 1);
+    }
     NotifyChildTreeChanged();
 
     if (_selectedIndex.has_value())
@@ -11505,18 +12792,58 @@ void TabControl::CancelPointerGesture(ControlHost* host) noexcept
     }
 }
 
-void TabControl::CancelTabReorderDrag(ControlHost* host) noexcept
+bool TabControl::CancelTabReorderDrag(ControlHost* host, bool glideBack) noexcept
 {
-    if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
-        return;
-    const bool previewed = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index.value();
-    CancelPointerGesture(host);
-    // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints.
-    if (previewed)
+    // W5.5: a change of the tabs, of the control or of its host leaves no valid place to glide from: every tab lands at once,
+    // a glide back after a drag that ended included.
+    // That path asks no repaint and no tick: each caller's cause repaints the whole control after it (a hidden one needs none),
+    // and asks the tick that releases the motion block. Its capture's release alone can run the application's code.
+    if (! glideBack)
     {
-        RequestVisualContentPreparation(false);
-        RequestInvalidate();
+        LandReorderGlide();
+        ReleaseLiftedTab();
     }
+    if (_headerGesture.kind != HeaderGesture::Kind::TabReorderDrag)
+        return true;
+    const bool previewed              = IsTabReorderPreviewShown() && _headerGesture.targetIndex != _headerGesture.index;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (! glideBack)
+    {
+        // Releasing the capture tells a window so (WM_CAPTURECHANGED), where the application may destroy the control.
+        CancelPointerGesture(host);
+        if (lifetime.expired())
+            return false;
+        // The strip shows the model's order again: its selected chrome is prepared there.
+        if (previewed)
+            RequestVisualContentPreparation(false);
+        return true;
+    }
+    // W5.5: Escape and reordering turned off put the passed tabs back by a glide, from where the strip draws them. Asking the
+    // glide's frames, or the tick that releases the block, can run the application's code.
+    const bool wasGliding = IsReorderGlideInFlight();
+    if (IsTabReorderPreviewShown())
+        GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
+    if (lifetime.expired())
+        return false;
+    const bool landed = wasGliding && (! _motion || _motion->glide.empty());
+    // The window is told here too.
+    CancelPointerGesture(host);
+    if (lifetime.expired())
+        return false;
+    EndReorderGlideDrag();
+    if (lifetime.expired())
+        return false;
+    // The dragged tab's picture goes back too, to the slot the tab came from.
+    const bool lifted = TravelLiftedTab();
+    if (lifetime.expired())
+        return false;
+    // The strip shows the model's order again: its selected chrome is prepared there, and the strip repaints, last. Tabs that
+    // landed instead of gliding back (reduced motion) moved too, with the slot back at the dragged tab's own place as well.
+    if (! previewed && ! landed && ! lifted)
+        return true;
+    RequestVisualContentPreparation(false);
+    RequestInvalidate();
+    return ! lifetime.expired();
 }
 
 void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexcept
@@ -11526,11 +12853,13 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
         return;
     }
 
-    const size_t dragIndex = _headerGesture.index.value();
+    const size_t dragIndex = _headerGesture.index;
     if (dragIndex >= _tabs.size() || _headerGesture.targetIndex >= _tabs.size())
     {
         return;
     }
+    // The dragged tab's picture follows the pointer inside the slot too, which then repaints the header band.
+    const bool lifted = MoveLiftedTab(host);
     // W5.9: a drag moves the target slot only; the model changes once, at the drop. The dragged tab passes a visible neighbor
     // once the pointer crosses that neighbor's midpoint as the strip shows it (the slots as they will be after the move),
     // toward the neighbor; a fast drag passes several. A passed neighbor shifts by the dragged tab's width toward its old
@@ -11569,13 +12898,21 @@ void TabControl::UpdateDragReorder(ControlHost& host, D2D1_POINT_2F point) noexc
             _headerGesture.targetIndex = static_cast<uint32_t>(next.value() > dragIndex ? next.value() - 1u : next.value());
     if (_headerGesture.targetIndex == before)
     {
+        if (lifted)
+            InvalidateHeaderBand(host);
         return;
     }
+    // W5.5: the tabs the slot passed glide to their new places; the dragged tab is in its slot at once. Asking the host for
+    // the glide's frames can run the application's code (an embedded host's wake callback).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    GlideReorderedTabs(dragIndex, before, dragIndex, _headerGesture.targetIndex);
+    if (lifetime.expired())
+        return;
     // The strip repaints the tabs in their new places (the selected chrome is drawn there unprepared during the drag).
     InvalidateHeaderBand(host);
 }
 
-void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
+void TabControl::InvalidateHeaderBand(ControlHost& host) const noexcept
 {
     // W5.9: a drag's slot change moves tabs within the header strip only: the strip, with the selected tab's attach fill below
     // it and the focus ring's reach around it, is repainted, never the page under it. The strip clips its titles, and the
@@ -11585,6 +12922,444 @@ void TabControl::InvalidateHeaderBand(ControlHost& host) noexcept
     const AttestedInvalidation declared(&host);
     PaintExtentAccess::InvalidateInk(
         host, *this, D2D1::RectF(header.left - reach, header.top - reach, header.right + reach, header.bottom + kTabAttachFillExtensionDip + reach));
+}
+
+// --- TabControl reorder glide (W5.5) ---
+//
+// One spring.spatial field per tab (Motion::glide, in the model's order), sized at a reorder drag's start or at a move by key
+// that glides, which first takes each resting tab's place (HoldReorderGlidePlaces). A field's value is
+// where the strip draws the tab's leading edge, its target the tab's place at rest, both along the strip's content: the
+// rectangle's left edge plus the header scroll offset in left-to-right, minus it in right-to-left, so an auto-scroll, which moves
+// the cached rectangles and never the content, moves neither. Paint draws a tab at its place at rest translated by the field's
+// value minus its target (snapped to whole device pixels); hit testing, the slot arithmetic and UI Automation read the places at
+// rest. A slot change retargets the passed tabs' fields from the value and velocity they have, so a tab passed and passed back
+// turns round without a step in position or velocity.
+
+void TabControl::ReserveReorderGlide() noexcept
+{
+    // A reorder drag's start or a move by key: one allocation at most for the block and one for its fields, none in any later move or frame. No
+    // glide where a state change lands at once (reduced motion, no host, a hidden, disabled or not yet painted control).
+    if (Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Spatial))
+        return;
+    if (! _motion)
+    {
+        EnsureSelectionMotionBlock(_motion, _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f, HasFocus());
+        _motion->painted = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f;
+    }
+    // A glide still in flight from an earlier drag (a tab gliding back after Escape) keeps its fields.
+    if (_motion->glide.size() != _tabs.size())
+    {
+        try
+        {
+            _motion->glide.assign(_tabs.size(), Detail::AnimatedFloat(0.0f, Detail::MotionToken::SpringSpatial));
+        }
+        catch (const std::bad_alloc&)
+        {
+            Failure::FailAllocation();
+        }
+    }
+}
+
+D2D1_RECT_F TabControl::GetDrawnTabRect(size_t index, float pixelScale) const noexcept
+{
+    // The selected tab glides after a move by key: its chrome, the gap it opens in the separators and its ring go with it,
+    // by the same whole device pixels as its title.
+    D2D1_RECT_F rect = GetTabRect(index);
+    float offset     = GetReorderGlideOffsetDip(index);
+    if (pixelScale > 0.0f && std::isfinite(pixelScale))
+        offset = std::round(offset * pixelScale) / pixelScale;
+    rect.left += offset;
+    rect.right += offset;
+    return rect;
+}
+
+bool TabControl::IsReorderGlideInFlight() const noexcept
+{
+    return _motion && std::any_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return ! field.IsAtRest(); });
+}
+
+namespace
+{
+// A tab's leading edge along the strip's content: where it is whatever the header scroll offset (W5.5).
+[[nodiscard]] float ReorderGlideCoordinate(const D2D1_RECT_F& rect, float scrollOffsetDip, bool rightToLeft) noexcept
+{
+    return rect.left + (rightToLeft ? -scrollOffsetDip : scrollOffsetDip);
+}
+} // namespace
+
+void TabControl::HoldReorderGlidePlaces() noexcept
+{
+    // Each resting field takes its tab's place along the content, which ReorderTab moves along with the tab; a field still
+    // gliding keeps its value and velocity. One allocation at most, none while a glide is still in flight.
+    ReserveReorderGlide();
+    if (! _motion || _motion->glide.size() != _tabs.size())
+        return;
+    for (size_t index = 0u; index < _tabs.size(); ++index)
+        if (_motion->glide[index].IsAtRest())
+            _motion->glide[index].Snap(ReorderGlideCoordinate(GetTabRect(index), _headerScrollOffsetDip, IsRightToLeft()));
+}
+
+void TabControl::GlideReorderedTabs(std::optional<size_t> dragged, size_t fromTarget, std::optional<size_t> toDragged, size_t toTarget, bool held) noexcept
+{
+    ControlHost* const host = GetHost();
+    if (! _motion || _motion->glide.size() != _tabs.size() || ! host || Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial))
+    {
+        // Reduced motion and the other cases that land at once: every tab is at its place at rest in the next frame.
+        LandReorderGlide();
+        return;
+    }
+    const bool rtl            = IsRightToLeft();
+    const uint64_t nowUs      = Detail::AnimationClockUs(host->GetAnimationTickMs());
+    const MotionPolicy policy = Detail::HostMotionPolicy(*host);
+    const float scale         = PaintExtentAccess::PixelScale(*host);
+    bool moving               = false;
+    for (size_t index = 0u; index < _tabs.size(); ++index)
+    {
+        Detail::AnimatedFloat& field = _motion->glide[index];
+        const D2D1_RECT_F was        = GetTabRectForSlot(index, dragged, fromTarget);
+        const D2D1_RECT_F is         = GetTabRectForSlot(index, toDragged, toTarget);
+        // A hidden tab has no place: skipped. The dragged tab goes to its slot at once.
+        if (! _tabs[index].visible || is.right <= is.left || index == dragged || index == toDragged)
+        {
+            field.Snap(ReorderGlideCoordinate(is, _headerScrollOffsetDip, rtl));
+            continue;
+        }
+        const float target = ReorderGlideCoordinate(is, _headerScrollOffsetDip, rtl);
+        if (field.IsAtRest())
+        {
+            // Held: the field already is at the place the tab had before the model changed.
+            // Under half a device pixel nothing would move: the new order's sums can round a place another way.
+            const float start = held ? field.Target() : ReorderGlideCoordinate(was, _headerScrollOffsetDip, rtl);
+            if (std::fabs(target - start) * scale < 0.5f)
+            {
+                field.Snap(target);
+                continue;
+            }
+            // From where the strip drew it, at rest at its earlier place.
+            field.Snap(start);
+        }
+        if (field.StartsAfter(nowUs))
+            field.Land(); // started on a clock ahead of this host's: it lands first
+        field.Retarget(target, Detail::MotionToken::SpringSpatial, nowUs, policy);
+        Detail::NoteMotion(*this, &field, &field, Detail::MotionToken::SpringSpatial, nowUs, field.IsAtRest(), Detail::MotionFieldKind::Scalar);
+        moving = moving || ! field.IsAtRest();
+    }
+    if (! moving)
+        return;
+    // The glide's frames, held while the control cannot be seen and woken once at its settle instant (W3.4), as the other
+    // control motions are.
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    for (const Detail::AnimatedFloat& field : _motion->glide)
+        Detail::StateAnimatedMotion(loop, settleTickMs, field);
+    MotionScheduleAccess::RequestMotion(*host, *this, false, (std::max)(settleTickMs, host->GetAnimationTickMs()));
+}
+
+void TabControl::LandReorderGlide() noexcept
+{
+    if (! _motion || _motion->glide.empty())
+        return;
+    // The fields go; their storage stays with the block. Neither a repaint nor the tick that releases the block is asked here:
+    // an embedded host's request calls the application at once, which may destroy the control, and every caller goes on with it.
+    // Each caller's cause repaints the strip after it, and asks the tick (LandSelectionPosition, EndReorderGlideDrag).
+    _motion->glide.clear();
+}
+
+void TabControl::EndReorderGlideDrag() noexcept
+{
+    if (! _motion)
+        return;
+    if (std::all_of(_motion->glide.begin(), _motion->glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return field.IsAtRest(); }))
+        _motion->glide.clear();
+    // Under reduced motion a drag's end asks no tick (nothing glides): a block held for the drag's picture alone stays, small and
+    // still, until the control's next one.
+    if (const ControlHost* const host = GetHost(); host && ! Detail::HostMotionPolicy(*host).Allows(MotionClass::Spatial))
+        return;
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+float TabControl::GetReorderGlideOffsetDip(size_t index) const noexcept
+{
+    if (! _motion || index >= _motion->glide.size())
+        return 0.0f;
+    const Detail::AnimatedFloat& field = _motion->glide[index];
+    const ControlHost* const host      = GetHost();
+    if (field.IsAtRest() || ! host)
+        return 0.0f;
+    // Sampled for paint: a harness capture at a frozen progress holds it (Detail::MotionProbe).
+    return field.Sample(Detail::AnimationClockUs(host->GetAnimationTickMs())).value - field.Target();
+}
+
+bool TabControl::TickReorderGlide(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! _motion || _motion->glide.empty())
+        return false;
+    auto& glide = _motion->glide;
+    if (std::all_of(glide.begin(), glide.end(), [](const Detail::AnimatedFloat& field) noexcept { return field.IsAtRest(); }))
+    {
+        // At rest: after the drag the state goes (and the block with it, below); during it the fields stay for its next slot.
+        if (! IsTabReorderPreviewShown())
+            glide.clear();
+        return false;
+    }
+    const uint64_t nowUs          = Detail::AnimationClockUs(nowTickMs);
+    const MotionPolicy policy     = Detail::HostMotionPolicy(host);
+    const float scale             = PaintExtentAccess::PixelScale(host);
+    constexpr float kFrameSeconds = 1.0f / 60.0f;
+    bool again                    = false;
+    for (Detail::AnimatedFloat& field : glide)
+    {
+        if (field.IsAtRest())
+            continue;
+        if (field.StartsAfter(nowUs))
+        {
+            field.Land();
+            continue;
+        }
+        if (! field.Advance(nowUs, policy))
+            continue;
+        // Lands once it is drawn at its place (within half a device pixel, so the snapped paint already shows it there) and
+        // moves less than half a pixel in a frame: the spring's tail below that would repaint the same pixels.
+        const Detail::MotionSample sample = field.Sample(nowUs);
+        if (std::fabs(sample.value - field.Target()) * scale < 0.5f && std::fabs(sample.velocity) * scale * kFrameSeconds < 0.5f)
+            field.Land();
+        else
+            again = true;
+    }
+    if (! again && ! IsTabReorderPreviewShown())
+        glide.clear();
+    // The frame repaints the header band, never the page: from where the last frame drew the tabs to where this one does, both
+    // within the strip.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    InvalidateHeaderBand(host);
+    if (lifetime.expired() || ! again || ! _motion || GetHost() != &host)
+        return false;
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    for (const Detail::AnimatedFloat& field : _motion->glide)
+        Detail::StateAnimatedMotion(loop, settleTickMs, field);
+    MotionScheduleAccess::RequestMotion(host, *this, false, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    return true;
+}
+
+// --- The dragged tab's picture ---
+//
+// One bitmap (Motion::lifted) holds the tab as the strip draws it, opaque, over the popup shadow: the shadow's effect passes are
+// drawn once into it, so a drag frame makes no effect and no brush, only draws the bitmap at its place. The place (leftDip, and
+// after the drag `travel`) and the bitmap are the whole state. The model, the slots, hit testing and UI Automation never read it.
+
+void TabControl::LiftDraggedTab(ControlHost& host) noexcept
+{
+    if (! IsTabReorderPreviewShown() || GetHost() != &host || ! PaintExtentAccess::HasPainted(*this))
+        return;
+    if (! _motion)
+    {
+        const float position = _selectedIndex ? static_cast<float>(_selectedIndex.value()) : 0.0f;
+        EnsureSelectionMotionBlock(_motion, position, HasFocus());
+        _motion->painted = position;
+    }
+    try
+    {
+        _motion->lifted = std::make_unique<LiftedTab>();
+    }
+    catch (const std::bad_alloc&)
+    {
+        Failure::FailAllocation();
+    }
+    _motion->lifted->tabId = _headerGesture.tabId;
+}
+
+bool TabControl::CanMakeLiftedPicture(const ControlHost& host) const noexcept
+{
+    // Nothing is made for a strip that is not shown; its first frame once it is asks the tick that makes it. The dragged tab is
+    // the selected one: the picture has its selected look.
+    const LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    return lifted && lifted->wanted && ! lifted->shot.bitmap && IsTabReorderPreviewShown() && GetHost() == &host && _selectedIndex &&
+           IsPressedTab(_selectedIndex.value()) && ! PageTransitionAccess::IsNotShown(host, *this) && MotionScheduleAccess::IsSeen(host, *this) &&
+           std::isfinite(_paintOrigin.x) && std::isfinite(_paintOrigin.y);
+}
+
+void TabControl::CaptureLiftedTab(ControlHost& host) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc || ! CanMakeLiftedPicture(host))
+        return;
+    LiftedTab* const lifted  = _motion->lifted.get();
+    lifted->wanted           = false;
+    const D2D1_RECT_F tab    = GetTabRect(_selectedIndex.value());
+    const D2D1_RECT_F header = GetHeaderRect();
+    // The shadow's reach on both sides (three standard deviations of its blur); above and below, the header band cuts it.
+    const float reach = host.GetTheme().highContrast ? 1.0f : std::ceil(PopupMaterialStyle{}.shadowSpreadDip * 3.0f);
+    struct Paint final
+    {
+        const TabControl* tabs;
+        size_t index;
+    };
+    const Paint paint{this, _selectedIndex.value()};
+    bool made = false;
+    wil::com_ptr_nothrow<ID2D1DeviceContext> context;
+    {
+        const TextLayoutPaintScope textScope(host, true); // outside a frame, as a page change's picture
+        static_cast<void>(TryControlCallback([&]
+        {
+            made = PageTransitionAccess::RenderSnapshot(*this,
+                                                        host,
+                                                        *dc,
+                                                        D2D1::Matrix3x2F::Translation(_paintOrigin.x, _paintOrigin.y),
+                                                        context,
+                                                        D2D1::RectF(tab.left - reach, header.top, tab.right + reach, header.bottom),
+                                                        _motion->pageShot.Bytes(),
+                                                        Detail::PageSnapshotBudget(),
+                                                        [](ControlHost& target, const void* data)
+            {
+                const auto& what = *static_cast<const Paint*>(data);
+                what.tabs->PaintLiftedTabPicture(target, what.index);
+            },
+                                                        &paint,
+                                                        lifted->shot,
+                                                        false);
+        }));
+    }
+    if (! made)
+        return; // over the budget or not drawable: the drag shows the tab in its slot
+    dc->GetDevice(lifted->device.put());
+    lifted->dpi          = host.GetDpi();
+    lifted->theme        = LiftedTabThemeMark(host.GetTheme());
+    lifted->highContrast = host.GetTheme().highContrast;
+    lifted->tabRect      = tab;
+    lifted->moved        = true;
+}
+
+bool TabControl::MoveLiftedTab(ControlHost& host) noexcept
+{
+    CaptureLiftedTab(host);
+    LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    if (! lifted || ! lifted->shot.bitmap)
+        return false;
+    const float scale    = PaintExtentAccess::PixelScale(host);
+    const float was      = GetLiftedOffsetDip(*lifted, scale);
+    const float leftmost = GetHeaderViewportLeft();
+    const float width    = lifted->tabRect.right - lifted->tabRect.left;
+    lifted->leftDip      = std::clamp(_headerGesture.pressX - _headerGesture.grabOffsetDip, leftmost, (std::max)(leftmost, GetHeaderViewportRight() - width));
+    return std::exchange(lifted->moved, false) || GetLiftedOffsetDip(*lifted, scale) != was;
+}
+
+bool TabControl::ReleaseLiftedTab() noexcept
+{
+    if (! _motion || ! _motion->lifted)
+        return false;
+    // The picture and its state only. The block goes in the control's next Tick: a drag can end inside a request that this
+    // control's own Tick makes, and that Tick reads the block afterwards.
+    _motion->lifted.reset();
+    return true;
+}
+
+const TabControl::LiftedTab* TabControl::GetShownLiftedTab() const noexcept
+{
+    const LiftedTab* const lifted = _motion ? _motion->lifted.get() : nullptr;
+    if (! lifted || ! lifted->shot.bitmap || ! (lifted->travels || IsTabReorderPreviewShown()) || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
+        return nullptr;
+    const TabItem& tab = _tabs[_selectedIndex.value()];
+    return tab.visible && static_cast<uint32_t>(tab.id) == lifted->tabId ? lifted : nullptr;
+}
+
+const TabControl::LiftedTab* TabControl::GetDrawableLiftedTab(const ControlHost& host) const noexcept
+{
+    const LiftedTab* const lifted = GetShownLiftedTab();
+    ID2D1DeviceContext* const dc  = host.GetDeviceContext();
+    if (! lifted || ! dc)
+        return nullptr;
+    wil::com_ptr_nothrow<ID2D1Device> device;
+    dc->GetDevice(device.put());
+    const ThemePalette& theme = host.GetTheme();
+    return device.get() == lifted->device.get() && lifted->dpi == host.GetDpi() && lifted->highContrast == theme.highContrast &&
+                   SameTabPageThemeMark(lifted->theme, LiftedTabThemeMark(theme))
+               ? lifted
+               : nullptr;
+}
+
+bool TabControl::IsLiftedTabTravelling() const noexcept
+{
+    return _motion && _motion->lifted && _motion->lifted->travels;
+}
+
+float TabControl::GetLiftedOffsetDip(const LiftedTab& lifted, float pixelScale) const noexcept
+{
+    float left = lifted.leftDip;
+    if (lifted.travels && _selectedIndex) // the selected tab is the picture's (GetShownLiftedTab)
+        left = GetTabRect(_selectedIndex.value()).left + lifted.DrawnTravel(Detail::ShownValue(GetHost(), lifted.travel));
+    const float offset = left - lifted.tabRect.left;
+    return pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(offset * pixelScale) / pixelScale : offset;
+}
+
+bool TabControl::TravelLiftedTab() noexcept
+{
+    // The application may have started another drag, or ended this picture, in a request made since the drag's end.
+    if (! _motion || ! _motion->lifted || IsTabReorderPreviewShown() || _motion->lifted->travels)
+        return false;
+    ControlHost* const host = GetHost();
+    LiftedTab& lifted       = *_motion->lifted;
+    lifted.travels          = true;
+    // At once where a state change lands at once (reduced motion, a disabled or hidden control), where the strip cannot be seen,
+    // and without a picture of the tab as it is: none is made for a travel.
+    if (Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial) || ! GetShownLiftedTab() || PageTransitionAccess::IsNotShown(*host, *this) ||
+        ! MotionScheduleAccess::IsSeen(*host, *this) || ! IsControlEffectivelyInteractive(host->GetRoot(), this))
+        return ReleaseLiftedTab();
+    // Less than half a device pixel from the slot nothing would move.
+    const float from = lifted.leftDip - GetTabRect(_selectedIndex.value()).left;
+    if (std::fabs(from) * PaintExtentAccess::PixelScale(*host) < 0.5f)
+        return ReleaseLiftedTab();
+    const uint64_t nowUs = Detail::AnimationClockUs(host->GetAnimationTickMs());
+    lifted.travelSide    = from < 0.0f ? -1.0f : 1.0f;
+    lifted.travel.Snap(from);
+    lifted.travel.Retarget(0.0f, Detail::MotionToken::SpringSpatial, nowUs, Detail::HostMotionPolicy(*host));
+    // A probe names the field while the picture is held (~LiftedTab).
+    Detail::NoteMotion(
+        *this, &lifted.travel, &lifted.travel, Detail::MotionToken::SpringSpatial, nowUs, lifted.travel.IsAtRest(), Detail::MotionFieldKind::Scalar);
+    if (lifted.travel.IsAtRest())
+        return ReleaseLiftedTab();
+    // Its frames, as the reorder glide asks its own: held while the control cannot be seen, and woken once at the settle instant
+    // of the last of them all.
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(*host, loop, settleTickMs);
+    MotionScheduleAccess::RequestMotion(*host, *this, false, (std::max)(settleTickMs, host->GetAnimationTickMs()));
+    return true;
+}
+
+bool TabControl::TickLiftedTab(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! IsLiftedTabTravelling())
+    {
+        // A paint (another theme, scale, device or selected tab), a lost device or a hidden window released the picture: made
+        // again here, outside the frame.
+        if (CanMakeLiftedPicture(host) && MoveLiftedTab(host))
+            InvalidateHeaderBand(host);
+        return false;
+    }
+    LiftedTab& lifted            = *_motion->lifted;
+    Detail::AnimatedFloat& field = lifted.travel;
+    const uint64_t nowUs         = Detail::AnimationClockUs(nowTickMs);
+    const float scale            = PaintExtentAccess::PixelScale(host);
+    bool again                   = GetShownLiftedTab() && ! PageTransitionAccess::IsNotShown(host, *this) && ! field.StartsAfter(nowUs) &&
+                                   field.Advance(nowUs, Detail::HostMotionPolicy(host));
+    // It lands where it first reaches the slot: at the first tick that finds its spring less than half a device pixel short of
+    // the slot, where it is drawn at the slot already, or past it. The spring's speed there is not waited out, and its pass of
+    // the slot is never drawn (LiftedTab::DrawnTravel).
+    if (again)
+        again = std::fabs(lifted.DrawnTravel(field.Sample(nowUs).value)) * scale >= 0.5f;
+    // The last frame draws the tab in its slot; this tick then releases the block.
+    if (! again)
+        ReleaseLiftedTab();
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    InvalidateHeaderBand(host);
+    if (! again || lifetime.expired() || GetHost() != &host || ! IsLiftedTabTravelling())
+        return false;
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(host, loop, settleTickMs);
+    MotionScheduleAccess::RequestMotion(host, *this, false, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+    return true;
 }
 
 float TabControl::GetDragAutoScrollSpeed(float x) const noexcept
@@ -11652,12 +13427,82 @@ bool TabControl::TickDragAutoScroll(ControlHost& host, uint64_t nowTickMs) noexc
     // The headers' rectangles moved: a geometry change of this tab control's record, marked for UI Automation (W8.2).
     NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Geometry);
     // The slot follows the tabs moving under the resting pointer, and the strip repaints.
+    // Either request can run the application's code, which may destroy the control: the strip's is the last thing done here.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     UpdateDragReorder(host, D2D1::Point2F(_headerGesture.pressX, 0.0f));
+    if (lifetime.expired())
+        return false;
     InvalidateHeaderBand(host);
     return true;
 }
 
-void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex) noexcept
+void TabControl::MoveSelectedTabByKey(ControlHost& host, bool later) noexcept
+{
+    // The place the selected tab moves to: that of the nearest visible tab after (or before) it. None at the strip's end, which
+    // does not wrap, and none while a pointer drag shows its preview: one reorder gesture at a time.
+    const auto place = [this, later]() noexcept -> std::optional<size_t>
+    {
+        if (IsTabReorderPreviewShown() || ! _selectedIndex || _selectedIndex.value() >= _tabs.size())
+            return std::nullopt;
+        if (later)
+        {
+            for (size_t index = _selectedIndex.value() + 1u; index < _tabs.size(); ++index)
+                if (_tabs[index].visible)
+                    return index;
+        }
+        else
+        {
+            for (size_t index = _selectedIndex.value(); index-- > 0u;)
+                if (_tabs[index].visible)
+                    return index;
+        }
+        return std::nullopt;
+    };
+    std::optional<size_t> to = place();
+    if (! to)
+        return;
+    if (_headerGesture.IsActive() || _hoveredTabIndex)
+    {
+        // A press still held would name another tab after the move: it ends, as at any other change of the tabs. A tooltip shown
+        // or pending for a tab ends as a drag's start ends it. Either can run the application's code (a window is told that its
+        // capture went, an embedded host asks for a frame), so the tabs are read again after them.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        if (_headerGesture.IsActive())
+            CancelPointerGesture(&host);
+        // A control the application moved to another host asks this one nothing more.
+        if (lifetime.expired() || GetHost() != &host)
+            return;
+        if (_hoveredTabIndex)
+            static_cast<void>(host.BeginTooltipHideDelay());
+        if (lifetime.expired() || ! _tabReorderingEnabled || GetHost() != &host)
+            return;
+        to = place();
+        if (! to)
+            return;
+    }
+    DropDraggedTab(host, _selectedIndex.value(), to.value(), true);
+}
+
+void TabControl::ResolveHoverAfterMove(const ControlHost& host) noexcept
+{
+    if (! _hoveredTabIndex)
+        return;
+    const std::optional<size_t> before = _hoveredTabIndex;
+    if (host._restingMouse != ControlHost::RestingMouse::Away)
+    {
+        const std::optional<D2D1_POINT_2F> point = RenderEffectsAccess::TryMapPointIn(*this, host._restingMousePointDip);
+        const HeaderHitInfo hit                  = point ? HitTestHeader(point.value()) : HeaderHitInfo{};
+        _hoveredTabIndex = hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton ? std::optional<size_t>{hit.index} : std::nullopt;
+    }
+    else if (before.value() >= _tabs.size() || ! _tabs[before.value()].visible)
+    {
+        _hoveredTabIndex.reset();
+    }
+    if (_hoveredTabIndex != before)
+        RequestVisualContentPreparation(false);
+}
+
+void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIndex, bool byKey) noexcept
 {
     const auto& children = AccessChildren();
     if (fromIndex >= _tabs.size() || toIndex >= _tabs.size() || fromIndex >= children.size() || ! children[fromIndex])
@@ -11669,18 +13514,52 @@ void TabControl::DropDraggedTab(ControlHost& host, size_t fromIndex, size_t toIn
     Control* const movedPage                   = children[fromIndex].get();
     const std::weak_ptr<int> movedPageLifetime = GetControlLifetimeToken(*movedPage);
     const std::weak_ptr<int> ownerLifetime     = GetLifetimeToken();
+    // A move by key has no drag preview: its tabs glide from where the strip draws them now (a drop's are already in place).
+    // Where the strip must scroll to show the moved tab, the whole strip moves at once: a glide from the places held along its
+    // content would show the tab going back first. That move lands, with any glide in flight, and allocates and asks nothing.
+    const float scale      = PaintExtentAccess::PixelScale(host);
+    const float heldOffset = _headerScrollOffsetDip;
+    bool glide             = false;
+    if (byKey)
+    {
+        // A dropped tab's picture that still travels goes at once: the tab glides from its slot.
+        ReleaseLiftedTab();
+        const D2D1_RECT_F place = GetTabRectForSlot(fromIndex, fromIndex, toIndex);
+        glide                   = (GetHeaderViewportLeft() - place.left) * scale < 0.5f && (place.right - GetHeaderViewportRight()) * scale < 0.5f;
+        if (glide)
+            HoldReorderGlidePlaces();
+        else
+            LandReorderGlide();
+    }
     ReorderTab(fromIndex, toIndex);
-    if (! SyncLayout() || ownerLifetime.expired())
+    // Landing the selection asks a repaint, which can run the application's code.
+    if (ownerLifetime.expired() || ! SyncLayout() || ownerLifetime.expired())
     {
         return;
     }
+    // Asking the glide's frames can run the application's code (an embedded host's wake callback).
+    if (glide && std::fabs(_headerScrollOffsetDip - heldOffset) * scale < 0.5f)
+        GlideReorderedTabs(std::nullopt, 0u, std::nullopt, 0u, true);
+    else if (byKey)
+        LandReorderGlide();
+    else
+        TravelLiftedTab(); // from where the drag left the picture to the tab's new slot; the callback below runs while it travels
+    if (ownerLifetime.expired())
+    {
+        return;
+    }
+    // A control the application moved to another host in one of these requests asks this one nothing more.
+    if (byKey && GetHost() == &host)
+        ResolveHoverAfterMove(host);
+    if (GetHost() == &host)
+        Invalidate(host);
+    if (ownerLifetime.expired())
+    {
+        return;
+    }
+    // Read after the last request before the callback: the application may have moved or removed the tab in any of them.
     const std::optional<size_t> currentIndex = FindTabIndex(movedPage, movedPageLifetime);
     if (! currentIndex)
-    {
-        return;
-    }
-    Invalidate(host);
-    if (ownerLifetime.expired())
     {
         return;
     }
@@ -11713,18 +13592,88 @@ void TabControl::PaintHeaderDivider(ControlHost& host) const noexcept
         }
     };
 
-    if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
+    // Closed while the selected tab is lifted: its slot is a gap in the strip.
+    if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size() && ! GetShownLiftedTab())
     {
         // The divider opens under the chrome where it is drawn (W5.4): between two tabs while the selection position moves.
         const std::optional<float> shownPosition = GetShownSelectionPosition();
         const bool indicatorMoving               = shownPosition && _motion && ! _motion->position.IsAtRest();
-        const D2D1_RECT_F selectedTabRect        = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetTabRect(_selectedIndex.value());
+        const float glideScale                   = PaintExtentAccess::PixelScale(host);
+        const D2D1_RECT_F selectedTabRect =
+            indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
         drawSegment(dividerRect.left, selectedTabRect.left);
         drawSegment(selectedTabRect.right, dividerRect.right);
         return;
     }
 
     drawSegment(dividerRect.left, dividerRect.right);
+}
+
+void TabControl::PaintTabHeaderContent(ControlHost& host, size_t index) const
+{
+    const auto& theme           = host.GetTheme();
+    const D2D1_RECT_F tabRect   = GetTabRect(index);
+    const D2D1_RECT_F closeRect = GetCloseButtonRect(index);
+    const float closeSide       = _tabs[index].closable ? kTabHeaderCloseButtonSizeDip + 12.0f : kTabHeaderPaddingXDip;
+    const D2D1_RECT_F textRect  = IsRightToLeft() ? D2D1::RectF(tabRect.left + closeSide, tabRect.top, tabRect.right - kTabHeaderPaddingXDip, tabRect.bottom)
+                                                  : D2D1::RectF(tabRect.left + kTabHeaderPaddingXDip, tabRect.top, tabRect.right - closeSide, tabRect.bottom);
+    DrawCenteredText(host,
+                     _tabs[index].title,
+                     textRect,
+                     FontRole::Body,
+                     theme.text,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, // The format reads in the flow direction, so leading is the start side.
+                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                     false,
+                     GetFlowDirection());
+
+    if (IsCloseButtonVisible(index))
+    {
+        DrawCenteredText(host,
+                         L"\xE711",
+                         closeRect,
+                         FontRole::Icon,
+                         theme.subduedText,
+                         DWRITE_TEXT_ALIGNMENT_CENTER,
+                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                         false,
+                         FlowDirection::LeftToRight);
+    }
+}
+
+void TabControl::PaintLiftedTabPicture(ControlHost& host, size_t index) const
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! dc)
+        return;
+    const auto& theme      = host.GetTheme();
+    const D2D1_RECT_F rect = GetTabRect(index);
+    // Opaque: the card's color over the strip's background.
+    const D2D1_COLOR_F card   = theme.cardBackground;
+    const D2D1_COLOR_F under  = theme.windowBackground;
+    const D2D1_COLOR_F opaque = D2D1::ColorF(std::lerp(under.r, card.r, card.a), std::lerp(under.g, card.g, card.a), std::lerp(under.b, card.b, card.a));
+    // The strip's own tab shape: rounded above, its sides running down to the strip's edge, which cuts them. High Contrast has the
+    // popups' square corners and full border there, and no shadow.
+    const float radius            = theme.highContrast ? 0.0f : kTabCornerRadiusDip;
+    const float below             = theme.highContrast ? 0.0f : kTabAttachFillExtensionDip + radius;
+    const D2D1_RECT_F shape       = D2D1::RectF(rect.left, rect.top, rect.right, rect.bottom + below);
+    const HairlineBorder hairline = ResolveHairlineBorder(host, shape, radius);
+    if (! theme.highContrast)
+    {
+        const PopupMaterialStyle popup{};
+        DrawDropShadow(host,
+                       InflateRect(rect, -popup.shadowInsetDip, -popup.shadowInsetDip),
+                       (std::max)(0.0f, radius - popup.shadowInsetDip),
+                       popup.shadowYOffsetDip,
+                       popup.shadowSpreadDip,
+                       popup.shadowOuterOpacity,
+                       popup.shadowInnerOpacity);
+    }
+    if (auto* const brush = host.GetSolidBrush(opaque))
+        dc->FillRoundedRectangle(D2D1::RoundedRect(SnapRectToPixel(host, shape), radius, radius), brush);
+    if (auto* const brush = host.GetSolidBrush(theme.highContrast ? theme.border : theme.borderDefault))
+        dc->DrawRoundedRectangle(hairline.stroke, brush, hairline.widthDip);
+    PaintTabHeaderContent(host, index);
 }
 
 void TabControl::Paint(ControlHost& host) const
@@ -11741,6 +13690,15 @@ void TabControl::Paint(ControlHost& host) const
     const D2D1_RECT_F bounds      = GetBounds();
     const D2D1_RECT_F headerRect  = GetHeaderRect();
     const D2D1_RECT_F contentRect = GetContentRect();
+    {
+        // W5.4: where this paint draws (in DIPs, W5.13), the phase a page change's picture is made at.
+        D2D1_MATRIX_3X2_F world{};
+        dc->GetTransform(&world);
+        world                   = PaintExtentAccess::DipWorld(host, world);
+        const bool translation  = world._11 == 1.0f && world._12 == 0.0f && world._21 == 0.0f && world._22 == 1.0f;
+        constexpr float unknown = std::numeric_limits<float>::quiet_NaN();
+        _paintOrigin            = translation ? D2D1::Point2F(world._31, world._32) : D2D1::Point2F(unknown, unknown);
+    }
 
     // W5.13: on whole device pixels, so that no fill spills a partial pixel outside the content's border.
     FillRectangleWithColor(host, SnapRectToPixel(host, bounds), theme.windowBackground);
@@ -11749,12 +13707,30 @@ void TabControl::Paint(ControlHost& host) const
     // (W5.4): on the selected tab at rest, between two tabs while it moves.
     const std::optional<float> shownPosition = GetShownSelectionPosition();
     const bool indicatorMoving               = shownPosition && _motion && ! _motion->position.IsAtRest();
+    const float glideScale                   = PaintExtentAccess::PixelScale(host);
     std::optional<D2D1_RECT_F> indicator;
     if (_selectedIndex.has_value() && _selectedIndex.value() < _tabs.size())
-        indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value()) : GetTabRect(_selectedIndex.value());
+        indicator = indicatorMoving ? GetSelectionIndicatorRect(shownPosition.value(), glideScale) : GetDrawnTabRect(_selectedIndex.value(), glideScale);
+    // The dragged tab's picture, made for this device, scale and theme and with the tab's selected look. One that no longer
+    // matches is released, and this frame draws the tab in its slot; a travel ends with it. Only whether there is one is kept: the
+    // page's controls are painted before the picture is drawn, and their Paint can end the drag or release the picture.
+    const bool lifted = GetDrawableLiftedTab(host) != nullptr;
+    if (! lifted && IsLiftedTabTravelling())
+        _motion->lifted.reset();
+    else if (! lifted && _motion && _motion->lifted && _motion->lifted->shot.bitmap)
+        _motion->lifted->ReleasePicture();
+    // A picture released here, by a lost device or by a hidden window comes back with a still pointer: the next tick makes it.
+    if (! lifted && CanMakeLiftedPicture(host))
+        host.RequestAnimation(*this);
+    // The lifted tab leaves a gap: neither its chrome nor its ring is drawn at its slot, and the separators close across it.
+    if (lifted)
+        indicator.reset();
     // W5.9: during a reorder drag the selected chrome is drawn where the strip shows its tab, as in flight, so that a slot change
     // prepares nothing (a preparation repaints the whole control, the page under the strip included).
+    Detail::NoteMotionOffsetPaint(indicatorMoving && indicator && shownPosition.value() != static_cast<float>(_selectedIndex.value()));
     const bool dragChrome = ! indicatorMoving && indicator && IsTabReorderPreviewShown();
+    // While tabs glide past it, the selected tab is painted last: its card covers the titles it passes, in either direction.
+    const bool selectedLast = indicator && IsReorderGlideInFlight();
     // Where this paint draws the chrome: the next motion frame repaints from there (a paint the Tick did not sample, such as a
     // capture at a frozen progress, is still covered).
     if (indicatorMoving)
@@ -11773,7 +13749,9 @@ void TabControl::Paint(ControlHost& host) const
                    geometry.sourceRect.bottom == at.bottom;
         };
         const float shown = shownPosition.value();
-        if (shown == std::floor(shown) && shown >= 0.0f && static_cast<size_t>(shown) < _tabs.size())
+        // A tab that glides is drawn under its own translation: no prepared chrome, whose place is a place at rest, stands for it.
+        if (shown == std::floor(shown) && shown >= 0.0f && static_cast<size_t>(shown) < _tabs.size() &&
+            GetReorderGlideOffsetDip(static_cast<size_t>(shown)) == 0.0f)
         {
             if (current(_selectedHeaderGeometry))
                 restChrome = &_selectedHeaderGeometry;
@@ -11844,7 +13822,7 @@ void TabControl::Paint(ControlHost& host) const
     // W5.13: the clip's edges on whole device pixels, as the tab's snapped border: a clip between pixels would cut part of it.
     const D2D1_RECT_F clipRect = SnapRectToPixel(host, D2D1::RectF(GetHeaderViewportLeft(), headerRect.top, GetHeaderViewportRight(), headerRect.bottom));
     dc->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    if ((indicatorMoving || dragChrome) && indicator && ! restChrome)
+    const auto paintFloatingChrome = [&]() noexcept
     {
         // In flight the chrome has no prepared geometry (it is prepared for the selected tab): the same top-rounded card and
         // border, drawn as a rounded rectangle whose lower corners a clip cuts off, which creates nothing per frame.
@@ -11872,17 +13850,40 @@ void TabControl::Paint(ControlHost& host) const
                     hairline.widthDip);
             dc->PopAxisAlignedClip();
         }
-    }
-    for (size_t index = 0u; index < _tabs.size(); ++index)
+    };
+    // A chrome between two tabs lies under every title; a dragged tab's lies over the tabs that glide past it, painted with it.
+    if (indicatorMoving ? indicator && ! restChrome : dragChrome && ! selectedLast)
+        paintFloatingChrome();
+    // W5.5: a tab gliding after a reorder drag's slot change is drawn as at rest under a translation, snapped to whole device
+    // pixels (W5.13: its edges and its text keep their pixel rows; it lands exactly on its place at rest). Nothing is laid out,
+    // measured or built for it.
+    const float pixelScale = _motion && ! _motion->glide.empty() ? PaintExtentAccess::PixelScale(host) : 0.0f;
+    D2D1_MATRIX_3X2_F stripTransform{};
+    if (pixelScale > 0.0f)
+        dc->GetTransform(&stripTransform);
+    for (size_t step = 0u; step < _tabs.size(); ++step)
     {
-        if (! _tabs[index].visible)
+        // The model's order, the selected tab taken out of it and put last while tabs glide.
+        size_t index = step;
+        if (selectedLast && step >= _selectedIndex.value())
+            index = step + 1u < _tabs.size() ? step + 1u : _selectedIndex.value();
+        if (! _tabs[index].visible || (lifted && _selectedIndex == index))
         {
             continue;
         }
-        const D2D1_RECT_F tabRect      = GetTabRect(index);
+        if (dragChrome && selectedLast && _selectedIndex == index)
+            paintFloatingChrome();
+        const float glideOffset = pixelScale > 0.0f && std::isfinite(pixelScale) ? std::round(GetReorderGlideOffsetDip(index) * pixelScale) / pixelScale : 0.0f;
+        Detail::NoteMotionOffsetPaint(glideOffset != 0.0f);
+        if (glideOffset != 0.0f)
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(glideOffset, 0.0f) * *D2D1::Matrix3x2F::ReinterpretBaseType(&stripTransform));
+        const auto restoreTransform    = wil::scope_exit([&]() noexcept
+        {
+            if (glideOffset != 0.0f)
+                dc->SetTransform(stripTransform);
+        });
         const bool selected            = _selectedIndex.has_value() && _selectedIndex.value() == index;
         const bool hovered             = _hoveredTabIndex.has_value() && _hoveredTabIndex.value() == index;
-        const bool closeVisible        = IsCloseButtonVisible(index);
         const D2D1_COLOR_F fill        = selected ? theme.cardBackground : (hovered ? theme.headerHovered : theme.windowBackground);
         const D2D1_COLOR_F transparent = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
         if (restChrome && restChromeIndex == index)
@@ -11899,43 +13900,12 @@ void TabControl::Paint(ControlHost& host) const
             DrawPreparedTopRoundedAttachedRect(host, _hoveredHeaderGeometry, fill, transparent);
         }
 
-        const D2D1_RECT_F closeRect = GetCloseButtonRect(index);
-        const D2D1_RECT_F textRect = IsRightToLeft()
-                                         ? D2D1::RectF(tabRect.left + (_tabs[index].closable ? (kTabHeaderCloseButtonSizeDip + 12.0f) : kTabHeaderPaddingXDip),
-                                                       tabRect.top,
-                                                       tabRect.right - kTabHeaderPaddingXDip,
-                                                       tabRect.bottom)
-                                         : D2D1::RectF(tabRect.left + kTabHeaderPaddingXDip,
-                                                       tabRect.top,
-                                                       tabRect.right - (_tabs[index].closable ? (kTabHeaderCloseButtonSizeDip + 12.0f) : kTabHeaderPaddingXDip),
-                                                       tabRect.bottom);
-        DrawCenteredText(host,
-                         _tabs[index].title,
-                         textRect,
-                         FontRole::Body,
-                         theme.text,
-                         DWRITE_TEXT_ALIGNMENT_LEADING, // The format reads in the flow direction, so leading is the start side.
-                         DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                         false,
-                         GetFlowDirection());
-
-        if (closeVisible)
-        {
-            DrawCenteredText(host,
-                             L"\xE711",
-                             closeRect,
-                             FontRole::Icon,
-                             theme.subduedText,
-                             DWRITE_TEXT_ALIGNMENT_CENTER,
-                             DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                             false,
-                             FlowDirection::LeftToRight);
-        }
+        PaintTabHeaderContent(host, index);
     }
     dc->PopAxisAlignedClip();
 
     // The ring fades in and out with its field (W5.4: spring.micro opacity) while the keyboard cue shows.
-    if (const float focus = GetShownFocusRing(host); (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
+    if (const float focus = GetShownFocusRing(host); ! lifted && (HasFocus() || focus > 0.0f) && host.IsKeyboardFocusVisible() && _selectedIndex.has_value())
     {
         // W4.10: a selected tab can lie outside the control (one long title, or more tabs than fit); its ring is clipped to the
         // control's painted extent (its bounds plus the library's 3 DIP reach, snapped outward to whole device pixels, so a ring
@@ -11949,14 +13919,52 @@ void TabControl::Paint(ControlHost& host) const
         if (clip)
             dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host, transform, InflateRect(control, kLibraryPaintReachDip, kLibraryPaintReachDip)),
                                     D2D1_ANTIALIAS_MODE_ALIASED);
+        // A selected tab that an overflowing strip cuts, gliding in from an edge or at rest after a scroll, has its ring cut with
+        // it: at the viewport and the ring's reach, which ends in the gap before each scroll button. No ring covers a button.
+        const bool clipStrip = NeedsOverflowButtons() && transform._12 == 0.0f && transform._21 == 0.0f;
+        if (clipStrip)
+            dc->PushAxisAlignedClip(PaintExtentAccess::SnapOutward(host,
+                                                                   transform,
+                                                                   D2D1::RectF(GetHeaderViewportLeft() - kLibraryPaintReachDip,
+                                                                               headerRect.top - kLibraryPaintReachDip,
+                                                                               GetHeaderViewportRight() + kLibraryPaintReachDip,
+                                                                               headerRect.bottom + kLibraryPaintReachDip)),
+                                    D2D1_ANTIALIAS_MODE_ALIASED);
         const TransitionBrushScope transition(host, _motion && ! _motion->focus.IsAtRest(), TransitionBrushScope::NotedColors{});
         PaintFocusRing(host, tab, 6.0f, focus);
+        if (clipStrip)
+            dc->PopAxisAlignedClip();
         if (clip)
             dc->PopAxisAlignedClip();
     }
 
-    Panel::Paint(host);
+    // W5.4: during a page change's fade the page area is its picture under the page that arrives.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (! PaintPageFade(host))
+        Panel::Paint(host);
     PaintHeaderDivider(host);
+    if (! lifted || lifetime.expired())
+        return;
+
+    // The lifted tab is above every tab, inside the strip's viewport and row: it covers no overflow button, no pixel of the page
+    // and not the lines at the strip's bottom edge, where the clip ends (the ring is not drawn meanwhile).
+    // The page's paint may have released the picture, or made another one: the one there now is drawn, when it matches the
+    // device, the scale and the theme as they are now and this paint's context is still the host's.
+    if (const LiftedTab* const shown = GetDrawableLiftedTab(host); shown && host.GetDeviceContext() == dc)
+    {
+        const PaintExtentAccess::HostScaleScope hostScale(host); // the picture is at the surface's DPI (W5.13)
+        const float offset    = GetLiftedOffsetDip(*shown, glideScale);
+        const D2D1_RECT_F& at = shown->shot.rectDip;
+        // A picture under the pointer is where it belongs; one that travels is away from its slot until it is drawn there.
+        Detail::NoteMotionOffsetPaint(shown->travels && shown->DrawnTravel(Detail::ShownValue(&host, shown->travel)) != 0.0f);
+        PageTransitionAccess::DrawSnapshot(*dc, *shown->shot.bitmap, D2D1::RectF(at.left + offset, at.top, at.right + offset, at.bottom), 1.0f, clipRect);
+    }
+    else if (GetHost() == &host)
+    {
+        // This frame shows the gap alone: the next one paints the strip as it is then, the tab in its slot where the drag goes
+        // on, and asks the tick that makes the picture again.
+        InvalidateHeaderBand(host);
+    }
 }
 
 bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
@@ -11965,6 +13973,48 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
     {
         return false;
     }
+    // A left press, wherever it is, lands a dropped tab's picture at once, and a held drag that it ends sends none on its way.
+    const bool landed = IsLiftedTabTravelling();
+    ReleaseLiftedTab();
+    if (landed || IsTabReorderPreviewShown())
+    {
+        // The left button pressed again during a drag: its release never came. The drag ends first, as a lost capture ends it,
+        // where the application may destroy the control or move it to another host. The repaint after a travel can run its code too.
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        if (landed)
+            InvalidateHeaderBand(host);
+        else
+            OnCaptureLost(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+        // Disabled or hidden there, itself or with a control that contains it: the press ends with the drag.
+        if (! IsControlEffectivelyInteractive(host.GetRoot(), this))
+            return true;
+    }
+
+    // Where the pressed tab is now, found by its identity: nowhere once it is gone or hidden, or once the control is disabled,
+    // hidden or at another host.
+    const auto pressedPlace = [this, &host](uint64_t id) noexcept -> std::optional<uint32_t>
+    {
+        if (GetHost() != &host || ! IsControlEffectivelyInteractive(host.GetRoot(), this))
+            return std::nullopt;
+        const auto pressed = std::find_if(_tabs.begin(), _tabs.end(), [id](const TabItem& tab) noexcept { return tab.id == id; });
+        return pressed == _tabs.end() || ! pressed->visible ? std::nullopt : std::optional<uint32_t>{static_cast<uint32_t>(pressed - _tabs.begin())};
+    };
+    // Takes the capture for a press on that tab, and says where the tab is then. Another window of the thread that held the
+    // capture is told at once (WM_CAPTURECHANGED), where the application may do anything: without a place no gesture starts, and
+    // the caller leaves the control alone, which may be gone.
+    const auto capturePress = [this, &host, &pressedPlace](uint64_t id) noexcept -> std::optional<uint32_t>
+    {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        host.CaptureMouse(this);
+        if (lifetime.expired() || GetHost() != &host || host.GetCapturedControl() != this)
+            return std::nullopt;
+        const std::optional<uint32_t> place = pressedPlace(id);
+        if (! place)
+            host.ReleaseMouseCapture(); // tells this window, last
+        return place;
+    };
 
     const HeaderHitInfo hit = HitTestHeader(point);
     switch (hit.part)
@@ -11979,57 +14029,116 @@ bool TabControl::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightB
             Invalidate(host);
             return true;
         case HeaderPart::CloseButton:
-            host.CaptureMouse(this);
+        {
+            const uint64_t pressedId                   = _tabs[hit.index].id;
+            const std::weak_ptr<int> lifetime          = GetLifetimeToken();
+            const std::optional<uint32_t> pressedIndex = capturePress(pressedId);
+            if (! pressedIndex)
+            {
+                return true;
+            }
             _headerGesture.kind          = HeaderGesture::Kind::CloseButtonPress;
-            _headerGesture.index         = static_cast<uint32_t>(hit.index);
+            _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
+            _headerGesture.index         = pressedIndex.value();
             _headerGesture.reorderActive = false;
             if (IsFocusable() && ! FocusControlAndSurvive(host, *this))
             {
                 return true;
             }
-            Invalidate(host);
+            // The focus callbacks may have left the pressed tab without a place: the press ends there, with its capture. An embedded
+            // host drops the capture of a control that is disabled or hidden without a word to it.
+            if (_headerGesture.kind == HeaderGesture::Kind::CloseButtonPress && ! pressedPlace(pressedId))
+            {
+                _headerGesture.Reset();
+                if (GetHost() == &host && host.GetCapturedControl() == this)
+                    host.ReleaseMouseCapture(); // tells this window
+                if (lifetime.expired())
+                    return true;
+            }
+            // They may have moved the control to another host: this one is asked nothing more.
+            if (GetHost() == &host)
+                Invalidate(host);
             return true;
+        }
         case HeaderPart::Tab:
+        {
+            const uint64_t pressedId = _tabs[hit.index].id;
             if (! SelectTab(host, hit.index, IsFocusable()))
             {
                 return true;
             }
-            host.CaptureMouse(this);
+            // The selection's callbacks may have changed the tabs, the control or the host: the gesture is the pressed tab's,
+            // wherever it is now, and none starts for a tab that is gone or hidden.
+            if (! pressedPlace(pressedId))
+            {
+                return true;
+            }
+            const std::optional<uint32_t> pressedIndex = capturePress(pressedId);
+            if (! pressedIndex)
+            {
+                return true;
+            }
             _headerGesture.kind          = _tabReorderingEnabled ? HeaderGesture::Kind::TabReorderDrag : HeaderGesture::Kind::TabPress;
-            _headerGesture.index         = static_cast<uint32_t>(hit.index);
+            _headerGesture.tabId         = static_cast<uint32_t>(pressedId);
+            _headerGesture.index         = pressedIndex.value();
             _headerGesture.pressX        = point.x;
             _headerGesture.reorderActive = false;
             // W5.9: where the tab was grabbed (after the press's selection scrolled the strip), and its slot until it moves.
-            _headerGesture.grabOffsetDip = point.x - GetTabRect(hit.index).left;
-            _headerGesture.targetIndex   = static_cast<uint32_t>(hit.index);
+            _headerGesture.grabOffsetDip = point.x - GetTabRect(pressedIndex.value()).left;
+            _headerGesture.targetIndex   = pressedIndex.value();
             return true;
+        }
     }
 
     return false;
 }
 
-bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
+bool TabControl::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
-    // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
-    // nothing; only a slot change repaints, the header band alone.
-    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag && _headerGesture.index.has_value())
+    // The application released the host's capture, which tells the control nothing, and the left release went elsewhere: the
+    // gesture ends as a lost capture ends it, and this move is an ordinary one.
+    if (_headerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u && ! ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
     {
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        OnCaptureLost(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
+    // W5.9: an active reorder drag owns the pointer: no hover follows it, no tooltip is scheduled, and a move allocates
+    // nothing; a slot change, and a move of the dragged tab's picture by a device pixel, repaint the header band alone.
+    if (_tabReorderingEnabled && _headerGesture.kind == HeaderGesture::Kind::TabReorderDrag)
+    {
+        const std::weak_ptr<int> dragLifetime = GetLifetimeToken();
         if (! _headerGesture.reorderActive && std::fabs(point.x - _headerGesture.pressX) >= 6.0f)
         {
             _headerGesture.reorderActive = true;
             // A tooltip shown or pending starts its hide delay once, as the drag begins, and the hover highlight (a close
-            // button shown on hover included) drops until the drag ends.
+            // button shown on hover included) drops until the drag ends. Either can run the application's code (an embedded
+            // host asks for a frame), which may destroy the control, move it to another host or end this drag.
+            const uint32_t draggedId = _headerGesture.tabId;
+            const auto dragEnded     = [&]() noexcept
+            { return dragLifetime.expired() || GetHost() != &host || ! IsTabReorderPreviewShown() || _headerGesture.tabId != draggedId; };
             static_cast<void>(host.BeginTooltipHideDelay());
+            if (dragEnded())
+                return true;
             if (_hoveredTabIndex.has_value())
             {
                 _hoveredTabIndex.reset();
                 InvalidateHeaderBand(host);
+                if (dragEnded())
+                    return true;
             }
+            // W5.5: the reorder glide's fields, once per drag, so that no later move or frame allocates.
+            ReserveReorderGlide();
+            LiftDraggedTab(host);
         }
         if (_headerGesture.reorderActive)
         {
             _headerGesture.pressX = point.x; // the pointer's last x, for the auto-scroll between moves
+            // A slot change asks the host for frames, where the application may destroy the control or move it to another host.
             UpdateDragReorder(host, point);
+            if (dragLifetime.expired() || GetHost() != &host)
+                return true;
             // Near the strip's edge (or over an overflow button) the strip scrolls on the animation clock (also under reduced
             // motion: it follows the pointer, it is no transition).
             if (GetDragAutoScrollSpeed(point.x) != 0.0f)
@@ -12085,55 +14194,119 @@ void TabControl::OnCaptureLost(ControlHost& host)
     // W5.9: a reorder drag that loses the capture ends with the order unchanged and no callback.
     const bool hadPressedState = _headerGesture.IsActive();
     const bool previewed       = IsTabReorderPreviewShown();
+    // W5.5: the passed tabs glide back from where the strip draws them. Asking the glide's frames, or the tick that releases the
+    // motion block, can run the application's code (a capture the application cancels outside input).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    if (previewed)
+        GlideReorderedTabs(_headerGesture.index, _headerGesture.targetIndex, std::nullopt, 0u);
+    if (lifetime.expired())
+        return;
     _headerGesture.Reset();
+    EndReorderGlideDrag();
+    if (lifetime.expired())
+        return;
+    // The dragged tab's picture goes back too, to the slot the tab came from.
+    if (previewed)
+        TravelLiftedTab();
+    if (lifetime.expired())
+        return;
     if (previewed)
     {
         RequestVisualContentPreparation(false);
     }
-    if (hadPressedState)
+    // A control the application moved to another host in one of these requests asks this one nothing more.
+    if (hadPressedState && GetHost() == &host)
     {
         Invalidate(host);
     }
 }
 
-bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT /*modifiers*/)
+bool TabControl::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
-    host.ReleaseMouseCapture();
-
+    // Only the left button holds a gesture: the release of a second button pressed during it leaves the gesture, the capture and
+    // the strip's preview to the left button's own release, as the window host does. With the left button up that release was
+    // lost: the gesture ends as a lost capture ends it, since the host now releases the capture and tells the control nothing.
     if (rightButton)
     {
-        _headerGesture.Reset();
+        if (_headerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u)
+            OnCaptureLost(host);
         return false;
     }
 
-    const HeaderHitInfo hit     = HitTestHeader(point);
+    // A window is told that its capture went (WM_CAPTURECHANGED), where the application may destroy the control.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    host.ReleaseMouseCapture();
+    if (lifetime.expired())
+        return false;
+    // The application disabled or hid the control there, or a control that contains it: the gesture ends as the host ends one it
+    // finds in that state (CancelStaleCapture), with nothing closed, selected or dropped.
+    if (GetHost() == &host && ! IsControlEffectivelyInteractive(host.GetRoot(), this))
+    {
+        OnCaptureLost(host);
+        return false;
+    }
+
+    if (IsTabReorderPreviewShown())
+    {
+        // W5.5: the drop moves no other tab (the strip shows them where the new order puts them); a tab still gliding goes on
+        // (ReorderTab keeps each tab's field), and the state goes once every tab has landed. Asking that tick can run the
+        // application's code (an embedded host's wake callback), so the gesture is still held: a change of the tabs or of the
+        // host there, or reordering turned off, ends the drag as it does at any other time.
+        EndReorderGlideDrag();
+        if (lifetime.expired())
+            return false;
+        // Disabled or hidden there, itself or with a control that contains it: nothing is dropped, as above.
+        if (GetHost() == &host && ! IsControlEffectivelyInteractive(host.GetRoot(), this))
+        {
+            OnCaptureLost(host);
+            return false;
+        }
+    }
+    // The application moved the control to another host, which this release is not for: the press ends there.
+    if (GetHost() != &host)
+    {
+        _headerGesture.Reset();
+        ReleaseLiftedTab();
+        return false;
+    }
+
+    const HeaderHitInfo hit = HitTestHeader(point);
+    // The pressed tab, by its identity: the application may have changed the tabs since the press, and another tab may be under
+    // the pointer at the pressed one's index.
+    const bool overPressedTab   = (hit.part == HeaderPart::Tab || hit.part == HeaderPart::CloseButton) && IsPressedTab(hit.index);
     const HeaderGesture gesture = _headerGesture;
     _headerGesture.Reset();
 
-    if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive && gesture.index.has_value())
+    if (gesture.kind == HeaderGesture::Kind::TabReorderDrag && gesture.reorderActive)
     {
         // W5.9: the drop, wherever the pointer is let go: the order changes once, to the slot the strip showed; a tab dropped
-        // where it started changes nothing.
-        if (gesture.targetIndex != gesture.index.value())
+        // where it started changes nothing. The dragged tab's picture then goes to the slot.
+        if (gesture.targetIndex != gesture.index)
         {
-            DropDraggedTab(host, gesture.index.value(), gesture.targetIndex);
+            DropDraggedTab(host, gesture.index, gesture.targetIndex, false);
+            // A drop that ended before the travel leaves no picture behind. A drag the application started meanwhile keeps its own.
+            if (! lifetime.expired() && ! IsLiftedTabTravelling() && ! IsTabReorderPreviewShown())
+                ReleaseLiftedTab();
         }
         else
         {
+            TravelLiftedTab();
+            if (lifetime.expired() || GetHost() != &host)
+                return false;
             RequestVisualContentPreparation(false);
             Invalidate(host);
         }
         return false;
     }
 
-    if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && gesture.index == hit.index)
+    if (gesture.kind == HeaderGesture::Kind::CloseButtonPress && hit.part == HeaderPart::CloseButton && overPressedTab)
     {
         CloseTab(host, hit.index);
         return true;
     }
 
     if ((gesture.kind == HeaderGesture::Kind::TabPress || (gesture.kind == HeaderGesture::Kind::TabReorderDrag && ! gesture.reorderActive)) &&
-        hit.part == HeaderPart::Tab && gesture.index == hit.index)
+        hit.part == HeaderPart::Tab && overPressedTab)
     {
         static_cast<void>(SelectTab(host, hit.index, IsFocusable()));
         return true;
@@ -12155,12 +14328,12 @@ bool TabControl::OnMouseWheel(ControlHost& host, D2D1_POINT_2F point, float whee
     return true;
 }
 
-bool TabControl::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
+bool TabControl::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     // W5.9: Escape puts a dragged tab back and ends the drag; without an active drag it is left as before.
     if (virtualKey == VK_ESCAPE && IsTabReorderPreviewShown())
     {
-        CancelTabReorderDrag(&host);
+        static_cast<void>(CancelTabReorderDrag(&host, true)); // W5.5: the passed tabs glide back
         return true;
     }
     if (GetVisibleTabCount() == 0u)
@@ -12169,6 +14342,14 @@ bool TabControl::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*
     }
 
     const bool rightToLeft = IsRightToLeft();
+    // Ctrl+Shift+Left and Right move the selected tab one place as the strip shows it, while reordering is enabled. The key is
+    // handled at the strip's ends and during a drag too, so it never selects a neighbour instead.
+    if ((virtualKey == VK_LEFT || virtualKey == VK_RIGHT) && _tabReorderingEnabled && _selectedIndex && ModifiersContainCtrl(modifiers) &&
+        ModifiersContainShift(modifiers) && ! ModifiersContainAlt(modifiers))
+    {
+        MoveSelectedTabByKey(host, (virtualKey == VK_RIGHT) != rightToLeft);
+        return true;
+    }
     const size_t current   = _selectedIndex.value_or(0u);
     const auto findVisible = [this](size_t start, int direction) noexcept -> size_t
     {
@@ -12309,15 +14490,22 @@ void TabControl::CancelVisualContentPreparation() noexcept
     _selectedHeaderGeometry = {};
     _hoveredHeaderGeometry  = {};
     if (_motion)
+    {
         _motion->from = {};
+        // Its device may be going. A drag in flight makes it again; a travel ends.
+        if (IsLiftedTabTravelling())
+            ReleaseLiftedTab();
+        else if (_motion->lifted)
+            _motion->lifted->ReleasePicture();
+    }
 }
 void TabControl::PropagateHost(ControlHost* host) noexcept
 {
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     const bool hostChanged                 = GetHost() != host;
     // W5.9: leaving its host ends a reorder drag (the capture it holds is the old host's).
-    if (hostChanged)
-        CancelTabReorderDrag(GetHost());
+    if (hostChanged && ! CancelTabReorderDrag(GetHost()))
+        return;
     Panel::PropagateHost(host);
     if (ownerLifetime.expired())
     {
@@ -12332,10 +14520,14 @@ void TabControl::PropagateHost(ControlHost* host) noexcept
 
 void TabControl::OnBoundsChanged() noexcept
 {
-    CancelTabReorderDrag(GetHost()); // W5.9: a change of the control's bounds ends a reorder drag
+    if (! CancelTabReorderDrag(GetHost())) // W5.9: a change of the control's bounds ends a reorder drag
+        return;
     InvalidateTabHeaderLayoutCache();
     // The tabs move with the control: a moving selection indicator lands (W5.4).
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     LandSelectionPosition();
+    if (lifetime.expired())
+        return;
     // Not routed: a resize changes no tab, title or selection. The page's bounds are marked by its own SetBounds, the headers'
     // rectangles and offset by the geometry mark SetBounds made for this control (W8.2), and SetBounds repaints.
     static_cast<void>(SyncLayout(false));
@@ -12343,7 +14535,8 @@ void TabControl::OnBoundsChanged() noexcept
 
 void TabControl::OnFlowDirectionChanged() noexcept
 {
-    CancelTabReorderDrag(GetHost()); // W5.9: the strip is laid out again: a reorder drag ends
+    if (! CancelTabReorderDrag(GetHost())) // W5.9: the strip is laid out again: a reorder drag ends
+        return;
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnFlowDirectionChanged();
     if (ownerLifetime.expired())
@@ -12352,12 +14545,15 @@ void TabControl::OnFlowDirectionChanged() noexcept
     }
     InvalidateTabHeaderLayoutCache();
     LandSelectionPosition();
+    if (ownerLifetime.expired())
+        return;
     static_cast<void>(SyncLayout());
 }
 
 void TabControl::OnDensityChanged() noexcept
 {
-    CancelTabReorderDrag(GetHost()); // W5.9: the tabs are measured again: a reorder drag ends
+    if (! CancelTabReorderDrag(GetHost())) // W5.9: the tabs are measured again: a reorder drag ends
+        return;
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnDensityChanged();
     if (ownerLifetime.expired())
@@ -12366,11 +14562,16 @@ void TabControl::OnDensityChanged() noexcept
     }
     InvalidateTabTitleMeasurements();
     LandSelectionPosition();
+    if (ownerLifetime.expired())
+        return;
     static_cast<void>(SyncLayout());
 }
 
 void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
 {
+    // W5.9: a DPI change ends a reorder drag, also where the control keeps its bounds in DIPs; every glide lands with it.
+    if (! CancelTabReorderDrag(GetHost()))
+        return;
     const std::weak_ptr<int> ownerLifetime = GetLifetimeToken();
     Panel::OnHostDpiChanged(host);
     if (ownerLifetime.expired())
@@ -12379,6 +14580,8 @@ void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
     }
     InvalidateTabTitleMeasurements();
     LandSelectionPosition();
+    if (ownerLifetime.expired())
+        return;
     static_cast<void>(SyncLayout());
 }
 
@@ -12386,6 +14589,20 @@ void TabControl::OnHostDpiChanged(ControlHost& host) noexcept
 D2D1_RECT_F TabControl::DebugGetTabRect(size_t index) const noexcept
 {
     return GetTabRect(index);
+}
+
+D2D1_RECT_F TabControl::DebugGetDrawnTabRect(size_t index) const noexcept
+{
+    D2D1_RECT_F rect   = GetTabRect(index);
+    const float offset = GetReorderGlideOffsetDip(index);
+    rect.left += offset;
+    rect.right += offset;
+    return rect;
+}
+
+bool TabControl::DebugHoldsReorderGlide() const noexcept
+{
+    return _motion && ! _motion->glide.empty();
 }
 
 D2D1_RECT_F TabControl::DebugGetCloseButtonRect(size_t index) const noexcept
@@ -12433,7 +14650,7 @@ D2D1_RECT_F TabControl::DebugGetSelectionIndicatorRect() const noexcept
     const std::optional<float> position = GetShownSelectionPosition();
     if (! position)
         return D2D1::RectF();
-    return _motion && ! _motion->position.IsAtRest() ? GetSelectionIndicatorRect(position.value()) : GetTabRect(_selectedIndex.value());
+    return _motion && ! _motion->position.IsAtRest() ? GetSelectionIndicatorRect(position.value(), 0.0f) : GetDrawnTabRect(_selectedIndex.value(), 0.0f);
 }
 #endif
 
@@ -12758,9 +14975,8 @@ float ColorSwatch::MotionRestProgress(MotionField field) const noexcept
 
 float ColorSwatch::MotionProgress(const ControlHost& host, MotionField field) const noexcept
 {
-    if (_motion)
-        return _motion->fields[static_cast<size_t>(field)].Value(host);
-    return MotionRestProgress(field);
+    const float rest = MotionRestProgress(field);
+    return _motion ? Detail::PaintedColorProgress(host.GetTheme(), _motion->fields[static_cast<size_t>(field)].Value(host), rest) : rest;
 }
 
 void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
@@ -12770,9 +14986,8 @@ void ColorSwatch::MoveMotion(MotionField field, bool on) noexcept
     const auto bit                      = static_cast<uint8_t>(1u << index);
     const bool wasOn                    = (_motionRest & bit) != 0u;
     ControlHost* const host             = GetHost();
-    // Focus lands in High Contrast, where its border and ring do not fade (Paint draws them at its target there).
-    const bool land = Detail::StateChangeLandsAtOnce(host, *this) || (field == MotionField::Focus && host->GetTheme().highContrast);
-    _motionRest     = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
+    const bool land                     = Detail::ColorChangeLandsAtOnce(host, *this);
+    _motionRest                         = static_cast<uint8_t>(on ? (_motionRest | bit) : (_motionRest & ~bit));
     if (! _motion)
     {
         // No block: every field shows its target already. A change that lands needs none; the first motion allocates it,
@@ -12804,6 +15019,7 @@ bool ColorSwatch::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     if (! _motion)
         return false;
+    _motion->Apply([&](auto&... fields) noexcept { Detail::LandColorsThatNeverMix(host.GetTheme(), fields...); });
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const bool more                   = _motion->Apply([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
     // Once every field has landed the block is released: _motionRest holds each field's target.
@@ -12861,11 +15077,10 @@ void ColorSwatch::Paint(ControlHost& host) const
     const bool keyboardFocus  = host.IsKeyboardFocusVisible();
     const auto resolve        = [&](bool hovered, bool pressed, bool focused) noexcept
     { return ResolveColorSwatchVisualStyle(theme, IsEnabled(), hovered, pressed, focused, focused && keyboardFocus, _swatchArgb); };
-    // Each field's progress mixes the style resolved at its two ends, each color in the space of its ends at rest (W5.4). In
-    // High Contrast focus does not fade: its border and ring are drawn at its target.
+    // Each field's progress mixes the style resolved at its two ends, each color in the space of its ends at rest (W5.4).
     const float hover     = MotionProgress(host, MotionField::Hover);
     const float press     = MotionProgress(host, MotionField::Press);
-    const float focus     = theme.highContrast ? MotionRestProgress(MotionField::Focus) : Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
+    const float focus     = Detail::ClampProgress(MotionProgress(host, MotionField::Focus));
     const bool hoverRest  = MotionRestProgress(MotionField::Hover) > 0.0f;
     const bool pressRest  = MotionRestProgress(MotionField::Press) > 0.0f;
     const bool focusRest  = MotionRestProgress(MotionField::Focus) > 0.0f;
@@ -12883,8 +15098,11 @@ void ColorSwatch::Paint(ControlHost& host) const
                               atFocusEnd(false), atFocusEnd(true), focus, resolve(hoverRest, pressRest, false), resolve(hoverRest, pressRest, true));
     DrawRoundedRect(host, bounds, style.fill, style.border, 4.0f);
 
+    // The inner swatch needs room inside the 4 DIP margin: a swatch laid out smaller turns the rectangle inside out and draws it
+    // beyond the paint reach, where no region frame repaints it.
     const D2D1_RECT_F innerRect = InflateRect(bounds, -4.0f, -4.0f);
-    DrawRoundedRect(host, innerRect, style.swatchFill, style.swatchBorder, 2.5f);
+    if (innerRect.right > innerRect.left && innerRect.bottom > innerRect.top)
+        DrawRoundedRect(host, innerRect, style.swatchFill, style.swatchBorder, 2.5f);
 
     // The ring fades in and out with the focus progress (W5.4: spring.micro opacity) where focus chrome shows.
     if ((HasFocus() || focus > 0.0f) && resolve(false, false, true).showFocus)
@@ -12931,7 +15149,7 @@ bool ColorSwatch::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightBu
     return wasPressed;
 }
 
-bool ColorSwatch::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers*/)
+bool ColorSwatch::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
     if (! IsEnabled())
@@ -12939,7 +15157,8 @@ bool ColorSwatch::OnKeyDown(ControlHost& host, UINT virtualKey, UINT /*modifiers
         return false;
     }
 
-    if (virtualKey == VK_SPACE || virtualKey == VK_RETURN)
+    // A press with Alt held is the system's or the application's (Alt+Space opens the window menu): never a click.
+    if ((virtualKey == VK_SPACE || virtualKey == VK_RETURN) && ! ModifiersContainAlt(modifiers))
     {
         const std::weak_ptr<int> lifetime = GetLifetimeToken();
         if (const auto onClick = _onClick; onClick)
@@ -13008,7 +15227,7 @@ void StackPanel::SetLayoutTransitionEnabled(bool enabled) noexcept
            [this, enabled]() noexcept
     {
         if (! enabled)
-            PaintExtentAccess::LandLayoutGlide(*this, true); // W5.5
+            PaintExtentAccess::LandLayoutGlide(*this, true, true); // W5.5: nothing else repaints, so it asks for the frame, last
     });
 }
 
@@ -13712,8 +15931,29 @@ bool ScrollPanel::NotifyScrollChanged(float previousOffsetDip, bool reportChange
 
 D2D1_POINT_2F ScrollPanel::ToContentSpace(D2D1_POINT_2F viewportPoint) const noexcept
 {
-    return D2D1::Point2F(viewportPoint.x, viewportPoint.y + _scrollOffsetDip);
+    // W5.13: where the content is drawn (whole device pixels), so a point on a child's drawn pixel finds that child.
+    return D2D1::Point2F(viewportPoint.x, viewportPoint.y + Detail::ScrollFeelAccess::DrawnScrollOffset(*this));
 }
+
+namespace
+{
+// W5.13: the content (or, `overlay`, its overlay content) is drawn under the drawn offset (whole device pixels) as a pure
+// translation through the render effects' push, which paints it at device scale at 125, 150 and 175% (text keeps its row
+// against its box) and nests inside a translated or scrolled ancestor already in that state. At offset 0 nothing is pushed:
+// the content is drawn as it was. Pop after painting.
+void PushScrollOffset(ControlHost& host, const ScrollPanel& panel, bool overlay, RenderEffectsAccess::Pushed& pushed) noexcept
+{
+    const float drawn = Detail::ScrollFeelAccess::DrawnScrollOffset(panel);
+    if (! overlay)
+        Detail::NoteMotionOffsetPaint(Detail::ScrollFeelAccess::Glides(panel));
+    if (drawn == 0.0f)
+        return;
+    RenderEffectsAccess::Sample sample;
+    sample.matrix      = D2D1::Matrix3x2F::Translation(0.0f, -drawn);
+    sample.transformed = true;
+    RenderEffectsAccess::PushSample(host, panel, sample, overlay, pushed);
+}
+} // namespace
 
 Control* ScrollPanel::FindChildAtContent(D2D1_POINT_2F contentPoint)
 {
@@ -13807,10 +16047,6 @@ void ScrollPanel::Paint(ControlHost& host) const
         ++Detail::Work().frame.clipPushesSkipped;
     PaintExtentAccess::IntersectClip(host, oldTransform, viewport);
 
-    // Apply scroll transform
-    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
-    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
-    dc->SetTransform(scrollTransform);
     auto restoreDrawingState = wil::scope_exit([dc, oldTransform, pushClip]
     {
         dc->SetTransform(oldTransform);
@@ -13818,10 +16054,17 @@ void ScrollPanel::Paint(ControlHost& host) const
             dc->PopAxisAlignedClip();
     });
 
+    // The scroll translation, in the panel's own space (W5.3: under a scale or rotation of its render effects the offset is
+    // scaled and rotated with it), by the drawn offset (W5.13, PushScrollOffset).
+    RenderEffectsAccess::Pushed scrolled;
+    PushScrollOffset(host, *this, false, scrolled);
+    auto popScroll = wil::scope_exit([&host, &scrolled] { RenderEffectsAccess::Pop(host, scrolled); });
+
     // Paint children in content space
     Panel::Paint(host);
 
     // Restore
+    popScroll.reset();
     restoreDrawingState.reset();
     if (ownerLifetime.expired() || ! PaintTreeAccess::IsCurrent(host))
         return;
@@ -13849,12 +16092,11 @@ void ScrollPanel::PaintOverlay(ControlHost& host) const
         return;
     }
 
-    D2D1_MATRIX_3X2_F oldTransform;
-    dc->GetTransform(&oldTransform);
-    // In the panel's own space (W5.3): under a scale or rotation of its render effects the offset is scaled and rotated with it.
-    const D2D1_MATRIX_3X2_F scrollTransform = D2D1::Matrix3x2F::Translation(0.0f, -_scrollOffsetDip) * *D2D1::Matrix3x2F::ReinterpretBaseType(&oldTransform);
-    dc->SetTransform(scrollTransform);
-    const auto restoreDrawingState = wil::scope_exit([dc, oldTransform] { dc->SetTransform(oldTransform); });
+    // In the panel's own space (W5.3), by the drawn offset as the content is (W5.13): overlay content of a child lands on the
+    // child's drawn pixels.
+    RenderEffectsAccess::Pushed scrolled;
+    PushScrollOffset(host, *this, true, scrolled);
+    const auto popScroll = wil::scope_exit([&host, &scrolled] { RenderEffectsAccess::Pop(host, scrolled); });
 
     Panel::PaintOverlay(host);
 }
@@ -14551,7 +16793,7 @@ namespace
 }
 [[nodiscard]] MotionPolicy ScrollMotionPolicy(const ControlHost& host) noexcept
 {
-    return MotionPolicy{host.GetTheme().reducedMotion};
+    return Detail::ThemeMotionPolicy(host.GetTheme());
 }
 } // namespace
 
@@ -14733,7 +16975,7 @@ bool ScrollPanel::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noex
     pan.lastX          = point.x;
     pan.lastY          = point.y;
     Detail::SyncScrollAxis(feel.vertical, feel.verticalDrawn, static_cast<double>(_scrollOffsetDip), static_cast<double>(GetScrollableExtent()), viewportDip);
-    feel.vertical.PanBy(-delta, details.timeUs, ScrollMotionPolicy(host).ShouldAnimate());
+    feel.vertical.PanBy(-delta, details.timeUs, ScrollMotionPolicy(host).Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, ScrollClockUs(host));
     return true;
 }
@@ -14756,7 +16998,7 @@ bool ScrollPanel::FinishScrollPan(ControlHost& host, bool lifted) noexcept
                          ScrollClockUs(host),
                          policy,
                          lifted && state == Detail::ScrollPan::State::Panning,
-                         policy.ShouldAnimate());
+                         policy.Allows(MotionClass::Spatial));
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     if (lifted && host.GetCapturedControl() == this)
         host.ReleaseMouseCapture();
@@ -14770,6 +17012,136 @@ bool ScrollPanel::Tick(ControlHost& host, uint64_t nowTickMs)
 {
     // W5.7 re-review M-b: Panel::Tick advances the scroll motion, so a subclass whose override chains to Panel::Tick keeps it.
     return Panel::Tick(host, nowTickMs);
+}
+
+// The picture's fade (W5.4; Specs/UI/UI_ControlsAndLayout.md, "The tooltip's fade"): held only while it moves.
+struct TooltipLayer::Fade final
+{
+    Detail::MotionValue opacity{0.0f, Detail::MotionToken::CurveFade};
+    // A fade out: the picture the hide took from the state (its text, its layout and place, its inspection scroll), drawn until
+    // the fade lands and released then, as a hide released it before. Empty for a fade in.
+    std::wstring text;
+    LayoutCache picture{};
+    float scrollOffsetDip = 0.0f;
+    bool leaving          = false;
+};
+
+void TooltipLayer::FadeDeleter::operator()(Fade* fade) const noexcept
+{
+    delete fade;
+}
+
+bool TooltipLayer::FadeAnimates() const noexcept
+{
+    // A host that presents no frame (hidden, minimized, its presentation off, not attached) shows no fade: it lands.
+    return _fadeOwner && Detail::HostMotionPolicy(*_fadeOwner).Allows(MotionClass::Fade) && ! HostPresentsNoFrame(*_fadeOwner);
+}
+
+bool TooltipLayer::KeepLeavingPicture() noexcept
+{
+    // An inspection's end (Escape, F1, a press outside it) is not faded: the dismissal shows what lies below at once.
+    if (! _fadeOwner || _text.empty() || ! IsVisible() || IsInspecting() || ! FadeAnimates())
+        return false;
+    static_cast<void>(EnsureLayoutCache(*_fadeOwner)); // the layout its last paint made (a tooltip never painted: made now)
+    if (Detail::EnsureMotionBlock(_fade))
+        _fade->opacity = Detail::MotionValue{_pictureShown ? 1.0f : 0.0f, Detail::MotionToken::CurveFade};
+    _fade->text = std::move(_text);
+    _text.clear();
+    _fade->picture         = std::move(_layoutCache);
+    _layoutCache           = {};
+    _fade->scrollOffsetDip = _scrollOffsetDip;
+    _fade->leaving         = true;
+    return true;
+}
+
+void TooltipLayer::FollowPicture(bool land) noexcept
+{
+    if (! _fadeOwner)
+        return;
+    const bool shown = HasTooltip();
+    if (shown && _fade && _fade->leaving)
+    {
+        // A show while a fade out draws: the new picture replaces the kept one at once, at the opacity shown (no cross-fade).
+        _fade->text    = {};
+        _fade->picture = {};
+        _fade->leaving = false;
+    }
+    const float target = shown ? 1.0f : 0.0f;
+    if (! _fade && _pictureShown == shown)
+        return; // at rest where the state is: a new text or place while shown is drawn at once
+    const bool animates = ! land && FadeAnimates();
+    if (_fade && _fade->opacity.Target() == target && animates)
+        return; // already moving there
+    const uint64_t nowUs = Detail::AnimationClockUs(_fadeOwner->GetAnimationTickMs());
+    _pictureShown        = shown;
+    if (! animates)
+    {
+        // Reduced motion, a host that presents no frame, an inspection's end: the picture shows or goes at once, as before.
+        LandFade();
+        Detail::NoteMotion(*this, nullptr, nullptr, Detail::MotionToken::CurveFade, nowUs, true, Detail::MotionFieldKind::Value);
+        return;
+    }
+    // From the opacity shown: a block made now starts where the picture rests.
+    if (Detail::EnsureMotionBlock(_fade))
+        _fade->opacity = Detail::MotionValue{shown ? 0.0f : 1.0f, Detail::MotionToken::CurveFade};
+    _fade->opacity.Retarget(target, nowUs, Detail::HostMotionPolicy(*_fadeOwner));
+    const bool atRest = _fade->opacity.IsAtRest();
+    Detail::NoteMotion(*this, &_fade->opacity, nullptr, Detail::MotionToken::CurveFade, nowUs, atRest, Detail::MotionFieldKind::Value);
+    if (atRest)
+        LandFade(); // a change undone at the instant it was made: nothing moves
+}
+
+void TooltipLayer::LandFade() noexcept
+{
+    if (! _fade)
+        return;
+    Detail::ForgetMotion(*this);
+    _fade.reset(); // a fade out's picture (its text and its layout) goes with the block
+    _pictureShown = HasTooltip();
+}
+
+bool TooltipLayer::IsFading() const noexcept
+{
+    return _fade != nullptr;
+}
+
+bool TooltipLayer::HasPicture() const noexcept
+{
+    return HasTooltip() || (_fade && _fade->leaving);
+}
+
+float TooltipLayer::PictureOpacity(const ControlHost& host) const noexcept
+{
+    if (! _fade)
+        return HasTooltip() ? 1.0f : 0.0f;
+    const float value = Detail::SampleMotionForPaint(_fade->opacity, Detail::AnimationClockUs(host.GetAnimationTickMs())).value;
+    return std::clamp(value, 0.0f, 1.0f);
+}
+
+IDWriteTextLayout* TooltipLayer::LeavingLayout(size_t& textLength) const noexcept
+{
+    textLength = _fade && _fade->leaving ? _fade->text.size() : 0u;
+    return _fade && _fade->leaving ? _fade->picture.layout.get() : nullptr;
+}
+
+D2D1_RECT_F TooltipLayer::PictureBoundsDip(const ControlHost& host) const noexcept
+{
+    if (_fade && _fade->leaving)
+        return _fade->picture.bounds;
+    if (HasTooltip())
+        return ComputeBoundsDip(host);
+    return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+D2D1_RECT_F TooltipLayer::AdvanceFade(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! _fade)
+        return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    // The rectangle drawn before and after this frame: the same one, as nothing but the opacity moves.
+    const D2D1_RECT_F bounds = PictureBoundsDip(host);
+    if (! _fade->opacity.Advance(Detail::AnimationClockUs(nowTickMs), Detail::HostMotionPolicy(host)))
+        LandFade();
+    return bounds;
 }
 
 bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
@@ -14792,6 +17164,8 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     const std::weak_ptr<int> life = GetLifetimeToken();
     if (drawnChanges && treeHost)
         PaintExtentAccess::AddToRegion(*treeHost, *this, false);
+    if (! nextVisible)
+        static_cast<void>(KeepLeavingPicture()); // the host's own layer: the hide fades the picture out
     _text      = std::move(text);
     _originDip = originDip;
     _pendingText.clear();
@@ -14800,6 +17174,7 @@ bool TooltipLayer::SetTooltip(std::wstring text, const D2D1_POINT_2F& originDip)
     InvalidateLayoutCache();
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(nextVisible);
+    FollowPicture();
     if (life.expired() || GetHost() != treeHost)
         return true;
     if (drawnChanges)
@@ -14995,6 +17370,7 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
         // The tooltip it showed goes now, before its text does: while it has text its reach is unbounded (see SetTooltip).
         if (treeHost)
             PaintExtentAccess::AddToRegion(*treeHost, *this, false);
+        static_cast<void>(KeepLeavingPicture()); // the host's own layer: the shown text fades out while the next one waits
         _text.clear();
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
@@ -15006,6 +17382,7 @@ bool TooltipLayer::SetTooltipDelayed(std::wstring text, const D2D1_POINT_2F& ori
     {
         if (IsVisible())
             SetVisible(false);
+        FollowPicture();
         return true;
     }
     // In a tree the layer stays visible while its show waits, painting nothing, since the host holds a hidden control's request
@@ -15085,6 +17462,8 @@ bool TooltipLayer::Clear() noexcept
     const std::weak_ptr<int> life = GetLifetimeToken();
     if (! _text.empty() && treeHost)
         PaintExtentAccess::AddToRegion(*treeHost, *this, false); // the tooltip it showed; a pending one painted nothing
+    const bool inspectionEnds = IsInspecting();
+    static_cast<void>(KeepLeavingPicture()); // the host's own layer: a hide fades the picture out (an inspection's end does not)
     _text.clear();
     _pendingText.clear();
     InvalidateLayoutCache();
@@ -15092,6 +17471,7 @@ bool TooltipLayer::Clear() noexcept
     _deadlineTickMs = 0u;
     PaintExtentAccess::ExtentChanged(*this);
     SetVisible(false);
+    FollowPicture(inspectionEnds);
     if (! life.expired() && treeHost && GetHost() == treeHost)
         RequestInvalidate();
     return true;
@@ -15163,6 +17543,7 @@ bool TooltipLayer::Tick(ControlHost& host, uint64_t nowTickMs)
         InvalidateLayoutCache();
         PaintExtentAccess::ExtentChanged(*this);
         SetVisible(nextVisible);
+        FollowPicture(); // the host's own layer: the show fades the picture in
         if (lifetime.expired() || GetHost() != attachedHost)
             return false;
         if (changed)
@@ -15195,6 +17576,7 @@ void TooltipLayer::OnHostDpiChanged(ControlHost& host) noexcept
 {
     Control::OnHostDpiChanged(host);
     InvalidateLayoutCache();
+    LandFade(); // a fade out's picture was laid out for the old scale; the view repaints whole for the new one
 }
 
 void TooltipLayer::InvalidateLayoutCache() noexcept
@@ -15322,33 +17704,60 @@ bool TooltipLayer::DebugIsInspectionFinalGlyphVisible(const ControlHost& host) c
 
 void TooltipLayer::Paint(ControlHost& host) const
 {
-    if (_text.empty())
+    // A fade out draws the picture its hide kept; otherwise the state's text, as before.
+    const bool leaving = _text.empty();
+    if (leaving && ! (_fade && _fade->leaving))
+    {
+        return;
+    }
+    // W5.4: the picture's opacity (1 at rest), drawn as one group so the fill, border and text fade together. No layer object:
+    // the device context keeps its own, as the render effects' opacity does, so a frame of the fade allocates nothing.
+    const float opacity = PictureOpacity(host);
+    if (! (opacity > 0.0f))
     {
         return;
     }
 
-    const D2D1_RECT_F bounds       = ComputeBoundsDip(host);
+    const D2D1_RECT_F bounds       = leaving ? _fade->picture.bounds : ComputeBoundsDip(host);
     const TooltipVisualStyle style = ResolveTooltipVisualStyle(host.GetTheme());
+    auto* dc                       = host.GetDeviceContext();
+    std::optional<CountedPaintLayer> group;
+    if (opacity < 1.0f && dc)
+    {
+        group.emplace(host,
+                      *dc,
+                      D2D1::LayerParameters1(D2D1::RectF(bounds.left - 1.0f, bounds.top - 1.0f, bounds.right + 1.0f, bounds.bottom + 1.0f),
+                                             nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                             D2D1::IdentityMatrix(),
+                                             opacity,
+                                             nullptr,
+                                             D2D1_LAYER_OPTIONS1_NONE),
+                      nullptr);
+    }
     DrawRoundedRect(host, bounds, style.fill, style.border, kTooltipCornerRadiusDip);
 
     const float paddingX       = (std::min)(kTooltipPaddingXDip, (bounds.right - bounds.left) * 0.25f);
     const float paddingY       = (std::min)(kTooltipPaddingYDip, (bounds.bottom - bounds.top) * 0.25f);
     const D2D1_RECT_F textRect = D2D1::RectF(bounds.left + paddingX, bounds.top + paddingY, bounds.right - paddingX, bounds.bottom - paddingY);
-    auto* dc                   = host.GetDeviceContext();
     auto* brush                = host.GetSolidBrush(style.text);
     if (dc && brush)
     {
-        if (EnsureLayoutCache(host) && _layoutCache.layout)
+        IDWriteTextLayout* const layout = leaving ? _fade->picture.layout.get() : (EnsureLayoutCache(host) ? _layoutCache.layout.get() : nullptr);
+        if (layout)
         {
             dc->PushAxisAlignedClip(textRect, D2D1_ANTIALIAS_MODE_ALIASED);
             // Clip to the viewport rather than the layout's measurement height: inspection must reach every line.
-            dc->DrawTextLayout(
-                D2D1::Point2F(textRect.left, textRect.top - _scrollOffsetDip), _layoutCache.layout.get(), brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            dc->DrawTextLayout(D2D1::Point2F(textRect.left, textRect.top - (leaving ? _fade->scrollOffsetDip : _scrollOffsetDip)),
+                               layout,
+                               brush,
+                               D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             dc->PopAxisAlignedClip();
             return;
         }
     }
 
-    DrawCenteredText(host, _text, textRect, FontRole::Small, style.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    DrawCenteredText(
+        host, leaving ? _fade->text : _text, textRect, FontRole::Small, style.text, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
 }
 } // namespace DxUi

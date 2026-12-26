@@ -127,6 +127,14 @@ body { margin: 0; background: var(--windowBackground); color: var(--text); font:
 .dx-grid tr.is-selected.is-focus td.is-current { outline-color: #000; }
 [data-theme="dark"] .dx-grid tr.is-selected.is-focus td.is-current { outline-color: #fff; }
 [data-theme="high-contrast"] .dx-grid tr.is-selected.is-focus td.is-current { outline-color: var(--selectionText); }
+/* Rows still loading (W10.3): bars 8px high, 4px radius, a tint of the row's text over its fill; High Contrast draws an outline
+   instead (disabledText). A failed row draws no bar but its failed-state text ("Unavailable") in the cell font, in errorText,
+   the row's own text on a selected row; High Contrast uses the same roles (errorText is the palette's text there). */
+.dx-ph { display: inline-block; height: 8px; border-radius: 4px; vertical-align: middle; background: color-mix(in srgb, var(--text) 10%, transparent); }
+[data-theme="dark"] .dx-ph { background: color-mix(in srgb, var(--text) 12%, transparent); }
+[data-theme="high-contrast"] .dx-ph { background: transparent; box-shadow: inset 0 0 0 1px var(--disabledText); }
+.dx-failed { color: var(--errorText); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.is-selected .dx-failed { color: inherit; }
 .dx-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; line-height: 16px; }
 .dx-badge { display: inline-block; min-width: 28px; box-sizing: border-box; padding: 0 6px; height: 16px; line-height: 16px; border-radius: 8px; text-align: center; font-size: 11px; }
 .dx-badge.info { background: var(--infoFill); color: var(--infoText); }
@@ -176,6 +184,15 @@ body { margin: 0; background: var(--windowBackground); color: var(--text); font:
 .dx-splitter { width: 6px; background: var(--surfaceBackground); display: grid; place-items: center; }
 .dx-splitter::after { content: ""; width: 2px; height: 16px; border-radius: 1px; background: var(--borderStrong); }
 
+
+/* Expander: header 40, padding 12, chevron box 16 (turns 90 degrees from collapsed to expanded), summary subdued */
+.dx-expander { width: 300px; border: 1px solid var(--borderDefault); border-radius: var(--radius-sm); }
+.dx-expander .head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; }
+.dx-expander .head .title { flex: 1; }
+.dx-expander .head .summary { color: var(--subduedText); font: 400 12px var(--font-small); }
+.dx-expander .head .chevron::before { content: "\203A"; display: inline-block; width: 16px; text-align: center; }
+.dx-expander.is-expanded .head .chevron::before { transform: rotate(90deg); }
+.dx-expander .body { padding: 8px 12px 12px; color: var(--subduedText); }
 /* Scrollbar */
 .dx-scroll { position: relative; width: 240px; height: 120px; border: 1px solid var(--borderDefault); overflow: hidden; }
 .dx-scroll .row { height: 28px; line-height: 28px; padding: 0 12px; font: 400 12px/28px var(--font-small); }

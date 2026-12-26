@@ -146,7 +146,8 @@ settles. The schedule asks it whenever a `Tick` of it asks for more, at a wake a
 plain request: a tree installed with `SetRoot` holds its unseen motion from its first advance, and a held control stays
 held. Untagged, and ticked as before whether seen or not: application controls, `PageHost` slides (the
 slide's end destroys the outgoing page, application controls included), carets (their [clock](#caret-clock) is unchanged),
-the rich editor's middle-button scrolling (it moves content and calls back), the menu popup's slider and the tooltip layer.
+the rich editor's middle-button scrolling (it moves content and calls back), the menu popup's slider and the tooltip layer
+(its fade lands when the host is hidden, [tooltip deadlines](#tooltip-deadlines)).
 
 Seen: a control is seen unless it is known not to be: it and every ancestor are visible, and its own painted extent (bounds
 plus declared reach, [painted extent](../UI/UI_ControlsAndLayout.md#painted-extent)), mapped through its ancestors' scroll
@@ -192,7 +193,8 @@ every transition that ended meanwhile shows its end (the window's own visibility
 that frame tests every motion request once). A wake that runs before that frame ticks them at its own time instead.
 
 Inside a `Tree`, a chevron whose row the last paint did not draw (collapsed away, or scrolled out of the Tree's viewport)
-keeps no frames; the paint that draws its row again asks for them.
+keeps no frames: one that is still turning asks one tick at its settle, which lands it unseen; the paint that draws its row
+again before that asks for its frames again.
 
 Hosts: a native host's "visible" is the [frame schedule](#frame-schedule)'s (minimized, hidden, hidden through an ancestor
 or `SetNativePresentationVisible(false)` hold everything, and a settle that comes due meanwhile fires once on show); a window
@@ -496,9 +498,9 @@ a capture change, an inspection, detach. Every such change tells the dispatcher,
 wake reaching a time the layer no longer waits for does nothing. The layer's `Tick` returns false: nothing about a
 tooltip moves between its deadlines, and the layer is never ticked between them. A native host therefore wakes once to
 show a tooltip and once to hide it, and runs no periodic timer for it; an embedded host's request is that deadline while
-it is pending, as for any deadline, and `AdvanceAnimation` before it ticks nothing and walks nothing for the tooltip. A
-tooltip has no fade
-or motion of its own, so it never requests every frame. A Ctrl change over a rich title resolves the supplemental
+it is pending, as for any deadline, and `AdvanceAnimation` before it ticks nothing and walks nothing for the tooltip.
+Only the tooltip's picture fades (below): while it moves the schedule asks for every frame, and once it has landed it
+asks for nothing again. A Ctrl change over a rich title resolves the supplemental
 tooltip at the next wake. The layer is host-owned, not a request of the control schedule: within a wake its deadline is
 read after every control's `Tick`, so a `Tick` that dismisses, replaces or re-arms the tooltip is honoured in the same
 wake, and detach clears the layer after leaving the dispatcher, so nothing fires after detach. A `TooltipLayer` placed in
@@ -509,10 +511,27 @@ that paints nothing) and hides again when the show is withdrawn. Every one of it
 the tooltip it showed and the one it shows (while it has text its reach is unbounded, so these are whole frames), and a call
 that changes nothing it draws asks for no frame.
 
+The host's tooltip fades (W5.4, third slice): its picture fades in at a show and out at a hide under `curve.fade`
+(140 ms) through the motion core, on both hosts. The state does not wait for the picture: `HasTooltip`,
+`GetTooltipText`, the delays and deadlines, the inspection, hit testing, hover, focus and UI Automation change at once.
+A hide keeps the hidden tooltip's text, layout and rectangle in a block the layer holds only while a fade moves, and
+releases them when the fade lands. A show during a fade-out, or a hide during a fade-in, continues from the opacity
+shown; new text while the tooltip shows replaces it at once at the opacity shown (no cross-fade); a show of new text
+while the old one fades out drops the old picture and fades the new one in from the opacity shown. While the picture
+moves, the schedule asks for every frame (a native host's paced frames, an embedded host's every-frame request), and
+each such wake advances the fade (`frame.tooltipFadeTicks`, beside `tooltipDeadlineTicks`, which counts deadlines
+only) and repaints the tooltip's rectangle as a paint region, drawn at its opacity through a layer without a keyed
+brush, so a fade frame allocates nothing once warm; the show's and the hide's own frames repaint the view as before.
+Once it lands, the tooltip asks for no tick and no wake. Under reduced motion, on a host that presents no frame at
+the change, at the end of an inspection, at a DPI change, on a hidden host (every path that drops a pending show,
+below) and at detach the fade lands at once; a theme change does not land it (each frame draws the current theme's
+colours). It fades in High Contrast too, as the removed child's fade of the layout transition does. A `TooltipLayer`
+placed in a control tree does not fade: it shows and hides at once.
+
 A host that is hidden (`SetNativePresentationVisible(false)`, minimized, its window hidden as observed at a wake, or an
 embedded view's `SetVisible(false)`) drops a tooltip still waiting to show, since the pointer that asked for it is no
 longer known when the host returns; a shown tooltip's hide is held like any deadline and hides it at the first wake after
-the show (an embedded view's timeline does not count the hidden time).
+the show (an embedded view's timeline does not count the hidden time). The same paths land a fade in flight.
 
 A tooltip never outlives its target. While one is pending or shown under a hovered control or a supplemental target
 (a control's `SetTooltipText`, or a rich title, found by the host's hit test), every change that can retire or alter
@@ -920,10 +939,71 @@ When a host's own window is minimized (`WM_SIZE` with `SIZE_MINIMIZED`) or reall
    path: Direct3D destroys a released object only at a flush, and the flush inside the release runs before the chain is
    released. When step 4 runs, its `Flush` is that flush and none is added.
 4. If no native host of the thread still holds a swap chain (every window minimized, hidden or closed, no popup open), it
-   trims the shared stack: `ID2D1Device::ClearResources(0)`, `ClearState` and `Flush` on the stack's immediate context,
-   then `IDXGIDevice3::Trim`. A visible host or an open popup on the thread keeps the stack untrimmed, so it never loses
-   Direct2D's caches between two of its frames; the host then makes step 3's `Flush` alone, with no `ClearState` and no
-   `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the stack itself is kept.
+   trims the shared stack: `ClearState` and `Flush` on the stack's immediate context, then `IDXGIDevice3::Trim`. It
+   makes no `ID2D1Device::ClearResources`: Direct2D's caches stay, within the stack's 32 MiB texture cap (below). A
+   visible host or an open popup on the thread keeps the stack untrimmed; the host then makes step 3's `Flush` alone,
+   with no `ClearState` and no `Trim`. What a popup retains (W2.4) holds its own references and survives the trim; the
+   stack itself is kept.
+
+Between steps 2 and 3 (plan item `W10.1`), the motions of the host's tree that hold a picture made for them land: a
+`PageHost` transition (its snapshots and their device context), a `TabControl` page change (the picture of the page that
+left), a panel's layout glide (the pictures of its removed children) and a `Tree` collapse (its ghost). Each lands through
+the landing its control makes when it is itself hidden, and nothing else of the tree changes: a hidden window retires no
+text layout, cell layout or measure for this. So the flush and trim of steps 3 and 4 return the pictures' memory too
+(up to the page snapshot budget, 16 MiB, per transition), and the first frame after the show draws those motions at rest,
+as the first tick after the show would have landed them. The host finds the holders first, by one walk of its tree that
+calls nothing; a landing can then run application code (a `PageHost` detaches the page that left), so each holder is
+landed only while it lives and is still in this host, none once the host has lost its root, and a host destroyed or
+detached meanwhile does nothing more of the release. The walk enters the content of an `Expander` whose collapse is in
+flight, which is no logical child any more and is still painted. `SetNativePresentationVisible(false)` lands them the same way, at the
+call. The landing asks for no frame or wake while the window is unseen. A window with no such motion pays the walk alone.
+Not covered: a window whose release does not run (hidden only through an ancestor, a redraw block, a host already released
+in this unseen spell, the test switch that keeps memory) keeps a picture until its show, as before; a motion started while
+the window is unseen makes no picture.
+
+In `CompositionSwapChain` mode these steps may return nothing until the window's next show. DirectComposition may
+still hold the chain after the commit of step 1, so the release, the flush and the trim leave its buffers allocated, and
+they are freed when the next show gives the visual a new chain. One measurement (Release build, AMD Radeon, Windows 11
+build 26300, a 1920x1080 window): a minimized or hidden window kept the chain's 10,485,760 B through the release, the
+trim and 30 compositor frames; a Debug build on the same machine, and a Release build on another Radeon, returned them at
+once. DxUi does not wait for the commit before the release (`WaitForCommitCompletion` blocked the UI thread 46.6 ms in
+that measurement, at every minimize or hide) and does not wake while the window is unseen to release later. What this
+mode promises for each hide or minimize: the host holds no swap chain while unseen; the process's video memory while
+unseen is not above its level just before that hide or minimize; after the show or restore it is back at the level
+before the window's first hide or minimize, plus the one-time step the device takes at the first (below), so the spells do
+not add up. `HwndSwapChain` mode, the default, is not affected: its steps return the chain's memory while the window is
+unseen.
+
+In both modes the trim of step 4 leaves no growth: on the AMD Radeon measured (driver of December 2026, Windows 11 build
+26300), the first hide or minimize of the FX13 window, shown again, leaves 503,808 B once and the next 40 leave nothing;
+on the NVIDIA RTX 5080 of the same machine the first ends 49,152 B below the level before it and the next 19 leave
+nothing (below).
+The trim made `ID2D1Device::ClearResources(0)` until 19 December 2026, and that call is why it no longer does. On that
+hardware, Release and Debug builds, every `ClearResources` of the shared stack followed by a shown frame left 2,097,152 B
+of local video memory (2,600,960 B the first time), and private bytes grew about as much: 40 hides or minimizes, each
+shown again, left 84,389,888 B in each mode, and only the release of the stack's device gave it back. The same call and
+frame on a shown window, with no unseen spell, left the same 2,097,152 B. The Direct3D 11 debug layer's and DXGI's live
+objects kept the same count by type from the first spell to the fortieth, so it is held below the Direct3D 11 runtime.
+It needed a `Checkbox` or a `Toggle` with its text in the window (a `Label`, a `Button`, a `TextField`, a `Slider`, a
+`ProgressBar` and a `Checkbox` without text left nothing), and it did not show on an `EmbeddedHost` drawing the FX13
+view on a device of that adapter, nor on one on the NVIDIA RTX 5080 of the same machine (a window host cannot choose its adapter). A clear that spares what was used
+lately (`ClearResources(1000)`, `5000`, `30000`) grew the same way when the window had drawn nothing for longer than
+that time before the hide. What the trim gives up: on a 1920x1080 scene that fills Direct2D's caches (text in 8 families
+and 16 sizes, 40 gradients, a Gaussian blur, a shadow effect and the library's transient surface with and without its
+blurred backdrop), the level while hidden is 18,845,696 B without the clear and was 15,962,112 B with it: the clear
+returned 2,883,584 B there, and never more than the 32 MiB texture cap (`kNativeDirect2DTextureMemoryBytes`) on any
+scene. On the FX13 window on that Radeon the level while unseen is the same with and without it. WARP reports no video
+memory and its private bytes show no growth either way.
+
+On the NVIDIA GeForce RTX 5080 of the same machine (the default adapter there since 20 December 2026, driver of December
+2026; the same FX13 window at 1920x1080 and the same source), neither Radeon figure holds. The clear left nothing behind:
+over 6 and over 20 minimizes or hides, each shown again, in both modes, the first show ends 49,152 B below the level
+before the first spell and each later one leaves nothing, alike with a `ClearResources(0)`, flush and trim after each
+minimize or hide and without it (Release, one run each). And what the trim gives up is measurable: minimized or hidden,
+that window holds 9,478,144 B without the clear and 9,216,000 B with it, which is what the closed window leaves, so the
+clear returned 262,144 B of Direct2D's caches of that window while unseen (Release and Debug). The video memory tests
+compare an unseen window with its closed window after a Direct2D clear made by the test, exactly, and before it within
+1 MiB for what Direct2D's caches of that window keep.
 
 A minimize gives the memory back inside its `WM_SIZE`. A hide gives it back one message later: it posts the host a
 message of its own (`RedSalamanders.DxUi.WindowHost.HiddenRelease.v1`), and the steps above run when the window receives
@@ -931,10 +1011,17 @@ it, if the host is still attached to that window and the window is still hidden.
 before `WM_DESTROY`, and DXGI ends the process with a fast fail inside `ResizeBuffers` on an `HwndSwapChain` whose window
 is being destroyed (seen on Windows 11, on WARP and on hardware adapters). A destroyed window never receives the message,
 and `WM_DESTROY` and a detach cancel it, so a window destroyed while shown, or hidden and destroyed before its next
-message, releases its chain at its detach (`WM_NCDESTROY` included), without the shrink. A show before the message keeps
-the chain; a minimize meanwhile releases at once and the message then does nothing; the hides of one unseen spell post
-one message; a hide made inside a frame is posted when that frame ends (below). The price: a hidden window's chain stays
-allocated until its thread dispatches that message. DxUi installs no hook on the application's thread for this.
+message, releases its chain at its detach (`WM_NCDESTROY` included), without the shrink. A show before the message
+(`WM_WINDOWPOSCHANGED` with `SWP_SHOWWINDOW`) cancels the release and keeps the chain, even if a redraw block on the
+window, or a hide or redraw block of an ancestor, makes the window read as not visible when the message arrives; the next
+hide posts a release of its own. A frame that `RenderInitialFrameForShow` presents while the window is still hidden
+cancels it too, so that frame is still ready at the show; a window whose show then never comes keeps its chain until its
+next hide, as it does when the frame is rendered after the release. A minimize meanwhile releases at once and the message
+then does nothing; the hides of one unseen spell post one message; a hide made inside a frame is posted when that frame
+ends (below). The price: a hidden window's chain stays allocated until its thread dispatches that message. DxUi installs
+no hook on the application's thread for this. Two shows cancel nothing: a child window shown under a hidden parent, which
+gets no `SWP_SHOWWINDOW`, and a show made inside the same frame as the hide, whose release is posted only when the frame
+ends. There the window's visibility, at the message and at the frame's end, decides as before.
 
 What is left: the message still reaches a window being destroyed when a handler pumps messages (a modal dialog, a
 message box, a menu or drag loop, any `PeekMessage` with `PM_REMOVE`) after the hide `DestroyWindow` sends and before
@@ -1034,7 +1121,17 @@ into the main surface; the compositor then draws that layer above the main surfa
 with offset 0 and opacity 1, and the whole layer is painted again in every frame whose paint area meets it. A subtree a
 layer cannot show as the main surface would stays in, or goes back to, the main surface: under a `PageHost` transition,
 under the device-scale paint of a translated subtree ([render effects](../UI/UI_ControlsAndLayout.md#render-effects)),
-with a blurred backdrop pane or a popup material surface inside it, under an ancestor transform other than a
-translation at unit scale, or under an open Direct2D layer. An embedded host and a host in `HwndSwapChain` mode never
-create the layers' state, and without it a panel's paint pays one null test. Promotion by the controls themselves,
+which includes the content of a `ScrollPanel` scrolled away from 0 at 125, 150 and 175%, with a blurred backdrop pane or a popup material surface inside it, under an ancestor transform other than a
+translation at unit scale, under an open Direct2D layer, or with render effects of its own (a scale, rotation, render
+offset, opacity below 1 or clip). A layer sent back by a page transition, an open Direct2D layer, a popup material or a
+backdrop pane is never painted again: its visual keeps the picture it showed until it goes (a refused material paint is
+never published). A `PageHost` transition stays at its start, where its outgoing page shows the card as the layer does,
+until no layer is left under its pages, and then runs its whole length from there. An embedded host and a host in `HwndSwapChain` mode never
+create the layers' state, and without it a panel's paint pays one null test. A native host frees the layers' state at the
+end of a frame that leaves no layer, no visual removal and no commit waiting (and no device loss to report), so a panel's
+paint is back to that one null test once the last layer is gone; a later promotion makes the state again. The layer bytes
+the diagnostics report count every layer surface alive: each layer's newest surface, the surface its visual shows until
+the commit that shows the newest, and the surfaces of visuals taken out until their removal is committed (the records and
+staging textures kept for tests are not counted); the work counter of layer bytes counts the surfaces made and only
+grows. Promotion by the controls themselves,
 moving and fading a layer in the compositor, and its use by motion are planned work, not built.

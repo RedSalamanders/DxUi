@@ -86,6 +86,45 @@ Invoke-FixtureCase 'the pixel digest reads decoded pixels, not PNG bytes' {
     Assert-True ($argb.Sha256 -cne (Get-GalleryPixelDigest (Join-Path $root 'seeded.png')).Sha256) 'one changed pixel changes the digest'
 }
 
+# A card picture: a white sheet background, then a frame of FrameWidth pixels (grey) on the sides the offsets keep, then a fill.
+function Set-FramePng([string] $Root, [string] $Name, [int] $Width, [int] $Height, [int] $Frame, [int] $LeftBackground = 0, [int] $RightCut = 0) {
+    $path = Join-Path $Root $Name
+    $bitmap = [Drawing.Bitmap]::new($Width, $Height, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    try {
+        for ($y = 0; $y -lt $Height; $y++) {
+            for ($x = 0; $x -lt $Width; $x++) {
+                $left = $x -ge $LeftBackground -and $x -lt $LeftBackground + $Frame
+                $right = $x -ge $Width - $Frame + $RightCut
+                $edge = $left -or $right -or $y -lt $Frame -or $y -ge $Height - $Frame
+                $colour = if ($x -lt $LeftBackground) { [Drawing.Color]::White } elseif ($edge) { [Drawing.Color]::FromArgb(255, 205, 205, 205) } else { [Drawing.Color]::FromArgb(255, 250, 250, 250) }
+                $bitmap.SetPixel($x, $y, $colour)
+            }
+        }
+        $bitmap.Save($path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally { $bitmap.Dispose() }
+    return $path
+}
+
+Invoke-FixtureCase 'a tile cut whole shows its frame at the expected width on four sides' {
+    param($root)
+    $whole = Measure-GalleryTileFrame (Set-FramePng $root 'whole.png' 40 20 2) -FrameWidth 2
+    Assert-True $whole.Whole 'two pixels on every side'
+    Assert-Equal 2 $whole.Right.Pixels 'right side'
+    Assert-True (-not (Measure-GalleryTileFrame (Set-FramePng $root 'one.png' 40 20 1) -FrameWidth 2).Whole) 'a one pixel frame is not two'
+}
+
+Invoke-FixtureCase 'a tile cut one pixel off is not whole, on the right or on the left' {
+    param($root)
+    $right = Measure-GalleryTileFrame (Set-FramePng $root 'right.png' 40 20 2 -RightCut 1) -FrameWidth 2
+    Assert-True (-not $right.Whole) 'the right frame cut to one pixel'
+    Assert-Equal 1 $right.Right.Pixels 'right side width'
+    Assert-Equal 2 $right.Left.Pixels 'left side width'
+    $left = Measure-GalleryTileFrame (Set-FramePng $root 'left.png' 40 20 2 -LeftBackground 1) -FrameWidth 2
+    Assert-True (-not $left.Whole) 'one background column before the left frame'
+    $single = Measure-GalleryTileFrame (Set-FramePng $root 'single.png' 40 20 1 -LeftBackground 1) -FrameWidth 1
+    Assert-True (-not $single.Whole) 'one background column before a one pixel frame: the four sides disagree on the colour'
+}
+
 Invoke-FixtureCase 'identical captures pass parity at every scale' {
     param($root)
     $before = Set-FixtureCapture $root 'before'

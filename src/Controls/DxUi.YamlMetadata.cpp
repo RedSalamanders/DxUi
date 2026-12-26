@@ -142,6 +142,59 @@ bool FyText(fy_token* token, std::string_view& result)
     result = std::string_view(text, size);
     return true;
 }
+// Follows the parser through the source, because its marks alone do not delimit a collection: a block collection ends
+// with an empty token at whatever comes next, a quoted scalar is marked without its quotes, and the one-pair mapping
+// of `[key: value]` is marked after its key. Between two scalars there are only blanks, comments, indicators,
+// quotes, anchors, tags and aliases. No byte is scanned twice.
+struct YamlSourceCursor
+{
+    std::string_view source;
+    // The end of the last character that is neither blank nor in a comment, and how far the source is read.
+    std::size_t last{}, scanned{};
+    static bool Blank(char unit)
+    {
+        return unit == ' ' || unit == '\t' || unit == '\r' || unit == '\n';
+    }
+    bool SkipBlankOrComment()
+    {
+        if (source[scanned] == '#' && (scanned == 0u || Blank(source[scanned - 1u])))
+            scanned = (std::min)(source.size(), source.find_first_of("\r\n", scanned));
+        else if (Blank(source[scanned]))
+            ++scanned;
+        else
+            return false;
+        return true;
+    }
+    void ScanTo(std::size_t limit)
+    {
+        while (scanned < limit)
+            if (! SkipBlankOrComment())
+                last = ++scanned;
+    }
+    // Passes a token that has text. The range of a block scalar includes the blank lines after its text.
+    void Reach(fy_token* token)
+    {
+        std::size_t first{}, end{};
+        if (! token || ! dxui_fy_guard_token_range(token, &first, &end) || end > source.size() || end <= (std::max)(first, scanned))
+            return;
+        ScanTo(first);
+        scanned = end;
+        while (end > first && Blank(source[end - 1u]))
+            --end;
+        if (end > first)
+            last = end;
+    }
+    std::size_t PairStart(bool afterComma)
+    {
+        while (afterComma && scanned < source.size())
+            if (! SkipBlankOrComment())
+                afterComma = source[scanned++] != ',';
+        while (scanned < source.size() && SkipBlankOrComment())
+        {
+        }
+        return scanned;
+    }
+};
 template <bool ReadSourceRanges = false>
 MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_t backendBudget, std::vector<MarkdownRange>* ranges = nullptr)
 {
@@ -169,6 +222,7 @@ MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_
     {
         std::size_t documents{}, eventWords{}, arenaBytes{}, eventDepth{};
         MetadataIssue graphIssue = MetadataIssue::None;
+        [[maybe_unused]] YamlSourceCursor cursor{.source = source};
         for (;;)
         {
             FyEventScope current{owner.parser, dxui_fy_guard_parse(owner.parser)};
@@ -236,6 +290,12 @@ MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_
                     continue;
                 }
                 graphIssue = graph.Add(false, false, false, {}, (*found)->node);
+                if constexpr (ReadSourceRanges)
+                {
+                    cursor.Reach(event.alias.anchor);
+                    if (budget.budget.exceeded)
+                        return MetadataIssue::Capacity;
+                }
                 continue;
             }
             if (event.type == FYET_MAPPING_END || event.type == FYET_SEQUENCE_END)
@@ -244,6 +304,23 @@ MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_
                 {
                     graphIssue = MetadataIssue::Invalid;
                     continue;
+                }
+                if constexpr (ReadSourceRanges)
+                {
+                    auto* token = event.type == FYET_MAPPING_END ? event.mapping_end.mapping_end : event.sequence_end.sequence_end;
+                    MarkdownRange end{source.size(), source.size()};
+                    if (token)
+                        static_cast<void>(dxui_fy_guard_token_range(token, &end.first, &end.last));
+                    if (budget.budget.exceeded)
+                        return MetadataIssue::Capacity;
+                    if (end.first > end.last || end.last > source.size())
+                        return MetadataIssue::Invalid;
+                    // The key after a sequence at the indentation of its own key marks that sequence's end past itself.
+                    if (event.type == FYET_SEQUENCE_END && end.first == end.last && end.last < source.size())
+                        while (end.last && source[end.last - 1u] != '\n' && source[end.last - 1u] != '\r')
+                            --end.last;
+                    cursor.ScanTo(end.last);
+                    (*ranges)[graph.stack.back()].last = cursor.last;
                 }
                 graph.stack.pop_back();
                 continue;
@@ -300,6 +377,18 @@ MetadataIssue MakeYamlGraph(std::wstring_view text, YamlGraph& graph, std::size_
                     return MetadataIssue::Capacity;
                 if (range.first > range.last || range.last > source.size())
                     return MetadataIssue::Invalid;
+                if (! scalar && range.first == range.last && graph.stack.size() > 1u)
+                {
+                    // Only the bracket of an open flow sequence has an extent of its own, and only a pair in it has none.
+                    const auto parent = graph.stack[graph.stack.size() - 2u];
+                    if ((*ranges)[parent].last > (*ranges)[parent].first)
+                        range.first = range.last = cursor.PairStart(graph.nodes[parent]->children.size() > 1u);
+                }
+                // An empty entry can have a tag and an anchor, in either order, and no text.
+                for (auto* passed : {anchor, tag, token})
+                    cursor.Reach(passed);
+                if (budget.budget.exceeded)
+                    return MetadataIssue::Capacity;
                 ranges->push_back(range);
             }
         }
@@ -724,7 +813,7 @@ SourceResult TryReadYamlFrontMatter(const MarkdownSyntax& syntax, std::optional<
     const auto text = syntax.SliceInBlock(node.block.content);
     Detail::YamlGraph graph;
     std::vector<MarkdownRange> ranges(0u);
-    const auto admitted = Detail::MakeYamlGraph<true>(text, graph, 4u * 1024u * 1024u, &ranges);
+    const auto admitted = Detail::MakeYamlGraph<true>(text, graph, Detail::YamlBackendBudget, &ranges);
     if (admitted != Detail::MetadataIssue::None)
         return admitted == Detail::MetadataIssue::Capacity ? SourceResult::CapacityExceeded : SourceResult::InvalidSource;
     const auto offsets = Detail::YamlByteOffsets(text, node.block.content.first);

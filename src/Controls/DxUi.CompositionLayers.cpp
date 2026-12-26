@@ -26,6 +26,9 @@ namespace DxUi
 {
 namespace
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+// The switches only tests and measurements set (Detail::Debug...ForTest): compiled only under DXUI_ENABLE_DIAGNOSTICS, as the
+// motion probe (DxUi.AnimatedAssignment.h), so a build without it reads no thread-local in a layer paint (review L5).
 thread_local bool t_layersEnabled = true;
 thread_local bool t_layerRecords  = false;
 // How a promotion's commit is confirmed (round 2a). Round 2f: the product rule is variant (b), NextFrame: the subtree leaves the main
@@ -41,6 +44,17 @@ thread_local bool t_compositorIdle                              = false;
 thread_local bool t_demotionInPresentFrame                      = false; // round 2e, measurement only
 thread_local bool t_popupMaterialOnLayer                        = false; // round 2f, measurement only
 std::atomic<uint64_t> g_releaseCommits{0u};
+#endif
+
+// Layers paint their subtrees (always, without DXUI_ENABLE_DIAGNOSTICS).
+[[nodiscard]] bool LayersEnabled() noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    return t_layersEnabled;
+#else
+    return true;
+#endif
+}
 
 [[nodiscard]] int64_t Ticks() noexcept
 {
@@ -49,6 +63,7 @@ std::atomic<uint64_t> g_releaseCommits{0u};
     return now.QuadPart;
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
 // Round 2a (review finding 5): the compositor composes: its last frame is within four frame periods of now (DirectComposition's
 // frame statistics, in their own time base). A compositor that is not composing (a locked or disconnected session, a display
 // asleep) is not waited on.
@@ -109,6 +124,7 @@ std::atomic<uint64_t> g_releaseCommits{0u};
     QueryPerformanceFrequency(&frequency);
     return frequency.QuadPart > 0 ? static_cast<double>(ticks) * 1'000'000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
 }
+#endif
 
 // The fewest device pixels (at most 31) whose length in DIPs is whole at `scale`: 1 at 100 %, 2 at 200 % (a pixel is half a DIP
 // there), 3 at 150 %, 5 at 125 %, 7 at 175 % (review L6).
@@ -191,6 +207,9 @@ struct CompositionLayer final
     // A paint of the layer failed in this frame: the frame keeps the decision it began with (a Promoted layer stays out of the main
     // surface, so a region frame never paints part of it), and the frame's end demotes it through the protocol.
     bool retiring = false;
+    // Round 3: sent back by a refusal whose picture the layer cannot show (a page transition, an open Direct2D layer, a popup
+    // material or a backdrop pane): its visual keeps the picture it showed until it goes, never painted again (no mirror).
+    bool keepsPicture = false;
     // Round 2a (review finding 5): Promoting, committed, its commit not yet confirmed; when the last commit returned; the frames
     // asked for its confirmation; the presented frames counted when it was first committed, and from there to the take-out frame.
     bool committed           = false; // a commit has shown its visual with painted content (review finding 8)
@@ -248,10 +267,12 @@ struct CompositionLayers final
     bool quietFrame                  = false; // the frame repaints only what the last end of frame asked for (round 2a)
     bool asked                       = false; // askedRegion is what the next frame repaints if nothing else changes
     std::array<RECT, 8u> askedRects{};        // ControlHost::PaintRegion's rectangles (a private type: copied, sizes checked)
-    uint8_t askedCount                      = 0u;
-    bool askedFull                          = false;
-    uint64_t heldBytes                      = 0u; // pixel bytes of the layers' surfaces held now (width * height * 4 each)
-    uint64_t peakBytes                      = 0u; // the most held at once since the layers object was made
+    uint8_t askedCount = 0u;
+    bool askedFull     = false;
+    // Review L3: the pixel bytes (width * height * 4) of the surfaces of visuals taken out or given new content whose change no
+    // commit of this host has published yet: the device's committed tree holds them until then (HeldBytes).
+    uint64_t pendingBytes                   = 0u;
+    uint64_t peakBytes                      = 0u; // the most held at once (HeldBytes) since the host's first layers object (review L4: kept when idle)
     uint64_t askedEpoch                     = 0u; // the host's invalidation epoch then (W2.4): no invalidation since, the region is the asked one
     uint64_t presentedFrames                = 0u;
     bool frameBegun                         = false;
@@ -282,10 +303,46 @@ void CompositionLayersDeleter::operator()(CompositionLayers* layers) const noexc
 
 namespace
 {
+// Review L3: the pixel bytes of the surface the layer's visual shows on the device (ApplyTree).
+[[nodiscard]] uint64_t ShownBytes(const CompositionLayer& layer) noexcept
+{
+    return layer.shown ? static_cast<uint64_t>(layer.deviceContentPx.cx) * static_cast<uint64_t>(layer.deviceContentPx.cy) * 4u : 0u;
+}
+
+// Review L3: the pixel bytes of every surface of the layers alive now: each layer's newest surface, the one its visual shows when
+// that is another (until the commit that shows the newest), and those of visuals taken out or given new content until a commit
+// publishes it (pendingBytes). The compositor may hold a surface a little longer, until it composes without it; the staging
+// textures and records kept for tests (RecordLayer) are not counted.
+[[nodiscard]] uint64_t HeldBytes(const CompositionLayers& layers) noexcept
+{
+    uint64_t held = layers.pendingBytes;
+    for (const auto& layer : layers.layers)
+        held += layer->bytes + (layer->shown != layer->content ? ShownBytes(*layer) : 0u);
+    return held;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+// Review L4: the diagnostics of a host's layers object freed idle (EndFrame), on the host's thread: Describe reads them while the
+// host has no layers object, and the next one the host makes goes on from them; a release of the host's layers forgets them.
+struct IdleFigures final
+{
+    const ControlHost* host                 = nullptr;
+    uint64_t commits                        = 0u;
+    uint64_t undrawnCommits                 = 0u;
+    uint64_t failedCommits                  = 0u;
+    uint64_t peakBytes                      = 0u;
+    Detail::LayerRefusalForTest lastRefusal = Detail::LayerRefusalForTest::None;
+};
+thread_local IdleFigures t_idleFigures;
+#endif
+
 // Drops the layer; its visual, if in the tree, is taken out of the root visual right before this host's next commit (ApplyTree).
 void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* root) noexcept
 {
     CompositionLayer& layer = *layers.layers[index];
+    // Review L3: the surface the visual shows stays alive in the committed tree until the removal is committed.
+    if (layer.visual && layer.visualAdded)
+        layers.pendingBytes += ShownBytes(layer);
     if (layer.visual)
     {
         // Never allocates: Promote reserved room for every layer it made (a removal is never lost: at once otherwise).
@@ -298,21 +355,18 @@ void RemoveLayer(CompositionLayers& layers, size_t index, IDCompositionVisual2* 
         }
         layers.commitPending = true;
     }
-    layers.heldBytes -= layer.bytes;
     layers.layers.erase(layers.layers.begin() + static_cast<std::ptrdiff_t>(index));
 }
 
 // The surface a paint made and did not wholly draw never becomes the visual's content: it is dropped with its pending place, and
 // the visual keeps what it showed (round 2d).
-void DropUnshown(CompositionLayers& layers, CompositionLayer& layer) noexcept
+void DropUnshown(CompositionLayer& layer) noexcept
 {
     if (layer.content != layer.shown)
     {
-        layers.heldBytes -= layer.bytes;
         layer.content = layer.shown;
         layer.sizePx  = layer.shown ? layer.deviceContentPx : SIZE{};
         layer.bytes   = static_cast<uint64_t>(layer.sizePx.cx) * static_cast<uint64_t>(layer.sizePx.cy) * 4u;
-        layers.heldBytes += layer.bytes;
         layer.undrawn = false; // the shown surface was not drawn in this paint
     }
     if (layer.offsetPending && layer.deviceInTree)
@@ -350,6 +404,9 @@ void ApplyTree(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
                 layer.retiring = true;
                 continue;
             }
+            // Review L3: the surface shown until now stays alive in the committed tree until this change is committed.
+            if (layer.visualAdded)
+                layers.pendingBytes += ShownBytes(layer);
             layer.shown           = layer.content;
             layer.deviceContentPx = layer.sizePx;
         }
@@ -377,8 +434,11 @@ void ApplyTree(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
 // The device's Commit, or the failure a test forced on it (DebugFailNextLayerCommitForTest: nothing is committed then).
 [[nodiscard]] HRESULT CommitDevice(IDCompositionDevice2& device) noexcept
 {
-    const HRESULT forced = std::exchange(t_failNextCommitHr, S_OK);
-    return FAILED(forced) ? forced : device.Commit();
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (const HRESULT forced = std::exchange(t_failNextCommitHr, S_OK); FAILED(forced))
+        return forced;
+#endif
+    return device.Commit();
 }
 
 // Commits what the layers changed on the device (made there first, ApplyTree), and notes what the compositor then shows.
@@ -396,6 +456,7 @@ void ApplyTree(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
     layers.commitRetries = 0u;
     ++layers.commits;
     layers.removalsOnDevice = 0u;
+    layers.pendingBytes     = 0u; // review L3: the surfaces only the committed tree held are let go
     for (const auto& layer : layers.layers)
     {
         layer->committed          = layer->committed || (layer->visualAdded && layer->paints != 0u);
@@ -480,6 +541,7 @@ void DropExpired(CompositionLayers& layers, IDCompositionVisual2* root) noexcept
             RemoveLayer(layers, index, root);
 }
 
+#if DXUI_ENABLE_DIAGNOSTICS
 // Copies the update rectangle of the surface DirectComposition handed out, after Direct2D's EndDraw and before the surface's
 // own EndDraw, into the layer's record (test programs only, DebugSetLayerRecordsForTest).
 void RecordLayer(IDXGISurface& surface, POINT offset, CompositionLayer& layer) noexcept
@@ -523,6 +585,7 @@ try
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(immediate->Map(copy.get(), 0u, D3D11_MAP_READ, 0u, &mapped)))
         return;
+    const auto unmap      = wil::scope_exit([&]() noexcept { immediate->Unmap(copy.get(), 0u); });
     layer.record.widthPx  = width;
     layer.record.heightPx = height;
     layer.record.bgraPixels.resize(static_cast<size_t>(width) * height * 4u);
@@ -530,12 +593,16 @@ try
         std::copy_n(static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
                     static_cast<size_t>(width) * 4u,
                     layer.record.bgraPixels.data() + static_cast<size_t>(row) * width * 4u);
-    immediate->Unmap(copy.get(), 0u);
 }
-catch (...)
+catch (const std::bad_alloc&)
 {
-    layer.record = {};
+    Failure::FailAllocation();
 }
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
+}
+#endif
 
 // The subtree's extent under `world` at `scale`, in device pixels of the view, clipped to the view; the whole view when the
 // subtree declares no extent. False when nothing of it is in the view.
@@ -582,6 +649,22 @@ catch (...)
     return false;
 }
 
+// Round 3 (review M4): the owner's own render effects as drawn now (a scale, rotation, render offset, opacity below 1 or clip).
+// They are pushed inside the layer's paint (PaintingScope), after the world the other refusals read; carrying them on the
+// visual is slice 2.
+[[nodiscard]] bool HasOwnRenderEffects(const Control& owner) noexcept
+{
+    if (! RenderEffectsAccess::Has(owner))
+        return false;
+    const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(owner);
+    return sample.transformed || sample.opacity < 1.0f || sample.clip;
+}
+
+// Review L2, read on 21 December 2026: a layer's owner never glides. Its parent is a PopupLayer (InLayerPlace), which is final
+// and has no layout transition; only StackPanel, FlexPanel and FormPanel begin a W5.5 glide, of their own children. A gliding
+// ancestor of the PopupLayer pushes its glide on the context before the owner is reached, so Divert reads it in the world as any
+// ancestor's translation (refused as AncestorTransform, or under W5.13's device-scale state, when it is more than that).
+
 // What the tree does with the layer's owner (review H1, M5), read from the tree at the end of every frame, never from whether
 // Divert was reached (a region frame that misses the layer, or a hidden ancestor, never reaches it). Gone: not visible through
 // every ancestor up to this host's current root, or its extent misses the view (nothing shows it, the layer goes at once).
@@ -620,7 +703,7 @@ enum class TreeShows : uint8_t
 bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& child)
 {
     CompositionLayers& layers = *host._compositionLayers;
-    if (! t_layersEnabled)
+    if (! LayersEnabled())
         return false;
     DropExpired(layers, host._dcompVisual.get());
     CompositionLayer* const found = FindLayer(layers, child);
@@ -656,7 +739,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         host._d2dContext->GetTransform(&world);
         return world._12 != 0.0f || world._21 != 0.0f || world._11 != 1.0f || world._22 != 1.0f;
     };
-    const Detail::LayerRefusalForTest refusal = InPageTransition(child) ? Detail::LayerRefusalForTest::PageTransition
+    const Detail::LayerRefusalForTest refusal = InPageTransition(child)      ? Detail::LayerRefusalForTest::PageTransition
+                                                : HasOwnRenderEffects(child) ? Detail::LayerRefusalForTest::OwnerEffects
                                                 : host._deviceScaleContext != nullptr && host._deviceScaleContext == host._d2dContext.get()
                                                     ? Detail::LayerRefusalForTest::DeviceScale
                                                 : host._paintLayersOpen != 0u       ? Detail::LayerRefusalForTest::OpenPaintLayer
@@ -667,6 +751,12 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     {
         layer.refusedFrame = layers.frame;
         layers.lastRefusal = refusal;
+        // Round 3 (review M3): never mirrored where the picture is known to be wrong. Under a page transition the layer keeps the
+        // page at rest, which the transition shows until the layer is gone (PageTransitionAccess::HoldForLayers); an open Direct2D
+        // layer's opacity is not on the layers' context. A plain world change (an ancestor's transform, the device-scale state of
+        // a translation, the owner's own effects, which the layer paint pushes) is mirrored.
+        if (refusal == Detail::LayerRefusalForTest::PageTransition || refusal == Detail::LayerRefusalForTest::OpenPaintLayer)
+            layer.keepsPicture = true;
     }
     const bool holdable = inPlace && ! refused;
     // Whether the main pass paints the subtree's whole extent: its paint area is unbounded or holds the extent (round 2a).
@@ -714,7 +804,9 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2e: a layer whose committed visual still shows while the main surface paints the subtree (Demoting, or sent back by a
     // refusal in this pass) is painted too, once per frame and best effort (under the refused world, with a popup material or a
     // backdrop pane's Solid fill): until the visual goes the two hold the same picture, never the stale one above the new one.
-    const bool mirror = (layer.state == LayerState::Demoting || ! holdable) && layer.committed && layer.visualAdded && layer.paintedFrame != layers.frame;
+    // Round 3: not a layer that keeps its picture (keepsPicture).
+    const bool mirror = (layer.state == LayerState::Demoting || ! holdable) && layer.committed && layer.visualAdded && layer.paintedFrame != layers.frame &&
+                        ! layer.keepsPicture;
     if (! mirror && (layer.state == LayerState::Demoting || ! holdable || layer.paintedFrame == layers.frame))
         return leaveToLayer(layer);
     // Round 2a: in a frame that repaints only what the layers asked for, a committed promotion awaiting its confirmation, or the
@@ -767,7 +859,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // demotes the layer: its visual goes only once a presented frame has painted the subtree whole in the main surface.
     const auto demote = [&]() noexcept
     {
-        DropUnshown(layers, layer); // round 2d: the visual keeps what it showed
+        DropUnshown(layer); // round 2d: the visual keeps what it showed
         layer.retiring     = true;
         layer.paintedFrame = layers.frame; // no second paint of it in this frame
         return leaveToLayer(layer);
@@ -787,13 +879,13 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         }
         layer.content = std::move(surface);
         layer.sizePx  = SIZE{static_cast<LONG>(widthPx), static_cast<LONG>(heightPx)};
-        // Round 2a (review L6, finding 9): the bytes held now (the replaced surface's go) and their peak.
-        layers.heldBytes -= layer.bytes;
-        layer.bytes = static_cast<uint64_t>(widthPx) * heightPx * 4u;
-        layers.heldBytes += layer.bytes;
-        layers.peakBytes = (std::max)(layers.peakBytes, layers.heldBytes);
+        // Round 2a (review L6, finding 9): the bytes held now and their peak. Review L3: a replaced surface that the visual shows
+        // stays alive (and counted, HeldBytes) until the commit that shows the new one; one never shown goes now.
+        layer.bytes      = static_cast<uint64_t>(widthPx) * heightPx * 4u;
+        layers.peakBytes = (std::max)(layers.peakBytes, HeldBytes(layers));
         if (layer.paints == 0u)
             layer.live = Detail::LiveResourceCount(Detail::LiveResource::CompositionLayer, 1u);
+        // Review L3: a count of work, the bytes of the surfaces made (it only grows), not the bytes held (HeldBytes, Describe).
         Detail::Work().memory.compositionLayerBytes += layer.bytes;
         layers.commitPending = true;
     }
@@ -827,8 +919,8 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Review M4: a paint that fails from here (the bitmap over the surface, Direct2D's EndDraw) ends both draws first; the surface
     // then holds an update not wholly drawn, which no commit publishes while the visual is in the tree (EndFrame), and the layer
     // leaves through the protocol (round 2a, `demote`); a device-loss result goes to Render's loss handling (DeviceLoss).
-    HRESULT failure                               = S_OK;
-    const auto failed                             = wil::scope_exit([&]() noexcept
+    HRESULT failure   = S_OK;
+    const auto failed = wil::scope_exit([&]() noexcept
     {
         if (SUCCEEDED(failure))
             return;
@@ -836,9 +928,11 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
             layers.lost = failure;
         host.Invalidate();
     });
-    auto endSurface                               = wil::scope_exit([&]() noexcept { static_cast<void>(content->EndDraw()); });
-    layer.undrawn                                 = true; // until a whole paint ends without failure
+    auto endSurface   = wil::scope_exit([&]() noexcept { static_cast<void>(content->EndDraw()); });
+    layer.undrawn     = true; // until a whole paint ends without failure
+#if DXUI_ENABLE_DIAGNOSTICS
     const Detail::LayerPaintFailureForTest forced = std::exchange(t_failNextPaint, Detail::LayerPaintFailureForTest::None);
+#endif
     // The origin now that the update's place is known; the visual moves with it (committed with the surface's update).
     left = ExactOrigin(world._31, sx, static_cast<float>(offset.x), left, padX + 1.0f);
     top  = ExactOrigin(world._32, sy, static_cast<float>(offset.y), top, padY + 1.0f);
@@ -855,9 +949,15 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpiX, dpiY);
     wil::com_ptr_nothrow<ID2D1Bitmap1> bitmap;
     // Never held by a test's lifetime tracker, as a swap chain's buffer: the surface is DirectComposition's, lent until EndDraw.
-    const HRESULT made = forced == Detail::LayerPaintFailureForTest::TargetBitmap
-                             ? t_failNextPaintHr
-                             : CountedCreateSwapChainTargetBitmap(context, drawSurface.get(), &properties, bitmap.put());
+    const auto makeBitmap = [&]() noexcept
+    {
+#if DXUI_ENABLE_DIAGNOSTICS
+        if (forced == Detail::LayerPaintFailureForTest::TargetBitmap)
+            return t_failNextPaintHr;
+#endif
+        return CountedCreateSwapChainTargetBitmap(context, drawSurface.get(), &properties, bitmap.put());
+    };
+    const HRESULT made = makeBitmap();
     if (FAILED(made) || ! bitmap)
     {
         failure = FAILED(made) ? made : E_FAIL;
@@ -882,8 +982,10 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
         if (clipPushed)
             target.PopAxisAlignedClip();
         drawn = target.EndDraw();
+#if DXUI_ENABLE_DIAGNOSTICS
         if (forced == Detail::LayerPaintFailureForTest::EndDraw)
             drawn = t_failNextPaintHr;
+#endif
         target.SetTarget(nullptr);
         target.SetTextRenderingParams(nullptr);
     });
@@ -950,17 +1052,20 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
     // Round 2c: the subtree holds a blurred or acrylic pane, which the layer showed as its Solid fill: its surface is never
     // published (it stays undrawn, as after a failed paint), and the layer leaves through the protocol (a Promoting one at once).
     // Round 2d: a popup material surface is refused the same way (the backdrop pane, when both are met, is the one named).
-    // Round 2e: a layer whose committed visual shows publishes this paint all the same (best effort, as a demoting layer's): until
-    // the visual goes it shows the subtree as it is now within the material's small error, not the picture it last committed.
+    // Round 3 (review L1): a layer whose committed visual shows does not publish it either (round 2e did, best effort, and showed the
+    // Solid fill above the material for 2 or more presented frames): its visual keeps the picture it showed until it goes. A shown
+    // surface this paint drew stays undrawn, so no commit of this host publishes it before the visual's removal (EndFrame).
     if (layers.backdropPanes != panesBefore || layers.popupSurfaces != popupsBefore)
     {
         painted->refusedFrame = layers.frame;
+        painted->keepsPicture = true;
         layers.lastRefusal    = layers.backdropPanes != panesBefore ? Detail::LayerRefusalForTest::BackdropPane : Detail::LayerRefusalForTest::PopupMaterial;
-        if (! painted->committed || ! painted->visualAdded)
-            return demote();
+        return demote();
     }
+#if DXUI_ENABLE_DIAGNOSTICS
     if (t_layerRecords)
         RecordLayer(*drawSurface, offset, *painted);
+#endif
     if (FAILED(drawSurface->GetDesc(&painted->described)))
         painted->described = {};
     endSurface.reset();
@@ -978,7 +1083,7 @@ bool CompositionLayersAccess::DivertPromoted(ControlHost& host, const Control& c
 bool CompositionLayersAccess::DivertOverlayPromoted(const ControlHost& host, const Control& child) noexcept
 {
     const CompositionLayers& layers = *host._compositionLayers;
-    if (! t_layersEnabled)
+    if (! LayersEnabled())
         return false;
     const CompositionLayer* const layer = FindLayer(layers, child);
     if (! layer)
@@ -1003,9 +1108,12 @@ void CompositionLayersAccess::NoteBackdropPanePromoted(const ControlHost& host) 
 
 void CompositionLayersAccess::NotePopupMaterialPromoted(const ControlHost& host) noexcept
 {
+#if DXUI_ENABLE_DIAGNOSTICS
     // Round 2f, measurement only (DebugSetPopupMaterialOnLayerForTest): the surface is not counted, so it stays on its layer.
-    if (! t_popupMaterialOnLayer)
-        ++host._compositionLayers->popupSurfaces;
+    if (t_popupMaterialOnLayer)
+        return;
+#endif
+    ++host._compositionLayers->popupSurfaces;
 }
 
 void CompositionLayersAccess::BeginFramePromoted(ControlHost& host, bool captureOnly, bool whole, const ControlHost::PaintRegion& region) noexcept
@@ -1065,7 +1173,10 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
         const bool inTransition = shows == TreeShows::Elsewhere && InPageTransition(*layer.owner);
         const bool refused      = layer.refusedFrame == layers.frame || inTransition;
         if (inTransition)
+        {
             layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+            layer.keepsPicture = true; // round 3: the transition shows its start until the layer is gone (HoldsPagePromoted)
+        }
         if ((std::exchange(layer.retiring, false) || shows == TreeShows::Elsewhere || refused) && layer.state != LayerState::Demoting)
         {
             if (! layer.committed)
@@ -1085,8 +1196,10 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
             layer.mainWhole = true;
         if (presented && layer.state == LayerState::Demoting && layer.mainShown != 0u && layer.mainShown < layers.frame)
             RemoveLayer(layers, index, host._dcompVisual.get()); // a later frame than the one that put the subtree back has presented
+#if DXUI_ENABLE_DIAGNOSTICS
         else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainWhole && t_demotionInPresentFrame)
             RemoveLayer(layers, index, host._dcompVisual.get()); // measurement (round 2e): in the commit right after this present
+#endif
         else if (presented && layer.state == LayerState::Demoting && layer.mainShown == 0u && layer.mainWhole)
         {
             // The main surface holds the whole subtree from this present: the visual goes after the next presented frame, never in the
@@ -1148,8 +1261,10 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     // subtree) and tries again at the next presented frame, which it asks for a bounded number of times.
     if (presented && host._dcompDevice)
     {
-        bool waited                     = false;
-        bool waitConfirms               = false;
+#if DXUI_ENABLE_DIAGNOSTICS
+        bool waited       = false;
+        bool waitConfirms = false;
+#endif
         int64_t waitTicks               = 0;
         bool askFrame                   = false;
         constexpr uint32_t kConfirmAsks = 8u;
@@ -1158,9 +1273,12 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
             CompositionLayer& layer = *entry;
             if (layer.state != LayerState::Promoting || ! layer.confirmPending)
                 continue;
-            bool confirmed = false;
+            bool confirmed = true; // the product rule, NextFrame
+#if DXUI_ENABLE_DIAGNOSTICS
             switch (t_promotionConfirm)
             {
+                // Kept with its test although the product never selects it (review L6): the next-frame rule's order of commit and
+                // present is not yet verified on screen, and this wait is the way back if it fails there (then out of this #if).
                 case Detail::PromotionConfirmForTest::Wait:
                     if (! std::exchange(waited, true) && Composing(*host._dcompDevice))
                     {
@@ -1175,6 +1293,7 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
                 case Detail::PromotionConfirmForTest::ComposedFrames1: confirmed = ComposedFramesSince(layer.commitTicks, 1u) >= 1u; break;
                 case Detail::PromotionConfirmForTest::ComposedFrames2: confirmed = ComposedFramesSince(layer.commitTicks, 2u) >= 2u; break;
             }
+#endif
             layer.promotionWaitTicks += static_cast<uint64_t>(waitTicks);
             layer.promotionTicks += static_cast<uint64_t>(Ticks() - layers.frameStartTicks);
             if (confirmed)
@@ -1209,6 +1328,30 @@ void CompositionLayersAccess::EndFramePromoted(ControlHost& host) noexcept
     layers.askedEpoch = host._frameInvalidationEpoch;
     layers.asked      = quietBefore;
     ++layers.frame;
+    // Review L4: no layer, no removal and no commit left waiting, and no device loss for the next frame's Render to read: the layers
+    // object goes with its device context, and every Divert and DivertOverlay is back to the host's one null test (a promotion makes
+    // it again). The last use of `layers`. EndFrame never runs inside a layer paint: Render returns before its frame begins while
+    // a frame is in flight, so no layer paint is on the stack here. Its diagnostics stay readable (t_idleFigures, Describe).
+    if (layers.layers.empty() && layers.removals.empty() && layers.removalsOnDevice == 0u && ! layers.commitPending && SUCCEEDED(layers.lost))
+    {
+#if DXUI_ENABLE_DIAGNOSTICS
+        t_idleFigures = IdleFigures{.host           = &host,
+                                    .commits        = layers.commits,
+                                    .undrawnCommits = layers.undrawnCommits,
+                                    .failedCommits  = layers.failedCommits,
+                                    .peakBytes      = layers.peakBytes,
+                                    .lastRefusal    = layers.lastRefusal};
+#endif
+        host._compositionLayers.reset();
+    }
+}
+
+void CompositionLayersAccess::ForgetIdle([[maybe_unused]] const ControlHost& host) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (t_idleFigures.host == &host)
+        t_idleFigures = IdleFigures{};
+#endif
 }
 
 void CompositionLayersAccess::ReleasePromoted(ControlHost& host, bool commit) noexcept
@@ -1234,8 +1377,11 @@ void CompositionLayersAccess::ReleasePromoted(ControlHost& host, bool commit) no
     // device right after, and the host's recovery (a new target and its first content commit, on the shared device or a new one)
     // publishes the removal made here; a lost device frees everything with itself. An unseen release commits here only without a
     // root visual, which no layer visual can then be in.
-    if (commit && ! lost && host._dcompDevice && SUCCEEDED(CommitDevice(*host._dcompDevice)))
+    [[maybe_unused]] const bool released = commit && ! lost && host._dcompDevice && SUCCEEDED(CommitDevice(*host._dcompDevice));
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (released)
         g_releaseCommits.fetch_add(1u, std::memory_order_relaxed);
+#endif
 }
 
 void CompositionLayersAccess::DemoteAllPromoted(ControlHost& host) noexcept
@@ -1266,6 +1412,19 @@ try
         host._compositionLayers.reset(new (std::nothrow) CompositionLayers{});
         if (! host._compositionLayers)
             return false;
+#if DXUI_ENABLE_DIAGNOSTICS
+        // Review L4: a layers object freed idle before goes on with its diagnostics.
+        if (t_idleFigures.host == &host)
+        {
+            CompositionLayers& made = *host._compositionLayers;
+            made.commits            = t_idleFigures.commits;
+            made.undrawnCommits     = t_idleFigures.undrawnCommits;
+            made.failedCommits      = t_idleFigures.failedCommits;
+            made.peakBytes          = t_idleFigures.peakBytes;
+            made.lastRefusal        = t_idleFigures.lastRefusal;
+            t_idleFigures           = IdleFigures{};
+        }
+#endif
     }
     CompositionLayers& layers = *host._compositionLayers;
     DropExpired(layers, host._dcompVisual.get());
@@ -1273,6 +1432,12 @@ try
     if (InPageTransition(control))
     {
         layers.lastRefusal = Detail::LayerRefusalForTest::PageTransition;
+        return false;
+    }
+    // Round 3 (review M4): refused while the control has render effects of its own (a promoted one leaves, Divert).
+    if (HasOwnRenderEffects(control))
+    {
+        layers.lastRefusal = Detail::LayerRefusalForTest::OwnerEffects;
         return false;
     }
     if (CompositionLayer* const existing = FindLayer(layers, control))
@@ -1286,6 +1451,7 @@ try
             existing->confirmPending = false;
             existing->removalPending = false;
             existing->retiring       = false;
+            existing->keepsPicture   = false;
             existing->paintedFrame   = 0u; // frames count from 1: the next frame that meets it paints it
             PaintExtentAccess::Invalidate(host, control);
         }
@@ -1299,9 +1465,13 @@ try
     host.Invalidate();
     return true;
 }
-catch (...)
+catch (const std::bad_alloc&)
 {
-    return false;
+    Failure::FailAllocation();
+}
+catch (const std::exception&)
+{
+    Failure::FailUnexpected();
 }
 
 bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) noexcept
@@ -1335,12 +1505,40 @@ bool CompositionLayersAccess::Demote(ControlHost& host, const Control& control) 
     return true;
 }
 
+bool CompositionLayersAccess::HoldsPagePromoted(const ControlHost& host, const Control& pages) noexcept
+{
+    // Round 3 (review M3): any layer whose owner is under `pages`, whatever its state: a committed one shows the page at rest until
+    // its visual goes (it never mirrors a transition, keepsPicture), and one no commit has shown goes at the end of this frame.
+    for (const auto& layer : host._compositionLayers->layers)
+    {
+        if (layer->ownerLifetime.expired())
+            continue;
+        for (const Control* control = ControlModelQueryAccess::LogicalParent(*layer->owner); control != nullptr;
+             control                = ControlModelQueryAccess::LogicalParent(*control))
+            if (control == &pages)
+                return true;
+    }
+    return false;
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
 Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const ControlHost& host)
 {
     Detail::CompositionLayersForTest described;
     described.layersObject = host._compositionLayers != nullptr;
     if (! host._compositionLayers)
+    {
+        // Review L4: the figures of the host's layers object freed idle (none shown, no bytes held).
+        if (t_idleFigures.host == &host)
+        {
+            described.commits        = t_idleFigures.commits;
+            described.undrawnCommits = t_idleFigures.undrawnCommits;
+            described.failedCommits  = t_idleFigures.failedCommits;
+            described.peakBytes      = t_idleFigures.peakBytes;
+            described.lastRefusal    = t_idleFigures.lastRefusal;
+        }
         return described;
+    }
     described.commits        = host._compositionLayers->commits;
     described.shownVisuals   = host._compositionLayers->shownVisuals;
     described.undrawnCommits = host._compositionLayers->undrawnCommits;
@@ -1366,7 +1564,7 @@ Detail::CompositionLayersForTest CompositionLayersAccess::Describe(const Control
                                             .promotionWaitMicroseconds = layer->promotionMeasured ? TicksToMicroseconds(layer->promotionWaitTicks) : 0.0,
                                             .promotionFrames           = layer->promotionMeasured ? layer->promotionFrames : 0u});
     }
-    described.bytes     = host._compositionLayers->heldBytes;
+    described.bytes     = HeldBytes(*host._compositionLayers);
     described.peakBytes = host._compositionLayers->peakBytes;
     // Round 2d: what of the layers' visual tree is on the shared device and not yet committed by this host.
     described.treeChangesOnDevice = host._compositionLayers->removalsOnDevice;
@@ -1482,14 +1680,14 @@ bool CompositionLayersAccess::PaintElsewhere(
     D2D1_MAPPED_RECT mapped{};
     if (FAILED(readable->Map(D2D1_MAP_OPTIONS_READ, &mapped)))
         return false;
-    out.widthPx  = size.width;
-    out.heightPx = size.height;
+    const auto unmap = wil::scope_exit([&]() noexcept { static_cast<void>(readable->Unmap()); });
+    out.widthPx      = size.width;
+    out.heightPx     = size.height;
     out.bgraPixels.resize(static_cast<size_t>(size.width) * size.height * 4u);
     for (UINT32 row = 0u; row < size.height; ++row)
         std::copy_n(mapped.bits + static_cast<size_t>(row) * mapped.pitch,
                     static_cast<size_t>(size.width) * 4u,
                     out.bgraPixels.data() + static_cast<size_t>(row) * size.width * 4u);
-    static_cast<void>(readable->Unmap());
     return true;
 }
 
@@ -1586,4 +1784,5 @@ uint64_t DebugLayerReleaseCommitsForTest() noexcept
     return g_releaseCommits.load(std::memory_order_relaxed);
 }
 } // namespace Detail
+#endif
 } // namespace DxUi

@@ -14,6 +14,7 @@
 // Included once, from Embedded.Tests.Embedded.cpp, after the allocation instrument and Check. Later slices add their rows.
 #include "Controls/DxUi.AnimatedAssignment.h"
 #include "Controls/DxUi.ControlMotion.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "Embedded.Tests.PerformanceFixtureFx11.h"
 #include "Support.Tests.ControlMotionRows.h"
 #include "Support/Motion.h"
@@ -940,10 +941,11 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
                             const std::vector<uint8_t>& end,
                             const std::vector<uint8_t>& after)
     {
-        // The pixels where two pictures differ; a difference is printed with its bounds, so a gap is found without a debugger.
+        // The pixels where two pictures differ outside the row's frozenEndArea; a difference is printed with its bounds, so
+        // a gap is found without a debugger.
         const auto differ = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
         {
-            size_t count  = 0u;
+            size_t count = 0u, inside = 0u;
             uint32_t left = gpu.width, top = gpu.height, right = 0u, bottom = 0u;
             for (uint32_t y = 0u; y < gpu.height && a.size() == b.size(); ++y)
                 for (uint32_t x = 0u; x < gpu.width; ++x)
@@ -953,6 +955,11 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
                                    a.begin() + static_cast<std::ptrdiff_t>(at + 4u),
                                    b.begin() + static_cast<std::ptrdiff_t>(at)))
                         continue;
+                    if (x >= row.frozenEndArea.left && x < row.frozenEndArea.right && y >= row.frozenEndArea.top && y < row.frozenEndArea.bottom)
+                    {
+                        ++inside;
+                        continue;
+                    }
                     ++count;
                     left   = (std::min)(left, x);
                     top    = (std::min)(top, y);
@@ -961,11 +968,16 @@ inline bool FrozenPicturesFollow(const Row& row, GraphicsFixture& gpu)
                 }
             if (count > 0u)
                 std::cout << "    frozen pictures \"" << row.name << "\" (" << (on ? "on" : "off") << "): " << count << " pixels differ inside [" << left << ','
-                          << top << ")-(" << right << ',' << bottom << ")\n";
+                          << top << ")-(" << right << ',' << bottom << ")" << (inside > 0u ? " outside its frozen end area" : "") << '\n';
+            if (inside > 0u)
+                std::cout << "    frozen pictures \"" << row.name << "\" (" << (on ? "on" : "off") << "): " << inside
+                          << " pixels differ inside its frozen end area\n";
             return count;
         };
         require(before != after, on, "the change shows");
-        require(differ(start, before) <= row.frozenEndSlack, on, "frozen 0 shows the state before the change");
+        // In High Contrast a travel's colors are at their end from its first frame.
+        if (row.theme != CatalogTheme::HighContrast || ! row.travelCarriesColors)
+            require(differ(start, before) <= row.frozenEndSlack, on, "frozen 0 shows the state before the change");
         require(differ(end, after) <= row.frozenEndSlack, on, "frozen 1 shows the state after it");
         require(half != start && half != end, on, "frozen 0.5 differs from both ends");
     });
@@ -1035,7 +1047,7 @@ inline bool CaptureControlMotion(GraphicsFixture& gpu, const std::filesystem::pa
         for (const Row& row : kRows)
         {
             Row themed = row;
-            if (! RowInTheme(row, theme, themed))
+            if (! RowInTheme(row, theme, themed) || themed.loops) // a loop has no picture after its change
                 continue;
             // A row set to a theme of its own runs in it, once: its folder is that theme's.
             const char* const folder = themed.theme == CatalogTheme::Light ? "light" : themed.theme == CatalogTheme::Dark ? "dark" : "high-contrast";
@@ -1310,6 +1322,8 @@ inline void TestControlMotionCatalog(GraphicsFixture& gpu)
     size_t frozen = 0u;
     size_t runs   = 0u;
     for (const CatalogTheme theme : {CatalogTheme::Light, CatalogTheme::Dark, CatalogTheme::HighContrast})
+    {
+        g_reduceTally = {};
         for (const Row& row : kRows)
         {
             Row themed = row;
@@ -1319,15 +1333,19 @@ inline void TestControlMotionCatalog(GraphicsFixture& gpu)
             std::cout << " [" << themeName << "]\n";
             ++runs;
             failed += RunRow(themed, gpu) ? 0u : 1u;
-            // The paint reads each field: its pictures frozen at 0, 0.5 and 1 differ (a row that lands by rule does not move).
-            if (themed.starts > 0u)
+            // The paint reads each field: its pictures frozen at 0, 0.5 and 1 differ (a row that lands by rule does not move). A
+            // loop never lands (it has no picture after the change to compare with): its phase is checked against the clock.
+            if (themed.starts > 0u && ! themed.loops)
                 frozen += FrozenPicturesFollow(themed, gpu) ? 0u : 1u;
         }
+        std::cout << "W5.14 catalog under Reduce, theme " << static_cast<int>(theme) << ": " << g_reduceTally.fades << " rows fade, " << g_reduceTally.lands
+                  << " land, " << g_reduceTally.rests << " loops rest, " << g_reduceTally.landByRule << " land by rule\n";
+    }
     std::cout << "W5.4 control motion catalog: " << kRows.size() << " rows in three themes (" << runs << " runs), " << failed
               << " failed, frozen pictures failed in " << frozen << '\n';
     Check(failed == 0u,
           "W5.4: every catalog row makes one start, follows its token at every rate, allocates nothing, rests "
-          "untouched and lands at once under reduced motion");
+          "untouched, lands at once under reduced motion and, under its Reduce form, keeps its fades alone");
     Check(frozen == 0u, "W5.4 M3: every moving row's pictures frozen at 0, 0.5 and 1 follow its fields");
     std::cout << "PASS the control motion catalog\n";
 }
@@ -1439,5 +1457,566 @@ inline void TestProgressBarSweepLoop(GraphicsFixture& gpu)
           "W5.4: the indeterminate sweep makes one curve.loop start, its phase is the clock's at every rate, it allocates nothing, "
           "and it stops when determinate, hidden, disabled or under reduced motion");
     std::cout << "PASS the indeterminate sweep loop\n";
+}
+
+// The view's last prepared picture, composited without repainting it (Capture repaints the whole view first).
+std::vector<uint8_t> ReadPrepared(Scene& scene, GraphicsFixture& gpu)
+{
+    gpu.Bind();
+    Hr(View(scene).Composite(gpu.context.get(), D3D11_VIEWPORT{0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight), 0.0f, 1.0f}),
+       "W5.4 tooltip fade composite");
+    std::vector<uint8_t> pixels;
+    Hr(gpu.Read(pixels), "W5.4 tooltip fade read");
+    return pixels;
+}
+
+// W5.9, the row "TabControl dropped tab's picture": spring.spatial, a movement, drawn only. A tab is dragged 20 DIP within its
+// slot, held, and dropped there. The rows' own checks do not fit it: its change begins with a drag and leaves the strip as it was
+// before the drag, and it lands as soon as it is drawn at its slot, before its spring's own end. The same clauses, in Light, Dark
+// and High Contrast: the drop makes one start under spring.spatial; at every frame of FX11's four rates the field is where the
+// token puts it, and the picture (PageTransitionAccess::TabLiftedPictureRect) at the slot plus the field, to a device pixel; once
+// landed there is no picture, no block and no tick; frozen at 0 the frame is the held drag's, at 0.5 the picture is half way and
+// drawn there, at 1 it is at the slot; under both forms of reduced motion the drop makes no start, leaves no picture and asks no
+// tick, so the strip is at rest in its first frame and there is nothing to freeze.
+inline void TestDroppedTabPictureTravel(GraphicsFixture& gpu)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    size_t failed  = 0u;
+    for (const CatalogTheme theme : {CatalogTheme::Light, CatalogTheme::Dark, CatalogTheme::HighContrast})
+    {
+        const char* const themeName = theme == CatalogTheme::Light ? "Light" : theme == CatalogTheme::Dark ? "Dark" : "High Contrast";
+        Row row{"TabControl dropped tab's picture",
+                MotionToken::SpringSpatial,
+                [](DxUi::Panel& parent) -> DxUi::Control*
+        {
+            auto* const tabs = parent.AddChild<DxUi::TabControl>();
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"One"));
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(L"Two"));
+            return tabs;
+        },
+                None,
+                [](Scene&, bool) {}};
+        row.theme          = theme;
+        const auto require = [&](bool condition, const char* what)
+        {
+            if (! condition)
+            {
+                std::cout << "  row \"" << row.name << "\" [" << themeName << "]: " << what << '\n';
+                ++failed;
+            }
+        };
+        Scene scene;
+        Build(scene, row, gpu);
+        auto& tabs              = As<DxUi::TabControl>(scene);
+        DxUi::ControlHost& host = scene.port->Controls();
+        const D2D1_RECT_F slot  = tabs.DebugGetTabRect(0u);
+        const auto at           = [&slot](float moved) { return D2D1::Point2F((slot.left + slot.right) * 0.5f + moved, (slot.top + slot.bottom) * 0.5f); };
+        const auto picture      = [&tabs] { return DxUi::PageTransitionAccess::TabLiftedPictureRect(tabs).left; };
+        const auto held         = [&tabs] { return DxUi::PageTransitionAccess::TabLiftedPictureBytes(tabs) != 0u; };
+        const auto drag         = [&]
+        {
+            static_cast<void>(tabs.OnMouseDown(host, at(0.0f), false, 0u));
+            static_cast<void>(tabs.OnMouseMove(host, at(8.0f), 0u));
+            static_cast<void>(tabs.OnMouseMove(host, at(20.0f), 0u));
+            Settle(scene, 1'000u);
+            require(held() && std::fabs(picture() - slot.left - 20.0f) <= 1.0f, "the drag holds a picture 20 DIP from the slot");
+        };
+        const auto drop = [&] { static_cast<void>(tabs.OnMouseUp(host, at(20.0f), false, 0u)); };
+        // Ten frames; the ticks the control had in them.
+        const auto restTicks = [&scene]
+        {
+            const uint64_t ticks = DxUi::Detail::Work().frame.tickCalls;
+            for (size_t step = 0u; step < 10u; ++step)
+            {
+                scene.clockMs += 16u;
+                Frame(scene, "W5.9 dropped tab picture rest frame");
+            }
+            return DxUi::Detail::Work().frame.tickCalls - ticks;
+        };
+
+        DxUi::Detail::MotionProbe probe;
+        DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+        const auto restore                        = wil::scope_exit([previous]() noexcept { DxUi::Detail::InstallMotionProbe(previous); });
+        for (const unsigned rate : Fx11::kRates)
+        {
+            drag();
+            probe.Clear();
+            drop();
+            const DxUi::Detail::MotionProbe::Start* const started = probe.FirstFor(tabs);
+            require(probe.CountFor(tabs) == 1u && started && started->token == row.token && started->scalar, "the drop makes one start under spring.spatial");
+            if (! started || ! started->scalar)
+                break;
+            DxUi::Detail::MotionValue reference(started->scalar->Sample(started->nowUs).value, row.token);
+            reference.Retarget(0.0f, started->nowUs, DxUi::MotionPolicy{false});
+            const uint64_t startMs = scene.clockMs;
+            float worst            = 0.0f;
+            float apart            = 0.0f;
+            size_t frames          = 0u;
+            for (size_t step = 1u; started->scalar && step < 4u * Fx11::WindowSteps(rate); ++step)
+            {
+                scene.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
+                Frame(scene, "W5.9 dropped tab picture frame");
+                ++frames;
+                if (! started->scalar)
+                    break; // landed
+                const uint64_t nowUs = DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs());
+                const float value    = started->scalar->Sample(nowUs).value;
+                worst                = (std::max)(worst, std::fabs(value - reference.SampleAt(nowUs).value));
+                apart                = (std::max)(apart, std::fabs(picture() - slot.left - value));
+            }
+            const float left = reference.SampleAt(DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs())).value;
+            require(! held() && ! DxUi::PageTransitionAccess::TabMotionHeld(tabs), "landed, it holds no picture and no block");
+            require(frames >= 2u && std::fabs(left) < 0.5f, "it spans frames and lands within half a device pixel of the slot");
+            require(worst <= 1e-5f, "G14: every frame is where the token puts it, whatever the rate");
+            require(apart <= 0.51f, "the picture is at the slot plus the field, to a device pixel");
+            require(restTicks() == 0u, "0 ticks once it has landed");
+            std::cout << "  " << row.name << " [" << themeName << "] @" << rate << " Hz: " << frames << " frames, |field - token| <= " << worst
+                      << ", |picture - field| <= " << apart << " DIP, " << left << " DIP left at the landing\n";
+        }
+
+        drag();
+        const float from                  = picture();
+        const std::vector<uint8_t> before = Capture(scene, gpu);
+        drop();
+        scene.clockMs += 16u;
+        Frame(scene, "W5.9 dropped tab picture frozen frame");
+        std::array<float, 3u> places{};
+        std::array<std::vector<uint8_t>, 3u> pictures;
+        for (size_t index = 0u; index < places.size(); ++index)
+        {
+            probe.frozenProgress = 0.5f * static_cast<float>(index);
+            places[index]        = picture();
+            pictures[index]      = Capture(scene, gpu);
+            probe.frozenProgress = -1.0f;
+        }
+        require(held(), "it is in flight while it is frozen");
+        Settle(scene, 1'000u);
+        const std::vector<uint8_t> after = Capture(scene, gpu);
+        std::cout << "  " << row.name << " [" << themeName << "] frozen: from " << from << " at " << places[0] << ", " << places[1] << ", " << places[2]
+                  << "; the slot " << slot.left << '\n';
+        require(places[0] == from && pictures[0] == before, "frozen 0 is the held drag's frame");
+        require(std::fabs(places[1] - (from + slot.left) * 0.5f) <= 0.51f, "frozen 0.5 is half way");
+        require(pictures[1] != pictures[0] && pictures[1] != pictures[2] && pictures[1] != after, "and is drawn there");
+        require(std::fabs(places[2] - slot.left) <= 0.51f, "frozen 1 is at the slot");
+
+        for (const DxUi::MotionMode form : {DxUi::MotionMode::Reduce, DxUi::MotionMode::Remove})
+        {
+            SetReducedMotion(scene, true, form);
+            Settle(scene, 1'000u);
+            drag();
+            probe.Clear();
+            drop();
+            require(probe.CountFor(tabs) == 0u && ! held(), "reduced motion: no start, and no picture is left to move or fade");
+            require(restTicks() == 0u, "reduced motion: 0 ticks");
+            require(Capture(scene, gpu) == after, "reduced motion: the strip is at rest");
+        }
+    }
+    Check(failed == 0u,
+          "W5.9: a dropped tab's picture travels to its slot under spring.spatial at every rate, in three themes, and lands at once under reduced motion");
+    std::cout << "PASS the dropped tab's picture\n";
+}
+
+// W5.4, the tooltip's fade (curve.fade) on the embedded host. The host's own tooltip layer is not a control of the tree, so a
+// catalog row cannot drive it: a row's checks address its control (Scene::control, made in the scene's panel) and the
+// animated scalar in that control's motion block. The same clauses, for the show and the hide: one start under curve.fade; at
+// every frame of FX11's 30, 60, 144 and 240 Hz the opacity is where the token puts it on the view's clock; the frames allocate
+// nothing once warm; 0 fade ticks and no request once it has landed; a later frame repaints the tooltip's rectangle alone as a
+// region (the view's pixels outside it unchanged); under reduced motion no start, one landing, no tick; a view hidden mid-fade
+// lands it.
+inline void TestTooltipFadeOnTheEmbeddedHost(GraphicsFixture& gpu)
+{
+    namespace Fx11 = PerformanceFixtures::Fx11;
+    using DxUi::Detail::WorkCounterScope;
+    constexpr Row kScene = {"Tooltip fade", MotionToken::CurveFade, [](DxUi::Panel& parent) -> DxUi::Control* {
+        return parent.AddChild<DxUi::Button>(L"Under the tooltip");
+    }, None, [](Scene&, bool) {}};
+    Scene scene;
+    Build(scene, kScene, gpu);
+    scene.control->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+    Settle(scene, 100u);
+    DxUi::ControlHost& host = scene.port->Controls();
+    const D2D1_POINT_2F origin{20.0f, 4.0f};
+    const std::wstring text = L"Fading help";
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+    const auto require                        = [&](bool condition, const char* what)
+    {
+        if (! condition)
+        {
+            std::cout << "  tooltip fade: " << what << '\n';
+            held = false;
+        }
+    };
+    const auto fadeStarts = [&probe](bool landed) noexcept
+    {
+        size_t found = 0u;
+        for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+            found += probe.starts[index].token == MotionToken::CurveFade && probe.starts[index].landed == landed ? 1u : 0u;
+        return found;
+    };
+    const auto requestsNothing = [&]() { return View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None; };
+
+    // Warm: a show and a hide, each left to land (the block, the paint's layer and brushes).
+    Check(host.SetTooltip(text, origin), "W5.4 tooltip fade: warm show");
+    const D2D1_RECT_F boundsDip = host.DebugGetTooltipBoundsDip();
+    Settle(scene, 300u);
+    Check(host.ClearTooltip(), "W5.4 tooltip fade: warm hide");
+    Settle(scene, 300u);
+    // The tooltip's device pixels (96 DPI view): what a frame of the fade repaints.
+    const D2D_RECT_U rectPx{static_cast<UINT32>(std::floor(boundsDip.left)),
+                            static_cast<UINT32>(std::floor(boundsDip.top)),
+                            static_cast<UINT32>(std::ceil(boundsDip.right)),
+                            static_cast<UINT32>(std::ceil(boundsDip.bottom))};
+    const uint64_t rectPixels = uint64_t(rectPx.right - rectPx.left) * (rectPx.bottom - rectPx.top);
+    require(rectPixels > 0u && rectPixels < uint64_t(kWidth) * kHeight, "the tooltip covers part of the view");
+
+    size_t allocated = 0u;
+    for (const unsigned rate : Fx11::kRates)
+        for (const bool show : {true, false})
+        {
+            probe.Clear();
+            Check(show ? host.SetTooltip(text, origin) : host.ClearTooltip(), "W5.4 tooltip fade: the change");
+            require(host.HasTooltip() == show, "the state changes at once");
+            require(fadeStarts(false) == 1u && fadeStarts(true) == 0u, "the change makes exactly one start under curve.fade");
+            const DxUi::Detail::MotionProbe::Start* start = nullptr;
+            for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+                if (probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed)
+                    start = &probe.starts[index];
+            require(start && start->kind == DxUi::Detail::MotionFieldKind::Value && start->field, "of the layer's opacity");
+            if (! start || ! start->field)
+                break;
+            const auto* const field = static_cast<const DxUi::Detail::MotionValue*>(start->field);
+            DxUi::Detail::MotionValue reference(field->SampleAt(start->nowUs).value, MotionToken::CurveFade);
+            reference.Retarget(field->Target(), start->nowUs, DxUi::MotionPolicy{false});
+            require(field->Target() == (show ? 1.0f : 0.0f), "toward the picture shown or gone");
+            const auto moving = [&]() noexcept { return start->field != nullptr; }; // the probe forgets the block it released
+
+            const uint64_t startMs = scene.clockMs;
+            float worst            = 0.0f;
+            size_t frames          = 0u;
+            std::vector<uint8_t> before;
+            for (size_t step = 1u; moving() && step < 4u * Fx11::WindowSteps(rate); ++step)
+            {
+                scene.clockMs = startMs + Fx11::FrameTimeMs(rate, step);
+                // A later frame of the 60 Hz fades: its paint region, and the view's pixels outside it.
+                const bool measured = rate == 60u && step == 3u;
+                if (measured)
+                    before = ReadPrepared(scene, gpu);
+                const WorkCounterScope work;
+                const bool wasCounting = countAllocations;
+                countAllocations       = true;
+                const size_t counted   = allocations;
+                Frame(scene, "W5.4 tooltip fade frame");
+                allocated += allocations - counted;
+                countAllocations = wasCounting;
+                if (measured && moving())
+                {
+                    const auto delta = work.Delta();
+                    std::cout << "  tooltip fade " << (show ? "in" : "out") << " @60 Hz, frame 3: " << delta.frame.paintRegionRects << " region rectangles, "
+                              << delta.frame.pixelsPainted << " pixels painted of " << uint64_t(kWidth) * kHeight << " (the tooltip's " << rectPixels
+                              << "), whole frames " << delta.frame.paintRegionFull << '\n';
+                    require(delta.frame.tooltipFadeTicks == 1u, "one fade tick per frame");
+                    require(delta.frame.paintRegionFull == 0u && delta.frame.paintRegionRects >= 1u, "a frame of the fade repaints a region, not the view");
+                    require(delta.frame.pixelsPainted == rectPixels, "the region is the tooltip's rectangle");
+                    const std::vector<uint8_t> after = ReadPrepared(scene, gpu);
+                    size_t outsideChanged = 0u, insideChanged = 0u;
+                    for (uint32_t y = 0u; y < kHeight; ++y)
+                        for (uint32_t x = 0u; x < kWidth; ++x)
+                        {
+                            const size_t at    = (size_t(y) * gpu.width + x) * 4u;
+                            const bool changed = ! std::equal(before.begin() + static_cast<std::ptrdiff_t>(at),
+                                                              before.begin() + static_cast<std::ptrdiff_t>(at + 4u),
+                                                              after.begin() + static_cast<std::ptrdiff_t>(at));
+                            const bool inside  = x >= rectPx.left && x < rectPx.right && y >= rectPx.top && y < rectPx.bottom;
+                            (inside ? insideChanged : outsideChanged) += changed ? 1u : 0u;
+                        }
+                    std::cout << "  tooltip fade " << (show ? "in" : "out") << " @60 Hz, frame 3: " << insideChanged << " pixels changed inside, "
+                              << outsideChanged << " outside\n";
+                    require(outsideChanged == 0u, "the view's pixels outside the tooltip are unchanged");
+                    require(insideChanged > 0u, "the tooltip's own pixels move with its opacity");
+                }
+                const uint64_t nowUs = DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs());
+                const float value    = moving() ? field->SampleAt(nowUs).value : reference.Target();
+                worst                = (std::max)(worst, std::fabs(value - reference.SampleAt(nowUs).value));
+                ++frames;
+            }
+            require(! moving(), "the fade lands and releases its block");
+            require(frames >= 2u, "the fade spans frames");
+            require(worst <= 1e-5f, "G14: every frame's opacity is where curve.fade puts it, whatever the rate");
+            const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+            const uint64_t ticks     = DxUi::Detail::Work().frame.tickCalls;
+            for (size_t step = 0u; step < 10u; ++step)
+            {
+                scene.clockMs += 16u;
+                Frame(scene, "W5.4 tooltip fade rest frame");
+            }
+            require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks && DxUi::Detail::Work().frame.tickCalls == ticks && requestsNothing(),
+                    "0 ticks and no request once the fade has landed");
+            std::cout << "  tooltip fade " << (show ? "in" : "out") << " @" << rate << " Hz: " << frames << " frames, |opacity - token| <= " << worst << '\n';
+        }
+    require(allocated == 0u, "0 allocations over the fades' frames");
+
+    // Reduced motion: the picture shows and goes at once, with no start and no tick.
+    SetReducedMotion(scene, true);
+    Settle(scene, 100u);
+    for (const bool show : {true, false})
+    {
+        probe.Clear();
+        const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+        Check(show ? host.SetTooltip(text, origin) : host.ClearTooltip(), "W5.4 tooltip fade: reduced-motion change");
+        require(fadeStarts(false) == 0u && fadeStarts(true) == 1u, "reduced motion: no start, one landing");
+        for (size_t step = 0u; step < 10u; ++step)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "W5.4 tooltip fade reduced frame");
+        }
+        require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks && requestsNothing(), "reduced motion: 0 ticks");
+    }
+    SetReducedMotion(scene, false);
+    Settle(scene, 100u);
+
+    // A view hidden while the picture fades lands it: nothing is ticked for it, and nothing is asked for once it is shown.
+    for (const bool show : {true, false})
+    {
+        Check(show ? host.SetTooltip(text, origin) : host.ClearTooltip(), "W5.4 tooltip fade: change before the hide");
+        require(host.DebugGetFrameScheduleWakeForTest().kind == 1u, "the fade asks for every frame");
+        View(scene).SetVisible(false);
+        View(scene).SetVisible(true);
+        require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "the hidden view landed the fade");
+        const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+        for (size_t step = 0u; step < 10u; ++step)
+        {
+            scene.clockMs += 16u;
+            Frame(scene, "W5.4 tooltip fade shown-again frame");
+        }
+        require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks, "no fade tick after the view hid");
+    }
+
+    DxUi::Detail::InstallMotionProbe(previous);
+    Check(held,
+          "W5.4: the tooltip's fade makes one curve.fade start per show and hide, follows its token at every rate, allocates nothing, "
+          "repaints its rectangle alone, rests untouched, lands at once under reduced motion and when the view is hidden");
+    std::cout << "PASS the tooltip fade on the embedded host\n";
+}
+
+// A tooltip that changes while its view presents nothing (hidden, or of no size) lands at the change, as on a window host
+// that presents no frame: nothing is asked for or ticked for it, and the first frame that shows the view again draws the
+// end state. The same in every motion mode and in High Contrast.
+inline void TestTooltipFadeLandsOnAViewNotShown(GraphicsFixture& gpu)
+{
+    constexpr Row kScene = {"Tooltip change on a view not shown", MotionToken::CurveFade, [](DxUi::Panel& parent) -> DxUi::Control* {
+        return parent.AddChild<DxUi::Button>(L"Under the tooltip");
+    }, None, [](Scene&, bool) {}};
+    Scene scene;
+    Build(scene, kScene, gpu);
+    scene.control->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+    DxUi::ControlHost& host = scene.port->Controls();
+    const D2D1_POINT_2F origin{20.0f, 4.0f};
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+
+    struct Mode
+    {
+        const char* name;
+        CatalogTheme theme;
+        bool reduced;
+        DxUi::MotionMode form;
+        bool noSize;
+    };
+    constexpr std::array kModes{Mode{"hidden", CatalogTheme::Light, false, DxUi::MotionMode::Remove, false},
+                                Mode{"of no size", CatalogTheme::Light, false, DxUi::MotionMode::Remove, true},
+                                Mode{"hidden, Reduce", CatalogTheme::Light, true, DxUi::MotionMode::Reduce, false},
+                                Mode{"hidden, Remove", CatalogTheme::Light, true, DxUi::MotionMode::Remove, false},
+                                Mode{"hidden, High Contrast", CatalogTheme::HighContrast, false, DxUi::MotionMode::Remove, false}};
+    struct Change
+    {
+        const char* name;
+        const wchar_t* text; // empty: the tooltip hides
+    };
+    constexpr std::array kChanges{Change{"show", L"Help"}, Change{"new text", L"Other help"}, Change{"hide", L""}};
+    for (const Mode& mode : kModes)
+    {
+        scene.theme = mode.theme;
+        SetReducedMotion(scene, mode.reduced, mode.form);
+        Settle(scene, 300u);
+        for (const Change& change : kChanges)
+        {
+            const auto require = [&](bool condition, const char* what)
+            {
+                if (! condition)
+                {
+                    std::cout << "  tooltip " << change.name << " on a view " << mode.name << ": " << what << '\n';
+                    held = false;
+                }
+            };
+            if (mode.noSize)
+                Hr(View(scene).Prepare(0u, 0u), "W5.4 tooltip: the view loses its size");
+            else
+                View(scene).SetVisible(false);
+            probe.Clear();
+            const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+            const uint64_t ticks     = DxUi::Detail::Work().frame.tickCalls;
+            Check(*change.text ? host.SetTooltip(change.text, origin) : host.ClearTooltip(), "W5.4 tooltip: the change while not shown");
+            require(host.HasTooltip() == (*change.text != L'\0'), "the state changes at once");
+            size_t started = 0u;
+            size_t landed  = 0u;
+            for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+                if (probe.starts[index].token == MotionToken::CurveFade)
+                    ++(probe.starts[index].landed ? landed : started);
+            require(started == 0u, "no fade starts");
+            // New text while the tooltip shows moves nothing, on any view (it replaces the old text at the opacity shown), so
+            // it records no landing; the show and the hide record one each.
+            const bool newText = std::string_view(change.name) == "new text";
+            require(landed == (newText ? 0u : 1u), "the show and the hide land once, new text has nothing to land");
+            require(View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "nothing is asked for while not shown");
+            require(host.DebugGetFrameScheduleWakeForTest().kind == 0u, "nothing is held for the show");
+            require(DxUi::Detail::Work().frame.tickCalls == ticks, "nothing is ticked while not shown");
+
+            if (! mode.noSize)
+                View(scene).SetVisible(true);
+            scene.clockMs += 16u;
+            Frame(scene, "W5.4 tooltip: first frame shown again");
+            const std::vector<uint8_t> first = ReadPrepared(scene, gpu);
+            require(View(scene).GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::None, "nothing is asked for once shown again");
+            Settle(scene, 300u);
+            require(first == ReadPrepared(scene, gpu), "the first frame shown again draws the end state");
+            require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks, "no fade tick follows");
+        }
+    }
+    DxUi::Detail::InstallMotionProbe(previous);
+    Check(held, "W5.4: a tooltip that changes on a view not shown lands at the change");
+    std::cout << "PASS a tooltip change on a view not shown lands at once\n";
+}
+
+// A tooltip whose fade is moving when its view loses its size (a preparation of no size) lands at that call, as when the view
+// is hidden: the block is released there (a hide's leaving picture with it), nothing is asked for or ticked while the view
+// has no size, and the first frame at a real size draws the end state. A tooltip still waiting to show is kept: a view of no
+// size is paused, where a hidden one drops it (Embedded.Tests.AnimationRequest.h proves both for a show with no fade).
+inline void TestTooltipFadeLandsWhenAViewLosesItsSize(GraphicsFixture& gpu)
+{
+    constexpr Row kScene = {"Tooltip fade on a view that loses its size", MotionToken::CurveFade, [](DxUi::Panel& parent) -> DxUi::Control* {
+        return parent.AddChild<DxUi::Button>(L"Under the tooltip");
+    }, None, [](Scene&, bool) {}};
+    Scene scene;
+    Build(scene, kScene, gpu);
+    scene.control->SetBounds(D2D1::RectF(0.0f, 0.0f, static_cast<float>(kWidth), static_cast<float>(kHeight)));
+    Settle(scene, 300u);
+    DxUi::ControlHost& host = scene.port->Controls();
+    host.DebugSetTooltipHoverTimeForTest(400u);
+    const D2D1_POINT_2F origin{20.0f, 4.0f};
+    using Request = DxUi::EmbeddedAnimationRequest::Kind;
+    DxUi::Detail::MotionProbe probe;
+    DxUi::Detail::MotionProbe* const previous = DxUi::Detail::InstallMotionProbe(&probe);
+    bool held                                 = true;
+    // The fade starts the probe recorded: those whose block still holds a value, and those whose block was released (landed).
+    const auto fades = [&probe](bool released) noexcept
+    {
+        size_t found = 0u;
+        for (size_t index = 0u; index < (std::min)(probe.count, DxUi::Detail::MotionProbe::kCapacity); ++index)
+            found += probe.starts[index].token == MotionToken::CurveFade && ! probe.starts[index].landed && (probe.starts[index].field == nullptr) == released
+                         ? 1u
+                         : 0u;
+        return found;
+    };
+    const auto loseSize = [&]() { Hr(View(scene).Prepare(0u, 0u), "W5.4 tooltip: the view loses its size"); };
+
+    // What a view of no size keeps with no tooltip at all: the leaving picture's layout is measured against it.
+    loseSize();
+    const uint64_t layoutsWithoutTooltip = View(scene).GetStatistics().retainedTextLayouts;
+    Settle(scene, 100u);
+
+    enum class Case : uint8_t
+    {
+        Show,
+        Hide,
+        HideWithAShowWaiting
+    };
+    for (const Case change : {Case::Show, Case::Hide, Case::HideWithAShowWaiting})
+    {
+        const bool waiting     = change == Case::HideWithAShowWaiting;
+        const char* const name = change == Case::Show ? "show" : waiting ? "hide with a show waiting" : "hide";
+        const auto require     = [&](bool condition, const char* what)
+        {
+            if (! condition)
+            {
+                std::cout << "  tooltip " << name << " moving when the view loses its size: " << what << '\n';
+                held = false;
+            }
+        };
+        if (waiting)
+        {
+            Check(host.SetTooltip(L"Help", origin), "W5.4 tooltip: shown before the hide");
+            Settle(scene, 300u);
+        }
+        probe.Clear();
+        Check(change == Case::Show ? host.SetTooltip(L"Help", origin) : host.ClearTooltip(), "W5.4 tooltip: the change at a real size");
+        if (waiting)
+            Check(host.SetTooltipDelayed(L"Next help", origin), "W5.4 tooltip: the next one waits to show");
+        Settle(scene, 48u);
+        // The fade is moving: its block is alive, its opacity is between its ends, and the schedule asks for every frame.
+        const auto* const field = probe.count != 0u ? static_cast<const DxUi::Detail::MotionValue*>(probe.starts[0].field) : nullptr;
+        const float opacity     = field ? field->SampleAt(DxUi::Detail::AnimationClockUs(host.GetAnimationTickMs())).value : -1.0f;
+        require(fades(false) == 1u && opacity > 0.0f && opacity < 1.0f && host.DebugGetFrameScheduleWakeForTest().kind == 1u, "the fade is moving before it");
+        require(View(scene).GetAnimationRequest().kind == Request::Continuous, "the application was asked for every frame");
+
+        const uint64_t fadeTicks = DxUi::Detail::Work().frame.tooltipFadeTicks;
+        const uint64_t ticks     = DxUi::Detail::Work().frame.tickCalls;
+        const uint64_t dropped   = DxUi::Detail::Work().frame.tooltipShowsDropped;
+        loseSize();
+        require(fades(false) == 0u && fades(true) == 1u && probe.count == 1u, "the fade lands at the call, once, and no other starts");
+        require(host.HasTooltip() == (change == Case::Show), "the state is the one the change made");
+        if (change != Case::Show)
+            require(View(scene).GetStatistics().retainedTextLayouts == layoutsWithoutTooltip, "the leaving picture is released at the call");
+        // Kinds: 0 none, 1 every frame, 2 a deadline (the waiting show's, held while the view has no size).
+        const uint8_t restKind = waiting ? 2u : 0u;
+        require(host.DebugGetFrameScheduleWakeForTest().kind == restKind, "the schedule holds nothing for the fade");
+        for (size_t step = 0u; step < 3u; ++step)
+        {
+            scene.clockMs += 16u;
+            require(View(scene).GetAnimationRequest().kind == Request::None && View(scene).AdvanceAnimation(scene.clockMs).kind == Request::None,
+                    "nothing is asked for while the view has no size");
+            loseSize();
+        }
+        require(probe.count == 1u && fades(true) == 1u, "a later preparation of no size lands nothing");
+        require(DxUi::Detail::Work().frame.tickCalls == ticks, "nothing is ticked while the view has no size");
+        require(DxUi::Detail::Work().frame.tooltipShowsDropped == dropped && (host.DebugGetPendingTooltipText() == L"Next help") == waiting,
+                "a tooltip waiting to show is kept");
+
+        scene.clockMs += 16u;
+        Frame(scene, "W5.4 tooltip: first frame at a real size");
+        const std::vector<uint8_t> first = ReadPrepared(scene, gpu);
+        require(View(scene).GetAnimationRequest().kind == (waiting ? Request::Deadline : Request::None), "no frame is asked for at a real size");
+        Settle(scene, 200u); // less than the waiting show's delay
+        require(first == ReadPrepared(scene, gpu), "the first frame at a real size draws the end state");
+        require(DxUi::Detail::Work().frame.tooltipFadeTicks == fadeTicks, "no fade tick follows");
+        if (waiting)
+        {
+            Settle(scene, 700u);
+            require(host.GetTooltipText() == L"Next help", "the waiting tooltip shows once its delay has passed at a real size");
+            static_cast<void>(host.ClearTooltip());
+            Settle(scene, 300u);
+        }
+    }
+
+    // The application last heard "every frame", and does not read the request while the view has no size: a later deadline,
+    // sooner than the nothing that is left, still wakes it.
+    Check(host.SetTooltip(L"Help", origin), "W5.4 tooltip: a show before the size is lost unread");
+    Settle(scene, 48u);
+    loseSize();
+    Frame(scene, "W5.4 tooltip: a frame at a real size, its request unread");
+    const bool clean = ! View(scene).NeedsPreparation();
+    Check(host.BeginTooltipHideDelay(1'000u), "W5.4 tooltip: a hide deadline from rest");
+    if (! clean || ! View(scene).NeedsPreparation())
+    {
+        std::cout << "  tooltip fade landed by a lost size: a later deadline does not wake the application (clean before it " << clean << ")\n";
+        held = false;
+    }
+
+    host.DebugSetTooltipHoverTimeForTest(std::nullopt);
+    DxUi::Detail::InstallMotionProbe(previous);
+    Check(held, "W5.4: a tooltip's fade that moves when an embedded view loses its size lands at that call");
+    std::cout << "PASS a tooltip fade lands when the view loses its size\n";
 }
 } // namespace ControlMotionCatalog

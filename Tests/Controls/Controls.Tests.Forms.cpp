@@ -1053,7 +1053,7 @@ void TestFormsNativePreparationAndFactoryCoverage()
         RequireSucceeded(CreateControl(kind, control), "factory constructs each intrinsic container");
         Require(control != nullptr, "catalogued intrinsic control owns a concrete instance");
     }
-    Require(GetControlCatalog().size() == 35, "the catalog includes the opt-in controls and retained rich-text preview");
+    Require(GetControlCatalog().size() == 36, "the catalog includes the opt-in controls, the retained rich-text preview and the Expander");
 }
 } // namespace
 

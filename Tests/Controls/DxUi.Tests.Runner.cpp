@@ -1029,6 +1029,7 @@ int wmain(int argc, wchar_t** argv)
 {
     // W9.5: process entry for the heap retention child, before any DxUi call of the runner.
     CaptureHeapRetentionProcessEntry();
+    DxUi::Diagnostics::paintBoundsMark.store(false); // controls laid out tiny on purpose, and pictures compared
     DxUiTestFailureReports::RouteAwayFromDialogs();
     // Tests drive their windows with UpdateWindow and SendMessage and seldom run a message loop. After five seconds
     // without one, Windows would mark such a window hung and ghost it, after which its invalidations leave no update

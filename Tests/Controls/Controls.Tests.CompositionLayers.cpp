@@ -315,6 +315,9 @@ struct OracleCounts final
     size_t alphaPartial  = 0u;
     uint32_t largest     = 0u; // the largest difference in one channel
     size_t partialPixels = 0u; // pixels of the layer with an alpha strictly between 0 and 255
+    // The opaque layer pixel that differs most (view pixels; -1 when none differs) and its largest difference in one channel.
+    POINT worstOpaque{-1, -1};
+    uint32_t largestOpaque = 0u;
 };
 
 [[nodiscard]] OracleCounts CompareByLayerAlpha(const WindowHostBitmapCapture& composed,
@@ -344,7 +347,14 @@ struct OracleCounts final
             if (alpha == 0u)
                 ++counts.alphaZero;
             else if (alpha == 255u)
+            {
                 ++counts.alphaOpaque;
+                if (largest > counts.largestOpaque)
+                {
+                    counts.largestOpaque = largest;
+                    counts.worstOpaque   = POINT{static_cast<LONG>(x), static_cast<LONG>(y)};
+                }
+            }
             else
                 ++counts.alphaPartial;
         }
@@ -476,11 +486,14 @@ void TestCompositionLayerPromotesAPopupChildOnWarp()
         PumpFrames(window);
         const auto demoted = Layers(host);
         Require(demoted.layers.empty(), "no layer after the demotion");
-        Require(
-            demoted.layersObject && demoted.bytes == 0u && demoted.peakBytes == layer.bytes,
-            std::format(
-                "after the demotion the layers hold 0 B now ({} B) and the layer's {} B at their peak ({} B)", demoted.bytes, layer.bytes, demoted.peakBytes)
-                .c_str());
+        // Review L4: the layers object is freed once the removal is committed; Describe keeps its peak.
+        Require(! demoted.layersObject && demoted.bytes == 0u && demoted.peakBytes == layer.bytes,
+                std::format("after the demotion the layers object is freed ({}), holds 0 B now ({} B) and the layer's {} B at its peak ({} B)",
+                            demoted.layersObject ? "kept" : "freed",
+                            demoted.bytes,
+                            layer.bytes,
+                            demoted.peakBytes)
+                    .c_str());
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives after the demotion");
         Require(DifferingPixels(Capture(window, "the main surface renders after the demotion"), whole) == 0u, "the demoted card is back in the main surface");
     });
@@ -1503,8 +1516,9 @@ void Observe(const DxUi::ControlHost& host, const Card& card, ScreenModel& model
     }
     model.releaseCommits = releaseCommits;
     model.mainWhole      = wholeInMain || (model.mainWhole && ! diverted);
-    if (layers.layersObject && (! model.layersObject || layers.commits != model.commits))
-        model.shown = layers.layersObject && layers.commits != 0u ? layers.shownVisuals : model.shown;
+    // Review L4: a layers object freed idle keeps its commits (Describe), its last commit having left no layer visual shown.
+    if ((layers.layersObject || layers.commits != 0u) && (! model.layersObject || layers.commits != model.commits))
+        model.shown = layers.commits != 0u ? layers.shownVisuals : model.shown;
     model.commits      = layers.commits;
     model.layersObject = layers.layersObject;
     std::cerr << std::format("    [W5.9] {}: main {} the card{}{}, layer painted {}, shown layers {} at the present and {} after the commit\n",
@@ -1579,11 +1593,18 @@ void TestCompositionLayerRemovalWaitsForAWholeMainFrameOnWarp()
             std::unique_ptr<DxUi::Control> card = scene.popup->TakeChild(0u);
             Require(card.get() == scene.card, "the card is taken out of its PopupLayer");
             pages->SetPage(std::move(card));
+            // A plain re-parent: the page host was empty and runs no transition, so the layer leaves because its
+            // owner is no longer a PopupLayer's child, not through the page transition's refusal.
+            Require(! pages->HasActiveTransition(), "the move into the page host runs no page transition");
             Observe(host, *scene.card, model, "the move into the page host");
             StepObserved(*window, *scene.card, model, "after the move");
             if (! Layers(host).layers.empty() || ! model.mainWhole)
                 model.failures +=
                     std::format("{}after the move: the layer did not end with the card whole in the main surface", model.failures.empty() ? "" : "; ");
+            if (Layers(host).lastRefusal != DxUi::Detail::LayerRefusalForTest::None)
+                model.failures += std::format("{}after the move: a refusal ran ({}), not the plain re-parent path",
+                                              model.failures.empty() ? "" : "; ",
+                                              static_cast<int>(Layers(host).lastRefusal));
             failures += (failures.empty() || model.failures.empty() ? "" : "; ") + model.failures;
             window.reset();
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
@@ -1898,10 +1919,12 @@ namespace
     const OracleCounts counts = CompareByLayerAlpha(composed, reference, layers.layers.front());
     if (counts.alphaZero == 0u && counts.alphaOpaque == 0u)
         return {};
-    return std::format("{}: {} pixels outside the layer and {} opaque layer pixels differ from the main surface alone, largest {} levels (layer {})",
+    return std::format("{}: {} pixels outside the layer and {} opaque layer pixels differ from the main surface alone, the opaque ones by up to {} levels, any "
+                       "by up to {} (layer {})",
                        what,
                        counts.alphaZero,
                        counts.alphaOpaque,
+                       counts.largestOpaque,
                        counts.largest,
                        layers.layers.front().promoted ? "promoted" : (layers.layers.front().demoting ? "demoting" : "promoting"));
 }
@@ -2287,31 +2310,266 @@ void TestCompositionLayerLeavesAPageInTransitionOnWarp()
             Place(*window, 96u);
             ScreenModel model = PromoteObserved(*window, *scene.card);
             static_cast<void>(model);
+            // The transition asked halfway (slid and faded) from its first frame: every frame from SetPage on, the composed
+            // picture against the same scene with layers off. The progress stays at the transition's start (where the outgoing
+            // page is at rest, as the layer shows it) until no layer is left under the pages.
             scene.pages->SetPage(std::make_unique<DxUi::Panel>());
             Require(scene.pages->HasActiveTransition(), "page B's transition is in flight");
-            // The transition held at its start (the outgoing page at rest), then moved halfway (slid and faded).
+            scene.pages->DebugFreezeTransitionProgress(0.5f);
             std::string found;
             bool sawDemoting    = false;
             int framesWithLayer = 0;
-            scene.pages->DebugFreezeTransitionProgress(0.0f);
-            host.Invalidate();
-            StepShownOnce(*window, std::format("{}, at its start", name).c_str(), found, sawDemoting, framesWithLayer);
-            scene.pages->DebugFreezeTransitionProgress(0.5f);
-            host.Invalidate();
-            StepShownOnce(*window, std::format("{}, halfway", name).c_str(), found, sawDemoting, framesWithLayer);
+            int framesTwice     = 0;
+            for (int frame = 0; frame < 24 && (! Layers(host).layers.empty() || GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE ||
+                                               host.DebugGetFramePacerStateForTest().deferred);
+                 ++frame)
+            {
+                Step(*window);
+                const auto layers = Layers(host);
+                if (! layers.layers.empty())
+                {
+                    ++framesWithLayer;
+                    sawDemoting = sawDemoting || layers.layers.front().demoting;
+                }
+                const std::string twice = CardShownOnce(*window, std::format("{} frame {}", name, frame));
+                std::cerr << std::format("    [W5.9] {} frame {}: {} layer(s){}{}\n",
+                                         name,
+                                         frame,
+                                         layers.layers.size(),
+                                         layers.layers.empty() ? "" : (layers.layers.front().demoting ? " (demoting)" : ""),
+                                         twice.empty() ? ", the card shown once" : std::format(", the card shown twice: {}", twice));
+                if (! twice.empty())
+                    ++framesTwice;
+            }
+            if (framesTwice != 0)
+                found += std::format("{}{} frame(s) show the card both in its layer and in the page", found.empty() ? "" : "; ", framesTwice);
             if (! Layers(host).layers.empty())
                 found += std::format("{}the layer still holds the card during the transition", found.empty() ? "" : "; ");
             else if (! sawDemoting)
                 found += std::format("{}the layer went without a demotion through the protocol", found.empty() ? "" : "; ");
             if (Layers(host).lastRefusal != DxUi::Detail::LayerRefusalForTest::PageTransition)
                 found += std::format("{}Describe does not name the page transition", found.empty() ? "" : "; ");
-            std::cerr << std::format("    [W5.9] {}: the layer was there in {} frame(s) of the transition\n", name, framesWithLayer);
+            // Once the layer is gone the transition is drawn where it was asked (halfway), not held at its start.
+            const WindowHostBitmapCapture halfway = Capture(*window, "the transition halfway renders");
+            scene.pages->DebugFreezeTransitionProgress(0.0f);
+            const WindowHostBitmapCapture start = Capture(*window, "the transition at its start renders");
+            if (DifferingPixels(halfway, start) == 0u)
+                found += std::format("{}the transition is still held at its start once the layer is gone", found.empty() ? "" : "; ");
+            std::cerr << std::format("    [W5.9] {}: the layer was there in {} frame(s) of the transition (its start held so long), {} frame(s) "
+                                     "showed the card twice\n",
+                                     name,
+                                     framesWithLayer,
+                                     framesTwice);
             if (! found.empty())
                 failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", name, found);
             window.reset();
             Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         }
         Require(failures.empty(), std::format("a layer holds a card whose page is in a transition: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerRefusesTheOwnersRenderEffectsOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        enum class Effect : uint8_t
+        {
+            Scale,
+            Rotation,
+            Opacity,
+            Clip,
+            Offset,
+        };
+        const std::pair<Effect, const char*> effects[] = {{Effect::Scale, "its own scale"},
+                                                          {Effect::Rotation, "its own rotation"},
+                                                          {Effect::Opacity, "its own opacity"},
+                                                          {Effect::Clip, "its own clip"},
+                                                          {Effect::Offset, "its own render offset"}};
+        const auto apply                               = [](Card& card, Effect effect)
+        {
+            switch (effect)
+            {
+                case Effect::Scale: card.SetRenderTransform(D2D1::Matrix3x2F::Scale(1.05f, 1.05f)); break;
+                case Effect::Rotation: card.SetRenderTransform(D2D1::Matrix3x2F::Rotation(4.0f)); break;
+                case Effect::Opacity: card.SetOpacity(0.6f); break;
+                case Effect::Clip: card.SetClip(D2D1::RectF(10.0f, 10.0f, 120.0f, 60.0f)); break;
+                case Effect::Offset: card.SetRenderTransform(D2D1::Matrix3x2F::Translation(6.0f, 4.0f)); break;
+            }
+        };
+        std::string failures;
+        for (const auto& [effect, name] : effects)
+        {
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            const Scene scene      = BuildScene(host);
+            Place(*window, 96u);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card is promoted before its effect");
+            // (a) a promoted card that takes an effect of its own leaves, every frame judged against the scene with layers off.
+            apply(*scene.card, effect);
+            std::string found;
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            // The frames the layer leaves in: the composed read with the visual repainted under the effect (the mirror) and the same
+            // frame with the visual keeping the picture it showed before the effect (its record then over this frame's main surface),
+            // each against the main surface alone.
+            const DxUi::Detail::CompositionLayerForTest before = Layers(host).layers.front();
+            for (int frame = 0; frame < 16 && (GetUpdateRect(window->Hwnd(), nullptr, FALSE) != FALSE || host.DebugGetFramePacerStateForTest().deferred);
+                 ++frame)
+            {
+                Step(*window);
+                const auto layers = Layers(host);
+                if (layers.layers.empty())
+                    continue;
+                ++framesWithLayer;
+                sawDemoting = sawDemoting || layers.layers.front().demoting;
+                WindowHostBitmapCapture composed;
+                Require(DxUi::Detail::DebugCaptureComposedForTest(host, composed), "the composed read renders");
+                const WindowHostBitmapCapture main = Capture(*window, "the main surface renders");
+                DxUi::Detail::DebugSetLayersEnabledForTest(false);
+                const WindowHostBitmapCapture reference = Capture(*window, "the frame with layers off renders");
+                DxUi::Detail::DebugSetLayersEnabledForTest(true);
+                const auto& mirror          = layers.layers.front();
+                const OracleCounts mirrored = CompareByLayerAlpha(composed, reference, mirror);
+                const OracleCounts kept     = CompareByLayerAlpha(ComposeOver(main, before), reference, before);
+                if (mirrored.worstOpaque.x >= 0)
+                {
+                    // The pixel: the layer's record (premultiplied BGRA), the main surface and the main surface alone (layers off).
+                    const auto bgra = [](const WindowHostBitmapCapture& image, LONG x, LONG y)
+                    {
+                        const uint8_t* pixel = image.bgraPixels.data() + ((static_cast<size_t>(y) * image.widthPx) + static_cast<size_t>(x)) * 4u;
+                        return std::format("{:02X}{:02X}{:02X}/{:02X}", pixel[2], pixel[1], pixel[0], pixel[3]);
+                    };
+                    std::cerr << std::format("    [W5.9] {} frame {}: at ({}, {}) the layer's record {} over the main surface {}, the main surface alone {}\n",
+                                             name,
+                                             frame,
+                                             mirrored.worstOpaque.x,
+                                             mirrored.worstOpaque.y,
+                                             bgra(mirror.record, mirrored.worstOpaque.x - mirror.originPx.x, mirrored.worstOpaque.y - mirror.originPx.y),
+                                             bgra(main, mirrored.worstOpaque.x, mirrored.worstOpaque.y),
+                                             bgra(reference, mirrored.worstOpaque.x, mirrored.worstOpaque.y));
+                }
+                // The mirror is kept (round 2e): its error is the smaller in every effect. On 21 December 2026 it was 1 opaque pixel 7
+                // levels off, the scale's (the left border where the bottom corner's arc begins: covered whole on the layer, not quite
+                // on the main surface), and none for the four others, against 448 to 522 opaque pixels with the picture kept. That pixel
+                // is beyond K1. The larger differences printed (45 to 51 levels) are at partly transparent pixels, not judged in a frame
+                // where the main surface holds the card too (CardShownOnce).
+                constexpr uint32_t kLargestOpaque = 8u;
+                if (mirrored.alphaZero != 0u || mirrored.alphaOpaque > 1u || mirrored.largestOpaque > kLargestOpaque ||
+                    mirrored.alphaOpaque >= kept.alphaOpaque)
+                    found += std::format("{}frame {} while the layer leaves: the mirror differs at {} pixels outside it and {} opaque ones by up to {} "
+                                         "levels (the kept picture at {} opaque ones)",
+                                         found.empty() ? "" : "; ",
+                                         frame,
+                                         mirrored.alphaZero,
+                                         mirrored.alphaOpaque,
+                                         mirrored.largestOpaque,
+                                         kept.alphaOpaque);
+                std::cerr << std::format("    [W5.9] {} frame {}: mirror {} outside / {} opaque, largest {} (opaque {} at ({}, {}), layer at ({}, {}) {}x{}); "
+                                         "kept picture {} outside / {} opaque, largest {}\n",
+                                         name,
+                                         frame,
+                                         mirrored.alphaZero,
+                                         mirrored.alphaOpaque,
+                                         mirrored.largest,
+                                         mirrored.largestOpaque,
+                                         mirrored.worstOpaque.x,
+                                         mirrored.worstOpaque.y,
+                                         layers.layers.front().originPx.x,
+                                         layers.layers.front().originPx.y,
+                                         layers.layers.front().sizePx.cx,
+                                         layers.layers.front().sizePx.cy,
+                                         kept.alphaZero,
+                                         kept.alphaOpaque,
+                                         kept.largest);
+            }
+            if (! Layers(host).layers.empty())
+                found += std::format("{}a layer still holds the card with {}", found.empty() ? "" : "; ", name);
+            else if (! sawDemoting)
+                found += std::format("{}the layer went without a demotion through the protocol", found.empty() ? "" : "; ");
+            if (Layers(host).lastRefusal != DxUi::Detail::LayerRefusalForTest::OwnerEffects)
+                found += std::format("{}Describe does not name the owner's own render effects", found.empty() ? "" : "; ");
+            // (b) the card with its effect is not promoted.
+            static_cast<void>(DxUi::Detail::DebugPromoteForTest(host, *scene.card));
+            PumpFrames(*window);
+            if (! Layers(host).layers.empty())
+                found += std::format("{}a card with {} is promoted", found.empty() ? "" : "; ", name);
+            if (! ComposedWithinK1(*window, "the composed read renders"))
+                found += std::format("{}at rest the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ");
+            std::cerr << std::format("    [W5.9] {}: the layer was there in {} frame(s)\n", name, framesWithLayer);
+            if (! found.empty())
+                failures += std::format("{}{}: {}", failures.empty() ? "" : "; ", name, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer holds a card with render effects of its own: {}", failures).c_str());
+    });
+}
+
+void TestCompositionLayerMirrorsUnderTheDeviceScaleStateOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        std::string failures;
+        for (const UINT dpi : {120u, 144u})
+        {
+            // A promoted card whose ancestor then takes a pure translation (W5.13's device-scale state at these scales): every
+            // frame until the layer is gone is judged against the scene with layers off.
+            auto window            = CompositionWindow();
+            DxUi::WindowHost& host = window->Host();
+            auto root              = std::make_unique<DxUi::Panel>();
+            auto* stripes          = root->AddChild<Stripes>();
+            Require(stripes != nullptr, "the stripes are added");
+            stripes->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* holder = root->AddChild<DxUi::Panel>();
+            Require(holder != nullptr, "the ancestor is added");
+            holder->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            auto* popup = holder->AddChild<DxUi::PopupLayer>();
+            Require(popup != nullptr, "the popup layer is added");
+            popup->SetBounds(D2D1::RectF(0.0f, 0.0f, kViewWidthDip, kViewHeightDip));
+            Card* card = popup->AddChild<Card>(false);
+            Require(card != nullptr, "the card is added");
+            card->SetBounds(kCardDip);
+            auto* label = card->AddChild<DxUi::Label>(L"Layer text 0123 gq");
+            Require(label != nullptr, "the card's label is added");
+            label->SetBounds(D2D1::RectF(kCardDip.left + 12.0f, kCardDip.top + 30.0f, kCardDip.right - 12.0f, kCardDip.top + 54.0f));
+            host.SetRoot(std::move(root));
+            Place(*window, dpi);
+            Require(DxUi::Detail::DebugPromoteForTest(host, *card), "the card's promotion is asked");
+            PumpFrames(*window);
+            Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card is promoted before the translation");
+            holder->SetRenderTransform(D2D1::Matrix3x2F::Translation(4.0f, 4.0f));
+            std::string found;
+            bool sawDemoting    = false;
+            int framesWithLayer = 0;
+            StepShownOnce(*window, std::format("the translation at {} DPI", dpi).c_str(), found, sawDemoting, framesWithLayer);
+            if (! Layers(host).layers.empty())
+                found += std::format("{}a layer still holds the card under the device-scale state", found.empty() ? "" : "; ");
+            std::cerr << std::format("    [W5.9] {} DPI: the layer was there in {} frame(s)\n", dpi, framesWithLayer);
+            if (! found.empty())
+                failures += std::format("{}{} DPI: {}", failures.empty() ? "" : "; ", dpi, found);
+            window.reset();
+            Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        }
+        Require(failures.empty(), std::format("a layer leaving under the device-scale state: {}", failures).c_str());
     });
 }
 
@@ -3158,6 +3416,11 @@ void TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp()
         bool sawDemoting    = false;
         int framesWithLayer = 0;
         StepShownOnce(*window, "the promotion under the default rule", found, sawDemoting, framesWithLayer);
+        // The composed picture was judged at every frame (the card shown once, never missing), the promotion's frame and the frame
+        // that took the card out of the main surface among them.
+        if (framesWithLayer < 2)
+            found += std::format(
+                "{}only {} frame(s) with the layer were judged, not the promotion's and the take-out's", found.empty() ? "" : "; ", framesWithLayer);
         const auto layers = Layers(host);
         Require(layers.layers.size() == 1u && layers.layers.front().promoted && layers.layers.front().promotionMicroseconds > 0.0,
                 "the promotion completes and is measured");
@@ -3172,6 +3435,131 @@ void TestCompositionLayerPromotionLeavesAtTheNextFrameWithoutWaitingOnWarp()
         window.reset();
         Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
         Require(found.empty(), std::format("a promotion under the default rule waits or is late: {}", found).c_str());
+    });
+}
+
+void TestCompositionLayerFreesTheIdleLayersObjectOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto recordsOff  = wil::scope_exit([]() noexcept { DxUi::Detail::DebugSetLayerRecordsForTest(false); });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        Place(*window, 96u);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+        PumpFrames(*window);
+        const auto promoted = Layers(host);
+        Require(promoted.layersObject && promoted.layers.size() == 1u && promoted.layers.front().promoted, "the card is promoted");
+        // The demotion runs until its visual's removal is committed: from there no layer, removal or commit is left waiting, and
+        // the layers object goes (every Divert and DivertOverlay is back to the host's one null test).
+        Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card's layer is demoted");
+        PumpFrames(*window);
+        std::string found;
+        const auto idle = Layers(host);
+        Require(idle.layers.empty() && DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer after the demotion");
+        std::cerr << std::format("    [W5.9] after the demotion: layers object {}, {} commit(s), peak {} B, last refusal {}\n",
+                                 idle.layersObject ? "kept" : "freed",
+                                 idle.commits,
+                                 idle.peakBytes,
+                                 static_cast<int>(idle.lastRefusal));
+        if (idle.layersObject)
+            found += "the layers object outlives its last layer after its removal is committed";
+        // What tests read after the fact stays readable (Describe keeps the freed object's figures for this host).
+        if (idle.commits <= promoted.commits || idle.peakBytes != promoted.peakBytes)
+            found += std::format("{}Describe lost the figures of the freed layers object ({} commits, peak {} B; {} and {} B before)",
+                                 found.empty() ? "" : "; ",
+                                 idle.commits,
+                                 idle.peakBytes,
+                                 promoted.commits,
+                                 promoted.peakBytes);
+        // A frame of the host without layers commits nothing of them and makes no layers object.
+        scene.label->SetText(L"Layer text 4567 gq");
+        PumpFrames(*window);
+        if (Layers(host).layersObject || Layers(host).commits != idle.commits)
+            found += std::format("{}a frame without layers made a layers object or committed", found.empty() ? "" : "; ");
+        // A new promotion makes the object again and shows the card from its layer.
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's second promotion is asked");
+        PumpFrames(*window);
+        const auto again = Layers(host);
+        if (! again.layersObject || again.layers.size() != 1u || ! again.layers.front().promoted || again.commits <= idle.commits)
+            found += std::format("{}the second promotion did not complete", found.empty() ? "" : "; ");
+        if (! ComposedWithinK1(*window, "the composed read renders after the second promotion"))
+            found += std::format("{}after the second promotion the composed read is beyond K1 of the main surface alone", found.empty() ? "" : "; ");
+        window.reset();
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        Require(found.empty(), std::format("the idle layers object: {}", found).c_str());
+    });
+}
+
+void TestCompositionLayerCountsEverySurfaceAliveOnWarp()
+{
+    if (! DxUi::TestSupport::HasInteractiveWindowStation())
+    {
+        SkipDxUiTest("a composition window needs an interactive desktop compositor");
+        return;
+    }
+    RunOnFixtureThread([]
+    {
+        const DxUi::TestSupport::ScopedPerMonitorV2Awareness awareness;
+        Require(awareness.Applied(), "the layer window is per-monitor DPI aware");
+        const auto disarm      = wil::scope_exit([]() noexcept
+        {
+            DxUi::Detail::DebugSetLayerRecordsForTest(false);
+            DxUi::Detail::DebugFailNextLayerCommitForTest(S_OK);
+        });
+        auto window            = CompositionWindow();
+        DxUi::WindowHost& host = window->Host();
+        const Scene scene      = BuildScene(host);
+        Place(*window, 96u);
+        Require(DxUi::Detail::DebugPromoteForTest(host, *scene.card), "the card's promotion is asked");
+        PumpFrames(*window);
+        const auto promoted = Layers(host);
+        Require(promoted.layers.size() == 1u && promoted.layers.front().promoted, "the card is promoted");
+        const uint64_t first = promoted.layers.front().bytes;
+        std::string found;
+        // (a) The card grows: its repaint makes a new surface, and the surface shown until then stays the visual's content (alive)
+        // until the commit that shows the new one.
+        scene.card->SetBounds(D2D1::RectF(kCardDip.left, kCardDip.top, kCardDip.right + 24.0f, kCardDip.bottom + 16.0f));
+        PumpFrames(*window);
+        const auto grown = Layers(host);
+        Require(grown.layers.size() == 1u && grown.layers.front().bytes != first, "the grown card's layer has a new surface");
+        const uint64_t second = grown.layers.front().bytes;
+        std::cerr << std::format(
+            "    [W5.9] the repaint at a new size: surfaces of {} B then {} B; held {} B, peak {} B\n", first, second, grown.bytes, grown.peakBytes);
+        if (grown.bytes != second)
+            found += std::format("after the repaint the layers hold {} B, not the shown surface's {} B", grown.bytes, second);
+        if (grown.peakBytes < first + second)
+            found += std::format(
+                "{}the peak {} B misses the two surfaces alive at the repaint ({} B + {} B)", found.empty() ? "" : "; ", grown.peakBytes, first, second);
+        // (b) The demotion: the visual's removal waits for a commit, its surface alive until then (here the commit fails once).
+        Require(DxUi::Detail::DebugDemoteForTest(host, *scene.card), "the card's layer is demoted");
+        Step(*window); // the main surface paints the card whole again
+        Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().demoting, "the layer is demoting after the demotion's first frame");
+        DxUi::Detail::DebugFailNextLayerCommitForTest(E_FAIL);
+        Step(*window); // the visual's removal, its commit failing
+        const auto removing = Layers(host);
+        Require(removing.layers.empty(), "the layer is removed in the demotion's second frame");
+        std::cerr << std::format("    [W5.9] the removal not yet committed: held {} B ({} failed commit(s))\n", removing.bytes, removing.failedCommits);
+        if (removing.bytes != second)
+            found += std::format("{}while the removal waits for a commit the layers hold {} B, not the removed visual's {} B",
+                                 found.empty() ? "" : "; ",
+                                 removing.bytes,
+                                 second);
+        DxUi::Detail::DebugFailNextLayerCommitForTest(S_OK);
+        PumpFrames(*window); // the retried commit
+        if (Layers(host).bytes != 0u)
+            found += std::format("{}after the removal's commit the layers hold {} B", found.empty() ? "" : "; ", Layers(host).bytes);
+        window.reset();
+        Require(DxUi::Detail::DebugLiveCompositionLayersForTest() == 0u, "no layer lives once the window closes");
+        Require(found.empty(), std::format("the layers' bytes miss surfaces alive: {}", found).c_str());
     });
 }
 
@@ -3338,6 +3726,11 @@ void TestCompositionLayerDemotionShowsNoStalePictureOnWarp()
             PumpFrames(*window);
             Require(Layers(host).layers.size() == 1u && Layers(host).layers.front().promoted, "the card is promoted before the change");
             std::string found = LayerShowsTheSubtreeNow(*window, *card, "at rest before the change");
+            // A material the layer cannot hold (its Solid fill there) is never published: the visual keeps the picture it showed
+            // before the change until it goes, and the main surface shows the material.
+            const bool materialCase                   = entry.cause == Cause::PopupMaterial || entry.cause == Cause::BackdropPane;
+            const WindowHostBitmapCapture shownBefore = Layers(host).layers.front().record;
+            int framesPublishingTheRefusedPaint       = 0;
             switch (entry.cause)
             {
                 case Cause::Scale: holder->SetRenderTransform(D2D1::Matrix3x2F::Scale(1.025f, 1.025f)); break;
@@ -3359,7 +3752,9 @@ void TestCompositionLayerDemotionShowsNoStalePictureOnWarp()
                 Step(*window);
                 const std::string what  = std::format("{} frame {}", entry.name, frames);
                 const auto layers       = Layers(host);
-                const std::string stale = LayerShowsTheSubtreeNow(*window, *card, what);
+                const std::string stale = materialCase ? std::string{} : LayerShowsTheSubtreeNow(*window, *card, what);
+                if (materialCase && ! layers.layers.empty() && DifferingPixels(layers.layers.front().record, shownBefore) != 0u)
+                    ++framesPublishingTheRefusedPaint;
                 const OracleCounts diff = ComposedCounts(*window);
                 largestOpaque           = (std::max)(largestOpaque, diff.alphaOpaque);
                 largest                 = (std::max)(largest, diff.largest);
@@ -3389,6 +3784,10 @@ void TestCompositionLayerDemotionShowsNoStalePictureOnWarp()
                                      frames,
                                      largestOpaque,
                                      largest);
+            if (framesPublishingTheRefusedPaint != 0)
+                found += std::format("{}{} frame(s) publish the refused material paint on the layer (its Solid fill above the material)",
+                                     found.empty() ? "" : "; ",
+                                     framesPublishingTheRefusedPaint);
             if (! Layers(host).layers.empty())
                 found += std::format("{}the layer never left", found.empty() ? "" : "; ");
             else if (! ComposedWithinK1(*window, "the composed read renders"))

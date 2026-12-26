@@ -1,12 +1,17 @@
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.MenuPopupReadiness.h"
+#include "Controls/DxUi.AnimatedAssignment.h"
+#include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.LayoutTransition.h"
 #include "Controls/DxUi.PageTransition.h"
 #include "Controls/DxUi.PreparedFlowchart.h"
+#include "Support/RetainedCaches.Tests.Hooks.h"
 
 #include <DxUi/RichImage.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -36,6 +41,8 @@ constexpr float kTileWidthDip = (kGalleryWidthDip - (kMarginDip * 2.0f) - (kGapD
 
 [[nodiscard]] UINT DipsToPixelsCeil(const WindowHost& host, float dips) noexcept;
 void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx);
+[[nodiscard]] std::unique_ptr<Panel> BuildGalleryTransitionPage(const D2D1_RECT_F& content, bool second);
+void AddComboItems(ComboBox& combo);
 
 // The test process is not DPI aware, so every gallery window starts at 96 DPI. A scaled capture gives each host the
 // requested DPI the way the system would, through WM_DPICHANGED, before the window is sized; 96 DPI sends nothing, so an
@@ -145,7 +152,7 @@ struct GalleryTheme
 
 [[nodiscard]] HWND WaitForOwnedContextMenuPopupWindowByFirstItemText(HWND ownerHwnd,
                                                                      std::wstring_view firstItemText,
-                                                                     std::chrono::milliseconds timeout = std::chrono::milliseconds(1200))
+                                                                     std::chrono::milliseconds timeout = std::chrono::seconds(10))
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     do
@@ -292,6 +299,10 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
                                                                        std::optional<size_t> submenuItemIndex = std::nullopt,
                                                                        std::wstring_view submenuFirstItemText = {})
 {
+    // A popup is a real window on the desktop: the picture must not depend on where the person's pointer rests.
+    Detail::SetMenuPopupsIgnorePointerForTest(true);
+    const auto restorePointer = wil::scope_exit([]() noexcept { Detail::SetMenuPopupsIgnorePointerForTest(false); });
+
     AttachedHostWindow ownerWindow;
     SetWindowPos(ownerWindow.Hwnd(), nullptr, 120, 120, 420, 280, SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(ownerWindow.Hwnd(), SW_SHOWNOACTIVATE);
@@ -299,16 +310,31 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
 
     WindowHostBitmapCapture capture;
     std::string driverFailure;
+    std::atomic<bool> menuEnded{false};
     std::thread driver([&]
     {
+        // `ContextMenu::Show` runs its own loop on the test's thread until its popup closes, so the driver closes the popup on
+        // every way out, one that shows after a wait below gave up included: it asks again until the test's thread says the
+        // menu ended. A capture that fails then fails by its name at once, where it used to hold the run until the watchdog.
+        const auto dismissPopup  = wil::scope_exit([&]() noexcept
+        {
+            while (! menuEnded.load())
+            {
+                DismissGalleryPopupChain(ownerWindow.Hwnd());
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
         const HWND rootPopupHwnd = WaitForOwnedContextMenuPopupWindowByFirstItemText(ownerWindow.Hwnd(), firstItemText);
         if (! rootPopupHwnd)
         {
             driverFailure = "gallery menu popup window appears";
             return;
         }
-
-        const auto dismissPopup = wil::scope_exit([&]() noexcept { DismissGalleryPopupChain(ownerWindow.Hwnd()); });
+        const auto noHoveredRow = [](HWND popupHwnd)
+        {
+            ContextMenuPopupDebugState state{};
+            return DebugGetContextMenuPopupState(popupHwnd, state) && ! state.hoveredIndex;
+        };
 
         if (dpi != USER_DEFAULT_SCREEN_DPI)
         {
@@ -369,6 +395,12 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
                 return;
             }
 
+            if (! noHoveredRow(rootPopupHwnd) || ! noHoveredRow(submenuHwnd))
+            {
+                driverFailure = "gallery submenu popups are captured with no hovered row";
+                return;
+            }
+
             capture = CombinePopupCapturesHorizontally(rootCapture, submenuCapture);
             return;
         }
@@ -377,9 +409,14 @@ void CopyCaptureInto(WindowHostBitmapCapture& destination, const WindowHostBitma
         {
             driverFailure = "gallery menu popup bitmap capture succeeds";
         }
+        else if (! noHoveredRow(rootPopupHwnd))
+        {
+            driverFailure = "gallery menu popup is captured with no hovered row";
+        }
     });
 
     const std::optional<int> result = ContextMenu::Show(ownerWindow.Hwnd(), POINT{180, 180}, items, theme);
+    menuEnded.store(true);
     driver.join();
 
     Require(driverFailure.empty(), driverFailure.c_str());
@@ -517,6 +554,600 @@ constexpr float kGalleryFieldWidthDip = kTileWidthDip - 24.0f;
     return capture;
 }
 
+// A page change under the Reduce form of reduced motion, half way through its fade (W5.14), in a host of its own: both pages
+// at one place, one fading out and one fading in, with no slide and no connected element in flight. The theme selects the
+// form, as an application's does: the page transition mode seam, one value for the whole process, is not set while this runs.
+// The seam freezes a share of the transition's TIME, and curve.fade (cubic-bezier(0.55, 0.55, 0, 1)) is half way at 28% of
+// its time: at half its time the leaving page is already at 8%, a trace.
+constexpr float kGalleryReducedPageChangeTimeShare = 0.28f;
+constexpr float kGalleryTransitionHeightDip        = 50.0f; // what a tile of the default height gives its content (GalleryFlow::Next)
+[[nodiscard]] WindowHostBitmapCapture CaptureReducedPageChangeBitmapForGallery(const ThemePalette& theme, UINT dpi)
+{
+    ThemePalette reduced      = theme;
+    reduced.reducedMotion     = true;
+    reduced.reducedMotionForm = MotionMode::Reduce;
+
+    AttachedHostWindow window;
+    ApplyGalleryDpi(window, dpi);
+    ResizeClientArea(window, DipsToPixelsCeil(window.Host(), kGalleryFieldWidthDip), DipsToPixelsCeil(window.Host(), kGalleryTransitionHeightDip));
+    window.Host().SetTheme(reduced);
+
+    // The tile's card lies behind the pages here too, its border outside the window.
+    const D2D1_RECT_F content = D2D1::RectF(0.0f, 0.0f, kGalleryFieldWidthDip, kGalleryTransitionHeightDip);
+    auto root                 = std::make_unique<Panel>();
+    auto* card                = root->AddChild<CardPanel>();
+    card->SetBounds(D2D1::RectF(content.left - 12.0f, content.top - 10.0f, content.right + 12.0f, content.bottom + 36.0f));
+    auto* pageHost = root->AddChild<PageHost>();
+    pageHost->SetBounds(content);
+    pageHost->SetPage(BuildGalleryTransitionPage(content, false));
+    window.Host().SetRoot(std::move(root));
+
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages();
+
+    pageHost->SetPage(BuildGalleryTransitionPage(content, true), L"hero");
+    Require(pageHost->HasActiveTransition(), "gallery PageHost / Transition (Reduce) tile starts its cross-fade");
+    pageHost->DebugFreezeTransitionProgress(kGalleryReducedPageChangeTimeShare);
+    RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    window.PumpMessages();
+
+    const PageHostDebugState state = pageHost->DebugGetTransitionState(GetTickCount64());
+    Require(state.active && ! state.hasConnectedAnimation && state.incomingOffsetXDip == 0.0f && state.outgoingOffsetXDip == 0.0f &&
+                state.incomingOpacity > 0.0f && state.incomingOpacity < 1.0f && state.outgoingOpacity > 0.0f && state.outgoingOpacity < 1.0f,
+            "gallery PageHost / Transition (Reduce) tile shows both pages part faded at one place, with no flight");
+
+    WindowHostBitmapCapture capture;
+    Require(window.Host().DebugCaptureBitmap(capture), "gallery PageHost / Transition (Reduce) bitmap capture succeeds");
+    Require(capture.widthPx > 0u && capture.heightPx > 0u && ! capture.bgraPixels.empty(), "gallery PageHost / Transition (Reduce) capture is non-empty");
+    return capture;
+}
+
+// A TabControl with its first tab held in mid-drag (W5.9), in a host of its own: one window has one mouse capture, and each
+// drag needs it. The tile's own calls press the tab and move it past the second one, so nothing depends on the machine's
+// pointer. The gallery's themes reduce motion: the passed tab is in its new place at once, and the lifted picture follows
+// the pointer without a tick, so no time enters the picture. A multiple of 4 DIP is a whole number of pixels at every
+// scale the gallery renders: with this size, at such a place, the sheet draws the capture pixel for pixel.
+constexpr float kGalleryDraggedTabsWidthDip   = 404.0f;
+constexpr float kGalleryDraggedTabsHeightDip  = 84.0f;
+constexpr float kGalleryDraggedTabPastSlotDip = 44.0f; // wider than the reach of the picture's shadow, so the gap shows the strip
+struct GalleryDraggedTabCapture
+{
+    WindowHostBitmapCapture pixels;
+    D2D1_RECT_F pictureDip = D2D1::RectF();
+    D2D1_RECT_F slotDip    = D2D1::RectF();
+};
+[[nodiscard]] GalleryDraggedTabCapture CaptureDraggedTabForGallery(const ThemePalette& theme, bool rightToLeft, UINT dpi)
+{
+    AttachedHostWindow window;
+    ApplyGalleryDpi(window, dpi);
+    ResizeClientArea(window, DipsToPixelsCeil(window.Host(), kGalleryDraggedTabsWidthDip), DipsToPixelsCeil(window.Host(), kGalleryDraggedTabsHeightDip));
+    window.Host().SetTheme(theme);
+
+    // The tile's card lies behind the tabs here too, its border outside the window.
+    const D2D1_RECT_F content = D2D1::RectF(0.0f, 0.0f, kGalleryDraggedTabsWidthDip, kGalleryDraggedTabsHeightDip);
+    auto root                 = std::make_unique<Panel>();
+    auto* card                = root->AddChild<CardPanel>();
+    card->SetBounds(D2D1::RectF(content.left - 12.0f, content.top - 10.0f, content.right + 12.0f, content.bottom + 36.0f));
+    auto* tabs = root->AddChild<TabControl>();
+    tabs->SetBounds(content);
+    tabs->AddTab<Label>(L"Overview", L"Overview page");
+    tabs->AddTab<Label>(L"Details", L"Details page");
+    tabs->AddTab<Label>(L"Activity", L"Activity page");
+    tabs->AddTab<Label>(L"Diagnostics", L"Diagnostics page");
+    tabs->SetTabReorderingEnabled(true);
+    tabs->SetFlowDirection(rightToLeft ? FlowDirection::RightToLeft : FlowDirection::LeftToRight);
+    window.Host().SetRoot(std::move(root));
+
+    // The picture is made only of a strip that was painted: a condition, with the test watchdog as its only limit.
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages(100u);
+    while (window.Host().DebugGetRenderCount() == 0u)
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    }
+    window.Host().SetFocusControl(tabs, false); // the press finds the focus there: no native focus transfer
+
+    const D2D1_RECT_F first  = tabs->DebugGetTabRect(0u);
+    const D2D1_RECT_F second = tabs->DebugGetTabRect(1u);
+    // From the first slot to the second one, as the strip shows it once the second tab has moved aside, and on past it.
+    const float moved = rightToLeft ? second.left - first.left - kGalleryDraggedTabPastSlotDip : second.right - first.right + kGalleryDraggedTabPastSlotDip;
+    const D2D1_POINT_2F grab = D2D1::Point2F((first.left + first.right) * 0.5f, (first.top + first.bottom) * 0.5f);
+    static_cast<void>(tabs->OnMouseDown(window.Host(), grab, false, MK_LBUTTON));
+    static_cast<void>(tabs->OnMouseMove(window.Host(), D2D1::Point2F(grab.x + (moved * 0.5f), grab.y), MK_LBUTTON));
+    static_cast<void>(tabs->OnMouseMove(window.Host(), D2D1::Point2F(grab.x + moved, grab.y), MK_LBUTTON));
+    do
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    } while (PageTransitionAccess::TabLiftedPictureBytes(*tabs) == 0u);
+
+    GalleryDraggedTabCapture capture;
+    Require(window.Host().DebugCaptureBitmap(capture.pixels), "gallery TabControl / Reorder drag bitmap capture succeeds");
+    Require(capture.pixels.widthPx > 0u && capture.pixels.heightPx > 0u && ! capture.pixels.bgraPixels.empty(),
+            "gallery TabControl / Reorder drag capture is non-empty");
+    capture.pictureDip = PageTransitionAccess::TabLiftedPictureRect(*tabs);
+    capture.slotDip    = tabs->DebugGetTabRect(0u);
+    Require(std::abs(capture.pictureDip.left - first.left - moved) <= 1.0f, "gallery TabControl / Reorder drag tile shows its picture where the drag put it");
+    Require(std::abs(std::abs(capture.pictureDip.left - capture.slotDip.left) - kGalleryDraggedTabPastSlotDip) <= 1.0f,
+            "gallery TabControl / Reorder drag tile shows its picture past the slot it would drop in");
+    return capture;
+}
+
+// ---- Motions held half way (W5.4) ----------------------------------------------------------------------------------------
+//
+// Each of these tiles shows one motion of a control at half its progress, in a host of its own. The gallery's themes remove
+// motion, which lands every change at once, so the host's theme plays motion in full; its animation clock is stopped, and the
+// motion probe holds what a paint samples at one half, so no time enters the picture. In High Contrast a colour lands at once
+// (W5.14), and so do the row looks of a list, a Tree and a Grid in rainbow mode: there the tile shows the look after the change.
+
+// A place in a moving part, named, with its colour before the change, held half way, and once the change has settled.
+struct GalleryMotionPoint
+{
+    std::string_view name;
+    D2D1_POINT_2F dip = D2D1::Point2F();
+    uint32_t from     = 0u;
+    uint32_t held     = 0u;
+    uint32_t to       = 0u;
+};
+struct GalleryHeldMotionCapture
+{
+    WindowHostBitmapCapture pixels;
+    std::vector<GalleryMotionPoint> points;
+    bool started = false; // the change started a motion (false: it landed at once)
+};
+
+[[nodiscard]] uint32_t GalleryCapturePixel(const WindowHostBitmapCapture& capture, D2D1_POINT_2F dip, UINT dpi)
+{
+    const float scale = static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+    const long x      = static_cast<long>(std::floor(dip.x * scale));
+    const long y      = static_cast<long>(std::floor(dip.y * scale));
+    Require(x >= 0 && y >= 0 && x < static_cast<long>(capture.widthPx) && y < static_cast<long>(capture.heightPx),
+            "a checked pixel of a gallery capture lies within it");
+    const uint8_t* const bgra = capture.bgraPixels.data() + ((static_cast<size_t>(y) * capture.widthPx + static_cast<size_t>(x)) * 4u);
+    return (static_cast<uint32_t>(bgra[2]) << 16u) | (static_cast<uint32_t>(bgra[1]) << 8u) | bgra[0];
+}
+
+// The host's own pointer move, dispatched at once (the host holds a frame credit). The move asks Windows to tell when the mouse
+// leaves the window, where the real pointer never is: that request and its answer are taken back, so the tile's hover stays.
+void MoveGalleryPointer(WindowHost& host, D2D1_POINT_2F dip)
+{
+    const HWND hwnd = host.GetHwnd();
+    Require(AwaitFrameCreditForTest(host), "a gallery tile's pointer move finds a frame credit");
+    bool handled = false;
+    const auto x = static_cast<WORD>(std::lround(host.DipsToPixels(dip.x)));
+    const auto y = static_cast<WORD>(std::lround(host.DipsToPixels(dip.y)));
+    static_cast<void>(host.HandleMessage(hwnd, WM_MOUSEMOVE, 0u, MAKELPARAM(x, y), handled));
+    TRACKMOUSEEVENT tracked{.cbSize = sizeof(TRACKMOUSEEVENT), .dwFlags = TME_LEAVE | TME_CANCEL, .hwndTrack = hwnd, .dwHoverTime = 0u};
+    TrackMouseEvent(&tracked);
+    MSG leave{};
+    while (PeekMessageW(&leave, hwnd, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) != FALSE)
+    {
+    }
+}
+
+// The clock at `clockMs`, and the host painted and ticked until it schedules nothing: a condition, with the test watchdog as
+// its only limit.
+void SettleGalleryMotion(AttachedHostWindow& window, uint64_t clockMs)
+{
+    window.Host().DebugSetAnimationClockForTest(clockMs);
+    do
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    } while (window.Host().DebugGetRenderCount() == 0u || window.Host().DebugGetFrameScheduleWakeForTest().kind != 0u);
+}
+
+// `build(root)` fills the host's root, `ready(host)` brings the painted control to its look before the change, and
+// `change(host)` changes it and returns the places to read. The looks at both ends are captured only `withEnds`.
+template <typename Build, typename Ready, typename Change>
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldMotionForGallery(
+    const ThemePalette& theme, UINT dpi, D2D1_SIZE_F sizeDip, bool withEnds, const Build& build, const Ready& ready, const Change& change)
+{
+    constexpr uint64_t kBuiltMs  = 1'000u;
+    constexpr uint64_t kReadyMs  = 11'000u;
+    constexpr uint64_t kLandedMs = 21'000u;
+
+    ThemePalette moving  = theme;
+    moving.reducedMotion = false;
+
+    AttachedHostWindow window;
+    ApplyGalleryDpi(window, dpi);
+    ResizeClientArea(window, DipsToPixelsCeil(window.Host(), sizeDip.width), DipsToPixelsCeil(window.Host(), sizeDip.height));
+    window.Host().SetTheme(moving);
+    window.Host().DebugSetCaretBlinkSettingsForTest(ControlHost::CaretBlinkSettingsForTest{INFINITE, 0u});
+
+    // The tile's card lies behind the control here too, its border outside the window.
+    auto root  = std::make_unique<Panel>();
+    auto* card = root->AddChild<CardPanel>();
+    card->SetBounds(D2D1::RectF(-12.0f, -10.0f, sizeDip.width + 12.0f, sizeDip.height + 36.0f));
+    build(*root);
+    window.Host().SetRoot(std::move(root));
+    window.Host().DebugSetAnimationClockForTest(kBuiltMs);
+    window.Host().DebugSetAnimationClockOwnsWakesForTest(true); // no tick at the machine's own time
+    ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+    window.PumpMessages(100u);
+    SettleGalleryMotion(window, kBuiltMs);
+    ready(window.Host());
+    SettleGalleryMotion(window, kReadyMs);
+
+    const auto capture = [&window](WindowHostBitmapCapture& out)
+    {
+        Require(window.Host().DebugCaptureBitmap(out) && out.widthPx > 0u && out.heightPx > 0u && ! out.bgraPixels.empty(),
+                "a gallery tile of a motion held half way is captured");
+    };
+    WindowHostBitmapCapture before;
+    if (withEnds)
+        capture(before);
+
+    GalleryHeldMotionCapture tile;
+    {
+        Detail::MotionProbe probe;
+        Detail::MotionProbe* const previous = Detail::InstallMotionProbe(&probe);
+        const auto restoreProbe             = wil::scope_exit([previous]() noexcept { Detail::InstallMotionProbe(previous); });
+        tile.points                         = change(window.Host());
+        probe.frozenProgress                = 0.5f;
+        capture(tile.pixels);
+        Require(probe.count <= Detail::MotionProbe::kCapacity, "the motion probe kept every start of a gallery tile");
+        tile.started = std::ranges::any_of(std::span(probe.starts).first(probe.count), [](const auto& start) noexcept { return ! start.landed; });
+    }
+    if (withEnds)
+    {
+        SettleGalleryMotion(window, kLandedMs);
+        WindowHostBitmapCapture after;
+        capture(after);
+        for (GalleryMotionPoint& point : tile.points)
+        {
+            point.from = GalleryCapturePixel(before, point.dip, dpi);
+            point.held = GalleryCapturePixel(tile.pixels, point.dip, dpi);
+            point.to   = GalleryCapturePixel(after, point.dip, dpi);
+        }
+    }
+    return tile;
+}
+
+// The `ready` of a control whose look before the change is the one it was built with.
+void LeaveGalleryAsBuilt(WindowHost&) noexcept
+{
+}
+
+// The pointer comes onto a ComboBox's field: its fill and its border.
+constexpr D2D1_SIZE_F kGalleryHeldFieldSizeDip{184.0f, 44.0f};
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldComboHoverForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr D2D1_RECT_F kField{2.0f, 6.0f, 182.0f, 38.0f};
+    ComboBox* combo  = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        combo = root.AddChild<ComboBox>();
+        AddComboItems(*combo);
+        combo->SetVariant(ComboBoxVariant::Window);
+        combo->SetBounds(kField);
+    };
+    const auto hover = [&](WindowHost& host)
+    {
+        MoveGalleryPointer(host, D2D1::Point2F(100.0f, 22.0f));
+        Require(combo->IsHovered(), "the pointer hovers the gallery's ComboBox");
+        return std::vector<GalleryMotionPoint>{{.name = "border", .dip = D2D1::Point2F(kField.left + 0.25f, 22.0f)},
+                                               {.name = "fill", .dip = D2D1::Point2F(110.0f, 22.0f)}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldFieldSizeDip, withEnds, build, LeaveGalleryAsBuilt, hover);
+}
+
+// The highlight of a ComboBox's open list passes from one row to the next, under the plain material: under a blurred one it
+// lands at once.
+constexpr D2D1_SIZE_F kGalleryHeldListSizeDip{184.0f, 184.0f};
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldComboHighlightForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kLeftRow    = 2u;
+    constexpr size_t kReachedRow = 3u;
+    ThemePalette plain           = theme;
+    plain.overlayMaterial        = OverlayMaterial::Solid;
+    ComboBox* combo              = nullptr;
+    const auto pointAt           = [&combo](WindowHost& host, size_t row)
+    {
+        const D2D1_RECT_F rect = combo->DebugGetPopupItemRect(row, &host);
+        MoveGalleryPointer(host, D2D1::Point2F((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f));
+        Require(combo->DebugGetHoveredPopupIndex() == row, "the pointer highlights the row of the gallery's open list");
+    };
+    const auto build = [&](Panel& root)
+    {
+        combo = root.AddChild<ComboBox>();
+        AddComboItems(*combo);
+        combo->SetVariant(ComboBoxVariant::Window);
+        combo->SetSelectedIndex(0u); // its own fill is away from the two rows that move
+        combo->SetMaxVisibleItems(4u);
+        combo->SetBounds(D2D1::RectF(8.0f, 2.0f, 176.0f, 34.0f));
+    };
+    const auto open = [&](WindowHost& host)
+    {
+        const D2D1_RECT_F bounds = combo->GetBounds();
+        Require(combo->OnMouseDown(host, D2D1::Point2F(bounds.right - 8.0f, (bounds.top + bounds.bottom) * 0.5f), false, 0u) && combo->DebugIsPopupOpen(),
+                "the gallery's list opens for its highlight");
+        pointAt(host, kLeftRow);
+    };
+    const auto fill = [&](WindowHost& host, size_t row)
+    {
+        const D2D1_RECT_F rect = combo->DebugGetPopupItemRect(row, &host);
+        return D2D1::Point2F(rect.right - 12.0f, (rect.top + rect.bottom) * 0.5f);
+    };
+    const auto pass = [&](WindowHost& host)
+    {
+        pointAt(host, kReachedRow);
+        return std::vector<GalleryMotionPoint>{{.name = "row left", .dip = fill(host, kLeftRow)}, {.name = "row reached", .dip = fill(host, kReachedRow)}};
+    };
+    return CaptureHeldMotionForGallery(plain, dpi, kGalleryHeldListSizeDip, withEnds, build, open, pass);
+}
+
+// The keyboard's focus comes into a TagPicker: the border of its frame. Logical focus only, no native transfer, and the caret
+// is steady.
+constexpr D2D1_SIZE_F kGalleryHeldPickerSizeDip{184.0f, 60.0f};
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldTagPickerFocusForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr D2D1_RECT_F kPicker{2.0f, 2.0f, 182.0f, 58.0f};
+    TagPicker* picker = nullptr;
+    const auto build  = [&](Panel& root)
+    {
+        picker = root.AddChild<TagPicker>();
+        picker->SetOptions(L"All", {L"Audio", L"Video", L"Devices"});
+        picker->SetSelectedValues({L"Audio"});
+        picker->SetBounds(kPicker);
+    };
+    const auto focus = [&](WindowHost& host)
+    {
+        host.SetFocusControl(picker->DebugGetEmbeddedCombo(), false);
+        for (const UINT message : {static_cast<UINT>(WM_KEYDOWN), static_cast<UINT>(WM_KEYUP)}) // the keyboard, not the pointer, is in use
+        {
+            bool handled = false;
+            static_cast<void>(host.HandleMessage(host.GetHwnd(), message, VK_SHIFT, 0, handled));
+        }
+        Require(picker->DebugGetEmbeddedCombo()->HasFocus(), "the gallery's TagPicker takes the focus");
+        return std::vector<GalleryMotionPoint>{{.name = "border", .dip = D2D1::Point2F(kPicker.left + 0.25f, 30.0f)}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldPickerSizeDip, withEnds, build, LeaveGalleryAsBuilt, focus);
+}
+
+// A Tree of plain rows, one below the other.
+class GalleryRowsTreeModel final : public ITreeModel
+{
+public:
+    explicit GalleryRowsTreeModel(size_t rows) noexcept : _rows(rows)
+    {
+    }
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return _rows;
+    }
+    void GetVisibleItem(size_t visibleIndex, TreeItemData& outItem) const override
+    {
+        outItem.id       = visibleIndex + 1u;
+        outItem.text     = std::format(L"Folder {}", visibleIndex + 1u);
+        outItem.iconText = L"F";
+    }
+
+private:
+    size_t _rows;
+};
+constexpr D2D1_SIZE_F kGalleryHeldTreeSizeDip{184.0f, 120.0f};
+constexpr D2D1_RECT_F kGalleryHeldTreeBounds{0.0f, 0.0f, kGalleryHeldTreeSizeDip.width, kGalleryHeldTreeSizeDip.height};
+
+// A place in a Tree's row with nothing but its fill.
+[[nodiscard]] D2D1_POINT_2F GalleryTreeRowFillPoint(const Tree& tree, const WindowHost& host, size_t row)
+{
+    const D2D1_RECT_F rect = tree.GetItemLayoutMetrics(host, row).rowRect;
+    return D2D1::Point2F(140.0f, (rect.top + rect.bottom) * 0.5f);
+}
+
+// The pointer comes onto a Tree's row: its fill.
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldTreeHoverForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kRow = 1u;
+    GalleryRowsTreeModel model(4u);
+    Tree* tree       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        tree = root.AddChild<Tree>();
+        tree->SetBounds(kGalleryHeldTreeBounds);
+        tree->SetModel(&model);
+    };
+    const auto hover = [&](WindowHost& host)
+    {
+        const D2D1_POINT_2F fill = GalleryTreeRowFillPoint(*tree, host, kRow);
+        MoveGalleryPointer(host, fill);
+        Require(tree->IsHovered(), "the pointer hovers the gallery's Tree");
+        return std::vector<GalleryMotionPoint>{{.name = "fill", .dip = fill}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, withEnds, build, LeaveGalleryAsBuilt, hover);
+}
+
+// A Tree's selection passes from one row to another: their fills and texts.
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldTreeSelectionForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kLeftRow    = 0u;
+    constexpr size_t kReachedRow = 2u;
+    GalleryRowsTreeModel model(4u);
+    Tree* tree       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        tree = root.AddChild<Tree>();
+        tree->SetBounds(kGalleryHeldTreeBounds);
+        tree->SetModel(&model);
+        tree->SetSelectedItemId(kLeftRow + 1u);
+    };
+    const auto select = [&](WindowHost& host)
+    {
+        tree->SetSelectedItemId(kReachedRow + 1u);
+        return std::vector<GalleryMotionPoint>{{.name = "row left", .dip = GalleryTreeRowFillPoint(*tree, host, kLeftRow)},
+                                               {.name = "row reached", .dip = GalleryTreeRowFillPoint(*tree, host, kReachedRow)}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, withEnds, build, LeaveGalleryAsBuilt, select);
+}
+
+// A Grid of plain rows in two columns.
+class GalleryRowsGridModel final : public IGridModel
+{
+public:
+    explicit GalleryRowsGridModel(size_t rows) noexcept : _rows(rows)
+    {
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return _rows;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 2u;
+    }
+    [[nodiscard]] GridColumnDesc GetColumn(size_t columnIndex) const override
+    {
+        return columnIndex == 0u ? GridColumnDesc{.id = L"name", .title = L"Name", .widthDip = 96.0f, .minWidthDip = 60.0f, .multiline = false}
+                                 : GridColumnDesc{.id = L"size", .title = L"Size", .widthDip = 68.0f, .minWidthDip = 60.0f, .multiline = false};
+    }
+    void GetCellData(size_t rowIndex, size_t columnIndex, GridCellData& outCell) const override
+    {
+        outCell.kind = GridCellKind::Text;
+        outCell.text = columnIndex == 0u ? std::format(L"File {}", rowIndex + 1u) : std::format(L"{} KB", 12u + (rowIndex * 7u));
+    }
+    [[nodiscard]] GridRowStyle GetRowStyle(size_t) const override
+    {
+        return {};
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t rowIndex) const noexcept override
+    {
+        return static_cast<uint64_t>(rowIndex + 1u);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId >= 1u && rowId <= _rows ? std::optional<size_t>(static_cast<size_t>(rowId - 1u)) : std::nullopt;
+    }
+
+private:
+    size_t _rows;
+};
+constexpr D2D1_SIZE_F kGalleryHeldGridSizeDip{184.0f, 128.0f};
+constexpr float kGalleryHeldGridHeaderDip = 30.0f;
+constexpr float kGalleryHeldGridRowDip    = 24.0f;
+constexpr float kGalleryHeldGridFillXDip  = 80.0f; // in the first column, past its text: nothing but a row's fill
+
+[[nodiscard]] Grid* AddGalleryRowsGrid(Panel& root, GalleryRowsGridModel& model)
+{
+    auto* grid = root.AddChild<Grid>();
+    grid->SetBounds(D2D1::RectF(0.0f, 0.0f, kGalleryHeldGridSizeDip.width, kGalleryHeldGridSizeDip.height));
+    grid->SetHeaderHeightDip(kGalleryHeldGridHeaderDip);
+    grid->SetRowHeightDip(kGalleryHeldGridRowDip);
+    grid->SetModel(&model);
+    return grid;
+}
+
+// The pointer comes onto a Grid's row: its fill.
+[[nodiscard]] GalleryHeldMotionCapture CaptureHeldGridHoverForGallery(const ThemePalette& theme, UINT dpi, bool withEnds)
+{
+    constexpr size_t kRow = 1u;
+    GalleryRowsGridModel model(4u);
+    Grid* grid       = nullptr;
+    const auto build = [&](Panel& root) { grid = AddGalleryRowsGrid(root, model); };
+    const auto hover = [&](WindowHost& host)
+    {
+        const D2D1_POINT_2F fill =
+            D2D1::Point2F(kGalleryHeldGridFillXDip, kGalleryHeldGridHeaderDip + (kGalleryHeldGridRowDip * (static_cast<float>(kRow) + 0.5f)));
+        MoveGalleryPointer(host, fill);
+        Require(grid->DebugGetHoveredRow() == kRow, "the pointer hovers the row of the gallery's Grid");
+        return std::vector<GalleryMotionPoint>{{.name = "fill", .dip = fill}};
+    };
+    return CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldGridSizeDip, withEnds, build, LeaveGalleryAsBuilt, hover);
+}
+
+// The edge fades of a Tree and of a Grid scrolled to between their ends (W5.3): nothing moves here. The row that leaves at the
+// top is selected, and so is the one that comes at the bottom, since a fade is a wash of the surface's colour and shows best
+// over another one. At each edge the selected row's fill (`held`) lies between the surface (`from`) and the same fill past the
+// fade (`to`), which it equals in High Contrast, where there is no fade.
+constexpr size_t kGalleryEdgeFadeRows    = 12u;
+constexpr size_t kGalleryEdgeFadeTopRow  = 3u; // scrolled by 4 DIP past its top: what is left of it is longer than the fade
+constexpr size_t kGalleryEdgeFadeLastRow = 7u;
+constexpr float kGalleryEdgeFadePastDip  = 4.0f;
+[[nodiscard]] GalleryHeldMotionCapture ReadGalleryEdgeFades(
+    GalleryHeldMotionCapture tile, UINT dpi, D2D1_POINT_2F top, D2D1_POINT_2F bottom, D2D1_POINT_2F surface, D2D1_POINT_2F unfaded)
+{
+    for (const auto& [name, dip] : {std::pair{std::string_view("top"), top}, std::pair{std::string_view("bottom"), bottom}})
+        tile.points.push_back({.name = name,
+                               .dip  = dip,
+                               .from = GalleryCapturePixel(tile.pixels, surface, dpi),
+                               .held = GalleryCapturePixel(tile.pixels, dip, dpi),
+                               .to   = GalleryCapturePixel(tile.pixels, unfaded, dpi)});
+    tile.started = std::ranges::any_of(tile.points, [](const GalleryMotionPoint& point) noexcept { return point.held != point.to; });
+    return tile;
+}
+
+[[nodiscard]] GalleryHeldMotionCapture CaptureTreeEdgeFadesForGallery(const ThemePalette& theme, UINT dpi, bool /*withEnds*/)
+{
+    constexpr float kRowDip = 28.0f;
+    GalleryRowsTreeModel model(kGalleryEdgeFadeRows);
+    Tree* tree       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        tree = root.AddChild<Tree>();
+        tree->SetBounds(kGalleryHeldTreeBounds);
+        tree->SetRowHeightDip(kRowDip);
+        tree->SetModel(&model);
+        tree->SetMultiSelectEnabled(true);
+        tree->SetSelectedItemIds(std::array<uint64_t, 2u>{kGalleryEdgeFadeTopRow + 1u, kGalleryEdgeFadeLastRow + 1u});
+    };
+    const auto scroll = [&](WindowHost&)
+    { tree->DebugSetVerticalScrollOffset((kRowDip * static_cast<float>(kGalleryEdgeFadeTopRow)) + kGalleryEdgeFadePastDip); };
+    const auto rest = [](WindowHost&) { return std::vector<GalleryMotionPoint>{}; };
+    const float x   = 140.0f; // past the texts
+    return ReadGalleryEdgeFades(CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldTreeSizeDip, false, build, scroll, rest),
+                                dpi,
+                                D2D1::Point2F(x, 3.0f),
+                                D2D1::Point2F(x, kGalleryHeldTreeSizeDip.height - 3.0f),
+                                D2D1::Point2F(x, (kRowDip * 1.5f) - kGalleryEdgeFadePastDip),
+                                D2D1::Point2F(x, kRowDip - kGalleryEdgeFadePastDip - 4.0f));
+}
+
+[[nodiscard]] GalleryHeldMotionCapture CaptureGridEdgeFadesForGallery(const ThemePalette& theme, UINT dpi, bool /*withEnds*/)
+{
+    GalleryRowsGridModel model(kGalleryEdgeFadeRows);
+    Grid* grid       = nullptr;
+    const auto build = [&](Panel& root)
+    {
+        grid = AddGalleryRowsGrid(root, model);
+        grid->SetSelectionMode(GridSelectionMode::Extended);
+        grid->SetSelectedRowIds(std::array<uint64_t, 2u>{kGalleryEdgeFadeTopRow + 1u, kGalleryEdgeFadeLastRow + 1u});
+    };
+    const auto scroll = [&](WindowHost&)
+    { grid->DebugSetVerticalScrollOffset((kGalleryHeldGridRowDip * static_cast<float>(kGalleryEdgeFadeTopRow)) + kGalleryEdgeFadePastDip); };
+    const auto rest  = [](WindowHost&) { return std::vector<GalleryMotionPoint>{}; };
+    const float x    = kGalleryHeldGridFillXDip;
+    const float body = kGalleryHeldGridHeaderDip;
+    return ReadGalleryEdgeFades(CaptureHeldMotionForGallery(theme, dpi, kGalleryHeldGridSizeDip, false, build, scroll, rest),
+                                dpi,
+                                D2D1::Point2F(x, body + 3.0f),
+                                D2D1::Point2F(x, kGalleryHeldGridSizeDip.height - 3.0f),
+                                D2D1::Point2F(x, body + (kGalleryHeldGridRowDip * 1.5f) - kGalleryEdgeFadePastDip),
+                                D2D1::Point2F(x, body + kGalleryHeldGridRowDip - kGalleryEdgeFadePastDip - 2.0f));
+}
+
+// The tiles, in the order of the sheet. A size is a multiple of 4 DIP, a whole number of pixels at every scale the gallery
+// renders, and at least 4 DIP less each way than the tile gives its content (GalleryFlow::Next), so it is placed on one too.
+struct GalleryHeldMotionTile
+{
+    std::wstring_view label;
+    D2D1_SIZE_F sizeDip;
+    float heightDip;
+    GalleryHeldMotionCapture (*capture)(const ThemePalette& theme, UINT dpi, bool withEnds);
+    bool edgeFade = false; // no motion: the fades at the edges of what scrolls
+};
+constexpr std::array kGalleryHeldMotionTiles = {
+    GalleryHeldMotionTile{L"ComboBox / Hover (half way)", kGalleryHeldFieldSizeDip, 96.0f, &CaptureHeldComboHoverForGallery},
+    GalleryHeldMotionTile{L"ComboBox / List highlight (half way)", kGalleryHeldListSizeDip, 236.0f, &CaptureHeldComboHighlightForGallery},
+    GalleryHeldMotionTile{L"TagPicker / Focus frame (half way)", kGalleryHeldPickerSizeDip, 112.0f, &CaptureHeldTagPickerFocusForGallery},
+    GalleryHeldMotionTile{L"Tree / Row hover (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeHoverForGallery},
+    GalleryHeldMotionTile{L"Tree / Selection (half way)", kGalleryHeldTreeSizeDip, 172.0f, &CaptureHeldTreeSelectionForGallery},
+    GalleryHeldMotionTile{L"Grid / Row hover (half way)", kGalleryHeldGridSizeDip, 180.0f, &CaptureHeldGridHoverForGallery},
+    GalleryHeldMotionTile{L"Tree / Edge fades", kGalleryHeldTreeSizeDip, 172.0f, &CaptureTreeEdgeFadesForGallery, true},
+    GalleryHeldMotionTile{L"Grid / Edge fades", kGalleryHeldGridSizeDip, 180.0f, &CaptureGridEdgeFadesForGallery, true},
+};
+
 struct GalleryMenuCaptures
 {
     WindowHostBitmapCapture buttonDropDown;
@@ -529,6 +1160,10 @@ struct GalleryMenuCaptures
     WindowHostBitmapCapture comboAcrylicOpen; // W5.12: the list's material over text (Solid under High Contrast)
     WindowHostBitmapCapture textFieldFocused;
     WindowHostBitmapCapture textFieldFocusedReadOnly;
+    WindowHostBitmapCapture reducedPageChange; // W5.14: a page change under the Reduce form, half way through its fade
+    WindowHostBitmapCapture draggedTab;        // W5.9: a tab held in mid-drag
+    WindowHostBitmapCapture draggedTabRightToLeft;
+    std::array<WindowHostBitmapCapture, kGalleryHeldMotionTiles.size()> heldMotions; // W5.4: in the order of kGalleryHeldMotionTiles
 };
 
 [[nodiscard]] GalleryMenuCaptures CaptureGalleryMenus(const ThemePalette& theme, UINT dpi)
@@ -557,6 +1192,11 @@ struct GalleryMenuCaptures
     captures.comboAcrylicOpen         = CaptureComboBoxOpenBitmapForGallery(acrylic, ComboBoxVariant::Window, false, dpi, true);
     captures.textFieldFocused         = CaptureFocusedTextFieldBitmapForGallery(theme, false, dpi);
     captures.textFieldFocusedReadOnly = CaptureFocusedTextFieldBitmapForGallery(theme, true, dpi);
+    captures.reducedPageChange        = CaptureReducedPageChangeBitmapForGallery(theme, dpi);
+    captures.draggedTab               = CaptureDraggedTabForGallery(theme, false, dpi).pixels;
+    captures.draggedTabRightToLeft    = CaptureDraggedTabForGallery(theme, true, dpi).pixels;
+    std::ranges::transform(
+        kGalleryHeldMotionTiles, captures.heldMotions.begin(), [&](const GalleryHeldMotionTile& tile) { return tile.capture(theme, dpi, false).pixels; });
     return captures;
 }
 
@@ -844,6 +1484,87 @@ public:
     }
 };
 
+// W10.3: rows that are Ready, Pending or Failed, for the placeholder tiles. Nothing ever arrives: a request is ignored, so the
+// capture shows the state itself. Row 0 and 1 are ready, 2 and 3 pending, 4 failed.
+[[nodiscard]] ModelRowState GalleryPlaceholderRowState(size_t row) noexcept
+{
+    return row < 2u ? ModelRowState::Ready : (row < 4u ? ModelRowState::Pending : ModelRowState::Failed);
+}
+
+[[nodiscard]] ModelRowRun GalleryPlaceholderRowRun(size_t first, size_t maxCount, size_t rowCount) noexcept
+{
+    if (maxCount == 0u || first >= rowCount)
+        return {ModelRowState::Ready, maxCount == 0u ? 0u : 1u};
+    size_t count = 1u;
+    while (count < maxCount && first + count < rowCount && GalleryPlaceholderRowState(first + count) == GalleryPlaceholderRowState(first))
+        ++count;
+    return {GalleryPlaceholderRowState(first), count};
+}
+
+class GalleryPlaceholderGridModel final : public IGridModel, public IGridRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return 5u;
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return 2u;
+    }
+    [[nodiscard]] GridColumnDesc GetColumn(size_t columnIndex) const override
+    {
+        return columnIndex == 0u ? GridColumnDesc{.id = L"name", .title = L"Name", .widthDip = 150.0f, .minWidthDip = 90.0f, .multiline = false}
+                                 : GridColumnDesc{.id = L"size", .title = L"Size", .widthDip = 120.0f, .minWidthDip = 90.0f, .multiline = false};
+    }
+    void GetCellData(size_t rowIndex, size_t columnIndex, GridCellData& outCell) const override
+    {
+        outCell.kind = GridCellKind::Text;
+        outCell.text = columnIndex == 0u ? std::format(L"Document {}", rowIndex + 1u) : std::format(L"{} KB", 120u + (rowIndex * 36u));
+    }
+    [[nodiscard]] GridRowStyle GetRowStyle(size_t) const override
+    {
+        return {};
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t rowIndex) const noexcept override
+    {
+        return static_cast<uint64_t>(rowIndex + 1u);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t rowId) const noexcept override
+    {
+        return rowId >= 1u && rowId <= GetRowCount() ? std::optional<size_t>(static_cast<size_t>(rowId - 1u)) : std::nullopt;
+    }
+    [[nodiscard]] ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        return GalleryPlaceholderRowRun(first, maxCount, GetRowCount());
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
+class GalleryPlaceholderTreeModel final : public ITreeModel, public ITreeRowAvailability
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return 5u;
+    }
+    void GetVisibleItem(size_t visibleIndex, TreeItemData& outItem) const override
+    {
+        outItem.id       = visibleIndex + 1u;
+        outItem.text     = std::format(L"Folder {}", visibleIndex + 1u);
+        outItem.iconText = L"F";
+    }
+    [[nodiscard]] ModelRowRun GetRowRun(size_t first, size_t maxCount) const noexcept override
+    {
+        return GalleryPlaceholderRowRun(first, maxCount, GetVisibleItemCount());
+    }
+    void RequestRows(size_t, size_t, uint64_t) noexcept override
+    {
+    }
+};
+
 struct GalleryScene
 {
     GalleryScene()                               = default;
@@ -856,6 +1577,9 @@ struct GalleryScene
     std::unique_ptr<GalleryTreeModel> treeModel;
     std::unique_ptr<GalleryTreeModel> multiSelectTreeModel;
     std::unique_ptr<GalleryGridModel> gridModel;
+    std::unique_ptr<GalleryPlaceholderGridModel> placeholderGridModel;
+    std::unique_ptr<GalleryPlaceholderTreeModel> placeholderTreeModel;
+    bool hasPlaceholderTiles = false; // W10.3: the capture runs a stopped clock past the 150 ms grace
     std::unique_ptr<Panel> root;
     ExposedButton* selectorHoverButton = nullptr;
     ExposedButton* hoverButton         = nullptr;
@@ -868,6 +1592,9 @@ struct GalleryScene
     RichTextEditor* presentationEditor = nullptr;
     RichTextEditor* svgEditor          = nullptr; // its picture is completed by the harness after the first preparation (W7.7)
     PageHost* pageHost                 = nullptr; // W5.6: captured in a transition frozen at progress 0.5
+    StackPanel* glideStack             = nullptr; // W5.5: captured half way through a layout glide (CaptureThemeSection)
+    StackPanel* revealStack            = nullptr; // W5.15: the Expander toggled open and frozen half way (CaptureThemeSection)
+    Expander* revealExpander           = nullptr;
     D2D1_RECT_F pageHostContent{};
     size_t presentationLinkOffset  = 0u;
     size_t presentationMatchOffset = 0u;
@@ -1565,6 +2292,15 @@ void AddComboItems(ComboBox& combo)
         scene.pageHostContent = tile.content;
     }
     {
+        // W5.14: the same page change under the Reduce form, beside the full one. One DIP of slack on each side: a capture's
+        // size is rounded up to whole pixels, and the preview must not shrink it; its left edge is on a whole DIP.
+        const Tile tile  = flow.Next(*scene.root, L"PageHost / Transition (Reduce)");
+        auto* preview    = scene.root->AddChild<GalleryBitmapPreview>(std::move(menuCaptures.reducedPageChange));
+        const float left = std::floor(tile.content.left);
+        preview->SetBounds(
+            D2D1::RectF(left - 1.0f, tile.content.top, left + std::ceil(kGalleryFieldWidthDip) + 1.0f, tile.content.top + kGalleryTransitionHeightDip + 1.0f));
+    }
+    {
         const Tile tile = flow.Next(*scene.root, L"PopupLayer / Overlay");
         auto* popup     = scene.root->AddChild<PopupLayer>();
         popup->SetBounds(tile.content);
@@ -1644,6 +2380,110 @@ void AddComboItems(ComboBox& combo)
         card->SetRenderTransform(D2D1::Matrix3x2F::Rotation(-6.0f));
         card->SetOpacity(0.6f);
     }
+    {
+        // W10.3: a Grid with two ready rows, two pending rows past their grace and a failed row. Last on the sheet, so no
+        // earlier tile moves. The capture stops the clock (CaptureThemeSection).
+        const Tile tile            = flow.Next(*scene.root, L"Grid / Rows still loading", 3u, 200.0f);
+        scene.placeholderGridModel = std::make_unique<GalleryPlaceholderGridModel>();
+        auto* grid                 = scene.root->AddChild<Grid>();
+        grid->SetBounds(tile.content);
+        grid->SetHeaderHeightDip(30.0f);
+        grid->SetRowHeightDip(24.0f);
+        grid->SetModel(scene.placeholderGridModel.get());
+        scene.hasPlaceholderTiles = true;
+    }
+    {
+        const Tile tile            = flow.Next(*scene.root, L"Tree / Rows that load later", 3u, 200.0f);
+        scene.placeholderTreeModel = std::make_unique<GalleryPlaceholderTreeModel>();
+        auto* tree                 = scene.root->AddChild<Tree>();
+        tree->SetBounds(tile.content);
+        tree->SetModel(scene.placeholderTreeModel.get());
+    }
+    {
+        // W5.5: a StackPanel with its layout transition on, four items; the capture takes the first item out and freezes the
+        // glide half way (CaptureThemeSection): the three others half way up to their new places, the removed item's picture at
+        // half its opacity under them. Last on the sheet, so no earlier tile moves.
+        const Tile tile = flow.Next(*scene.root, L"StackPanel / Mid glide", 1u, 160.0f);
+        auto* stack     = scene.root->AddChild<StackPanel>();
+        stack->SetBounds(tile.content);
+        stack->SetGap(6);
+        stack->SetLayoutTransitionEnabled(true);
+        for (int i = 0; i < 4; ++i)
+        {
+            auto* item = stack->AddChild<Button>(std::format(L"Item {}", i + 1));
+            stack->SetChildExtent(item, 22);
+        }
+        stack->ApplyLayout();
+        scene.glideStack = stack;
+    }
+    {
+        // W5.15: the same Expander in three tiles, one per point of its reveal: collapsed at rest (0), toggled open and frozen
+        // half way by the capture (0.5, CaptureThemeSection), open at rest (1). Each sits directly in a StackPanel that glides,
+        // with a sibling below it, so the sibling's glide shows at 0.5. The collapsed one shows the leading icon and the
+        // summary. Last on the sheet, so no earlier tile moves.
+        constexpr float kRevealContentDip = 64.0f;
+        const auto addExpanderTile        = [&](std::wstring label, bool expanded, bool decorated) -> StackPanel*
+        {
+            const Tile tile = flow.Next(*scene.root, std::move(label), 1u, 180.0f);
+            auto* stack     = scene.root->AddChild<StackPanel>();
+            stack->SetBounds(tile.content);
+            stack->SetGap(6);
+            stack->SetLayoutTransitionEnabled(true);
+            auto* expander = stack->AddChild<Expander>(L"Section");
+            if (decorated)
+            {
+                expander->SetLeadingIcon(L"\uE713");
+                expander->SetSummary(L"3 items");
+            }
+            Require(SUCCEEDED(expander->SetContentHeight(kRevealContentDip)), "gallery Expander tile takes its content height");
+            auto* content = expander->SetContent<Panel>();
+            Require(content != nullptr, "gallery Expander tile takes its content");
+            const float top = tile.content.top + Expander::kHeaderHeightDip;
+            auto* text      = content->AddChild<Label>(L"Content of the section");
+            text->SetBounds(D2D1::RectF(tile.content.left + 12.0f, top + 2.0f, tile.content.right - 12.0f, top + 22.0f));
+            // The button straddles the content's half height (32 DIP), so the clip at 0.5 cuts through it.
+            auto* apply = content->AddChild<Button>(L"Apply");
+            apply->SetBounds(D2D1::RectF(tile.content.left + 12.0f, top + 24.0f, tile.content.left + 112.0f, top + 54.0f));
+            expander->SetExpanded(expanded);
+            stack->SetChildExtent(expander, expander->GetLayoutHeight());
+            auto* sibling = stack->AddChild<Button>(L"Below");
+            stack->SetChildExtent(sibling, 24);
+            stack->ApplyLayout();
+            if (! expanded && ! decorated)
+                scene.revealExpander = expander;
+            return stack;
+        };
+        static_cast<void>(addExpanderTile(L"Expander / Collapsed", false, true));
+        scene.revealStack = addExpanderTile(L"Expander / Half revealed", false, false);
+        static_cast<void>(addExpanderTile(L"Expander / Expanded", true, false));
+    }
+    {
+        // W5.9: a tab held in mid-drag, in a strip of each direction. Last on the sheet, so no earlier tile moves. The capture
+        // is as large as the preview, and its corner is on a multiple of 4 DIP: whole pixels at every scale, nothing resampled.
+        const auto addDraggedTabTile = [&](std::wstring label, WindowHostBitmapCapture capture)
+        {
+            const Tile tile  = flow.Next(*scene.root, std::move(label), 2u, 136.0f);
+            auto* preview    = scene.root->AddChild<GalleryBitmapPreview>(std::move(capture));
+            const float left = std::ceil(tile.content.left / 4.0f) * 4.0f;
+            const float top  = std::ceil(tile.content.top / 4.0f) * 4.0f;
+            preview->SetBounds(D2D1::RectF(left, top, left + kGalleryDraggedTabsWidthDip, top + kGalleryDraggedTabsHeightDip));
+        };
+        addDraggedTabTile(L"TabControl / Reorder drag", std::move(menuCaptures.draggedTab));
+        addDraggedTabTile(L"TabControl / Reorder drag (right to left)", std::move(menuCaptures.draggedTabRightToLeft));
+    }
+    // W5.4: one motion of a control held half way in each tile. Last on the sheet, so no earlier tile moves; placed as the
+    // dragged tabs are, so nothing is resampled.
+    for (size_t index = 0u; index < kGalleryHeldMotionTiles.size(); ++index)
+    {
+        const GalleryHeldMotionTile& held = kGalleryHeldMotionTiles[index];
+        const Tile tile                   = flow.Next(*scene.root, std::wstring(held.label), 1u, held.heightDip);
+        auto* preview                     = scene.root->AddChild<GalleryBitmapPreview>(std::move(menuCaptures.heldMotions[index]));
+        const float left                  = std::ceil(tile.content.left / 4.0f) * 4.0f;
+        const float top                   = std::ceil(tile.content.top / 4.0f) * 4.0f;
+        const D2D1_RECT_F bounds          = D2D1::RectF(left, top, left + held.sizeDip.width, top + held.sizeDip.height);
+        Require(bounds.right <= tile.content.right && bounds.bottom <= tile.content.bottom, "a motion held half way fits its gallery tile");
+        preview->SetBounds(bounds);
+    }
     if (flow.rowHeight > 0.0f)
     {
         flow.NewRow();
@@ -1688,11 +2528,32 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
     ResizeClientArea(window, DipsToPixelsCeil(window.Host(), kGalleryWidthDip), DipsToPixelsCeil(window.Host(), scene.heightDip));
     window.Host().SetTheme(theme.palette);
     window.Host().SetRoot(std::move(scene.root));
+    // W5.5: the StackPanel tile's pass in its host, which its glide starts from (the scene's own pass ran before the host).
+    if (scene.glideStack)
+        scene.glideStack->ApplyLayout();
+    if (scene.revealStack) // W5.15: the same for the half revealed Expander's StackPanel
+        scene.revealStack->ApplyLayout();
 
     // A full sheet can take longer than an animation tick under ASAN. Bound queue
     // settling by time; the explicit redraw below establishes the captured frame.
+    // The first frame is a condition, not a duration: the pump's time can run out before the sheet was ever painted, and the
+    // later steps need that paint (the StackPanel tile keeps a removed item's picture only of a panel painted with its glide
+    // on, W5.5; the placeholders' waiting starts at it, W10.3). The test watchdog is the only limit.
+    // W10.3: the placeholder tiles take their grace from a stopped clock: the first paint at 1,000 ms starts the waiting, the
+    // capture is at 1,150 ms (the first instant the bars show; the gallery's themes reduce motion, so they do not pulse and
+    // have the full opacity the pulse starts from). No wall clock enters the picture.
+    constexpr uint64_t kPlaceholderFirstPaintMs = 1'000u;
+    constexpr uint64_t kPlaceholderCaptureMs    = 1'150u;
+    const auto restorePlaceholderClock          = wil::scope_exit([&]() noexcept { window.Host().DebugSetAnimationClockForTest(std::nullopt); });
+    if (scene.hasPlaceholderTiles)
+        window.Host().DebugSetAnimationClockForTest(kPlaceholderFirstPaintMs);
     ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
     window.PumpMessages(100u);
+    while (window.Host().DebugGetRenderCount() == 0u)
+    {
+        RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        window.PumpMessages(100u);
+    }
 
     if (scene.hoverButton)
     {
@@ -1760,7 +2621,35 @@ void ResizeClientArea(AttachedHostWindow& window, UINT widthPx, UINT heightPx)
         Require(scene.pageHost->HasActiveTransition(), "gallery PageHost tile starts its transition");
         scene.pageHost->DebugFreezeTransitionProgress(0.5f);
     }
+    // W5.5: the StackPanel tile shows its layout glide frozen half way: its first item is taken out (and destroyed) and the
+    // panel laid out again, so the three others glide up by an item and a gap and the removed item's picture fades out. The
+    // gallery's themes reduce motion: the diagnostics seam glides anyway and holds every sample at 0.5, for this capture only.
+    Detail::SetLayoutGlideFrozenForTest(0.5f);
+    const auto restoreLayoutGlide = wil::scope_exit([]() noexcept { Detail::SetLayoutGlideFrozenForTest(std::nullopt); });
+    if (scene.glideStack)
+    {
+        Require(! scene.glideStack->GetChildren().empty(), "gallery StackPanel tile has items");
+        scene.glideStack->TakeChild(0u).reset();
+        static_cast<void>(scene.glideStack->CompactChildren());
+        scene.glideStack->ApplyLayout();
+        Require(PaintExtentAccess::LayoutGlidePictureBytes(*scene.glideStack) > 0u, "gallery StackPanel tile keeps the removed item's picture");
+    }
+    // W5.15: the half revealed Expander tile is toggled open now and shown at reveal progress 0.5: the content clipped to half its
+    // height and faded to half, the chevron half turned, and the sibling below half way down through its StackPanel's glide
+    // (held at 0.5 by the layout glide seam above). The gallery's themes reduce motion, which lands the reveal at once: the
+    // diagnostics seam paints this Expander's reveal at 0.5 anyway, for this capture only.
+    Detail::SetExpanderRevealFrozenForTest(scene.revealExpander, 0.5f);
+    const auto restoreExpanderReveal = wil::scope_exit([]() noexcept { Detail::SetExpanderRevealFrozenForTest(nullptr, std::nullopt); });
+    if (scene.revealStack && scene.revealExpander)
+    {
+        scene.revealExpander->SetExpanded(true);
+        Require(scene.revealExpander->IsExpanded(), "gallery Expander tile expands");
+        scene.revealStack->SetChildExtent(scene.revealExpander, scene.revealExpander->GetLayoutHeight());
+        scene.revealStack->ApplyLayout();
+    }
 
+    if (scene.hasPlaceholderTiles)
+        window.Host().DebugSetAnimationClockForTest(kPlaceholderCaptureMs);
     RedrawWindow(window.Hwnd(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     window.PumpMessages(100u);
 
@@ -2360,14 +3249,17 @@ struct GalleryTileCapture
     return (percent * USER_DEFAULT_SCREEN_DPI) / 100u;
 }
 
-// A tile's frame in device pixels at a DPI: each DIP edge rounded to the nearest pixel.
+// A tile's frame in device pixels at a DPI: each DIP edge rounded to the nearest pixel, in the float arithmetic the library
+// snaps the card's frame with (SnapDipAt: std::round(dip * scale) with scale = dpi / 96.0f). At 175% an edge such as the
+// 247.142853 DIP left of the second column is 432.5 in float but 432.49999 in double: rounding in double cut the picture one
+// pixel left of the frame the library draws.
 [[nodiscard]] RECT GalleryTileRectPx(const D2D1_RECT_F& outerDip, UINT dpi) noexcept
 {
-    const double scale = static_cast<double>(dpi) / static_cast<double>(USER_DEFAULT_SCREEN_DPI);
-    return RECT{static_cast<LONG>(std::lround(static_cast<double>(outerDip.left) * scale)),
-                static_cast<LONG>(std::lround(static_cast<double>(outerDip.top) * scale)),
-                static_cast<LONG>(std::lround(static_cast<double>(outerDip.right) * scale)),
-                static_cast<LONG>(std::lround(static_cast<double>(outerDip.bottom) * scale))};
+    const float scale = static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+    return RECT{static_cast<LONG>(std::round(outerDip.left * scale)),
+                static_cast<LONG>(std::round(outerDip.top * scale)),
+                static_cast<LONG>(std::round(outerDip.right * scale)),
+                static_cast<LONG>(std::round(outerDip.bottom * scale))};
 }
 
 [[nodiscard]] WindowHostBitmapCapture CropGalleryCapture(const WindowHostBitmapCapture& sheet, const RECT& rectPx)
@@ -2606,8 +3498,12 @@ const GalleryTheme& LightGalleryTheme()
 
 // When two captures of one sheet differ: the rectangle the differing pixels span, every tile they fall in with its count,
 // and both crops of that rectangle under .build/test-artifacts/gallery-determinism/<process>, so the next failure names its
-// source. Printed only when the captures differ.
-void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const WindowHostBitmapCapture& second, std::span<const GalleryTileRecord> records)
+// source. Printed only when the captures differ. Without `keepPictures` it only prints.
+void ReportGallerySheetDifference(const WindowHostBitmapCapture& first,
+                                  const WindowHostBitmapCapture& second,
+                                  std::span<const GalleryTileRecord> records,
+                                  UINT dpi          = USER_DEFAULT_SCREEN_DPI,
+                                  bool keepPictures = true)
 {
     if (first.widthPx != second.widthPx || first.heightPx != second.heightPx)
         return;
@@ -2627,7 +3523,7 @@ void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const Wi
             bool inTile = false;
             for (size_t index = 0u; index < records.size(); ++index)
             {
-                const RECT tile = GalleryTileRectPx(records[index].outerDip, USER_DEFAULT_SCREEN_DPI);
+                const RECT tile = GalleryTileRectPx(records[index].outerDip, dpi);
                 if (static_cast<LONG>(x) >= tile.left && static_cast<LONG>(x) < tile.right && static_cast<LONG>(y) >= tile.top &&
                     static_cast<LONG>(y) < tile.bottom)
                 {
@@ -2645,6 +3541,8 @@ void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const Wi
             std::wcerr << L"  [GALLERY]   " << perTile[index] << L" differing pixels in tile \"" << records[index].label << L"\"\n";
     if (outsideTiles != 0u)
         std::cerr << "  [GALLERY]   " << outsideTiles << " differing pixels outside every tile\n";
+    if (! keepPictures)
+        return;
     const std::filesystem::path directory =
         FindRepoRootForDxUiTests() / L".build" / L"test-artifacts" / L"gallery-determinism" / std::to_wstring(GetCurrentProcessId());
     std::error_code ec;
@@ -2656,10 +3554,55 @@ void ReportGallerySheetDifference(const WindowHostBitmapCapture& first, const Wi
         std::cerr << "  [GALLERY]   crops and sheets written to " << directory.string() << '\n';
 }
 
+// Windows can draw some glyphs of a face and size a little differently just after the machine first uses them, and switch once
+// within about a second (Specs/Testing/Testing_Validation.md). A verified capture that spans the switch reports pixels no
+// control changed, and two captures around it differ. So the sheet is painted first with nothing verified, each time on a
+// device stack of its own (no glyph image a device holds passes to the next capture), until two captures in a row are equal.
+// Past the bound the real capture judges: nothing fails here.
+void PaintGallerySheetBeforeCapture(const GalleryTheme& theme, UINT dpi)
+{
+    constexpr unsigned kMaximumCaptures = 5u;
+    const bool verified                 = Detail::GetPaintRegionVerificationForTest();
+    Detail::SetPaintRegionVerificationForTest(false);
+    const auto restoreVerification = wil::scope_exit([&]() noexcept { Detail::SetPaintRegionVerificationForTest(verified); });
+
+    WindowHostBitmapCapture previous;
+    unsigned captures = 0u;
+    bool equal        = false;
+    while (! equal && captures < kMaximumCaptures)
+    {
+        std::vector<GalleryTileRecord> records;
+        WindowHostBitmapCapture current = CaptureThemeSection(theme, dpi, &records);
+        static_cast<void>(ReleaseRetainedNativeDeviceStack());
+        Require(! HasSharedDeviceStackForTest(GetCurrentThreadId()), "a gallery sheet painted before its capture leaves no device stack behind");
+        ++captures;
+        if (captures > 1u)
+        {
+            const BitmapComparisonStats stats = CompareWindowHostBitmapCapturesForTest(current, previous, 0u);
+            equal                             = stats.totalPixels > 0u && stats.differingPixels == 0u;
+            if (! equal)
+            {
+                std::cerr << std::format("  [GALLERY] sheet at {} DPI: paints {} and {} before its capture differ in {} pixels, by at most {} levels\n",
+                                         dpi,
+                                         captures - 1u,
+                                         captures,
+                                         stats.differingPixels,
+                                         stats.maxChannelDelta);
+                ReportGallerySheetDifference(previous, current, records, dpi, false);
+            }
+        }
+        previous = std::move(current);
+    }
+    std::cerr << std::format(
+        "  [GALLERY] sheet at {} DPI painted {} times before its capture, the last two {}\n", dpi, captures, equal ? "equal" : "still different");
+}
+
 // A tile captured at 100% through the scale option is today's sheet, cropped: the option adds no second capture path.
 void TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet()
 {
     const GalleryTheme& theme = LightGalleryTheme();
+    // In every configuration: the two captures below are compared with each other, verified or not.
+    PaintGallerySheetBeforeCapture(theme, USER_DEFAULT_SCREEN_DPI);
     std::vector<GalleryTileRecord> records;
     const WindowHostBitmapCapture today   = CaptureThemeSection(theme, USER_DEFAULT_SCREEN_DPI, &records);
     const std::vector<std::wstring> named = {L"StatusStrip", L"TextField"};
@@ -2687,12 +3630,18 @@ void TestGalleryTileCapturesAtScaleHaveScaledPixelSizes()
     const GalleryTheme& theme             = LightGalleryTheme();
     const std::vector<std::wstring> named = {L"StatusStrip", L"TextField / Multiline"};
     std::vector<bool> matched;
+    // Nothing here compares pixels: only the frame verifier, where it is on, can see a font's switch.
+    const bool verified = Detail::GetPaintRegionVerificationForTest();
+    if (verified)
+        PaintGallerySheetBeforeCapture(theme, USER_DEFAULT_SCREEN_DPI);
     const std::vector<GalleryTileCapture> base = CaptureGalleryTiles(theme, USER_DEFAULT_SCREEN_DPI, named, matched);
     Require(base.size() == 2u, "the filters select one StatusStrip tile and the multiline TextField tile");
 
     for (const UINT percent : {125u, 150u})
     {
         const UINT dpi = GalleryDpiForScalePercent(percent);
+        if (verified)
+            PaintGallerySheetBeforeCapture(theme, dpi);
         WindowHostBitmapCapture sheet;
         const std::vector<GalleryTileCapture> scaled = CaptureGalleryTiles(theme, dpi, named, matched, &sheet);
         Require(scaled.size() == base.size(), "a scaled capture selects the same tiles");
@@ -2715,10 +3664,144 @@ void TestGalleryTileCapturesAtScaleHaveScaledPixelSizes()
         }
     }
 }
+
+// The two dragged tab tiles (W5.9), in both directions, in Light and in High Contrast, at 100% and 150%: captured twice they
+// are the same pixels, the gap shows the strip, and beside the lifted picture's edge there is its shadow, or in High Contrast
+// the strip itself, the edge being the border, square at its corner.
+void TestGalleryDraggedTabTiles()
+{
+    const std::vector<GalleryTheme> themes = BuildGalleryThemes();
+    for (const wchar_t* const slug : {L"light", L"high-contrast"})
+        for (const bool rightToLeft : {false, true})
+            for (const UINT percent : {100u, 150u})
+            {
+                const auto theme = std::ranges::find(themes, std::wstring_view(slug), &GalleryTheme::slug);
+                Require(theme != themes.end(), "the dragged tab's theme is one of the gallery's");
+                const UINT dpi                       = GalleryDpiForScalePercent(percent);
+                const GalleryDraggedTabCapture tile  = CaptureDraggedTabForGallery(theme->palette, rightToLeft, dpi);
+                const GalleryDraggedTabCapture again = CaptureDraggedTabForGallery(theme->palette, rightToLeft, dpi);
+                const BitmapComparisonStats repeated = CompareWindowHostBitmapCapturesForTest(tile.pixels, again.pixels, 0u);
+                const float scale                    = static_cast<float>(dpi) / static_cast<float>(USER_DEFAULT_SCREEN_DPI);
+                const auto device                    = [scale](float dip) { return std::lround(dip * scale); };
+                const auto pixel                     = [&tile](long x, long y)
+                {
+                    Require(x >= 0 && y >= 0 && x < static_cast<long>(tile.pixels.widthPx) && y < static_cast<long>(tile.pixels.heightPx),
+                            "a checked pixel of the dragged tab tile lies within it");
+                    const size_t offset       = (static_cast<size_t>(y) * tile.pixels.widthPx + static_cast<size_t>(x)) * 4u;
+                    const uint8_t* const bgra = tile.pixels.bgraPixels.data() + offset;
+                    return (static_cast<uint32_t>(bgra[2]) << 16u) | (static_cast<uint32_t>(bgra[1]) << 8u) | bgra[0];
+                };
+                // The picture's edge on the side of the gap, and the way from it into the gap.
+                const long out          = rightToLeft ? 1 : -1;
+                const long edge         = rightToLeft ? device(tile.pictureDip.right) - 1 : device(tile.pictureDip.left);
+                const long top          = device(tile.pictureDip.top);
+                const long middle       = device((tile.pictureDip.top + tile.pictureDip.bottom) * 0.5f);
+                const auto strip        = pixel(device(rightToLeft ? 2.0f : kGalleryDraggedTabsWidthDip - 2.0f), middle);
+                const auto gap          = pixel(device(rightToLeft ? tile.slotDip.right - 4.0f : tile.slotDip.left + 4.0f), middle);
+                const auto beside       = pixel(edge + (out * 3), middle);
+                const auto side         = pixel(edge, middle);
+                const auto corner       = pixel(edge - out, top);
+                const bool highContrast = theme->palette.highContrast;
+                std::cout << std::format("  gallery dragged tab ({}, {}, {}%): {} pixels differ between two captures; "
+                                         "strip {:06x}, gap {:06x}, beside {:06x}, edge {:06x}, corner {:06x}\n",
+                                         highContrast ? "high contrast" : "light",
+                                         rightToLeft ? "right to left" : "left to right",
+                                         percent,
+                                         repeated.differingPixels,
+                                         strip,
+                                         gap,
+                                         beside,
+                                         side,
+                                         corner);
+                Require(repeated.totalPixels > 0u && repeated.differingPixels == 0u, "the dragged tab tile is the same at every capture");
+                Require(gap == strip, "the dragged tab tile shows the strip in the dragged tab's slot");
+                Require((beside == strip) == highContrast, "the dragged tab tile shows a shadow beside its picture, and none in High Contrast");
+                if (highContrast)
+                {
+                    const uint32_t border = PackArgbForGallery(theme->palette.border) & 0xFFFFFFu;
+                    Require(border != strip && side == border && corner == border,
+                            "the dragged tab tile shows a square picture with its border in High Contrast");
+                }
+            }
+}
+
+// The tiles of motions held half way, or those of the edge fades, in Light and in High Contrast, at 100% and 150%: captured
+// twice a tile is the same pixels, and each of its named places has a colour strictly between its two ends, or in High
+// Contrast the colour of the second one. Returns the failures.
+[[nodiscard]] size_t CountGalleryHeldTileFailures(bool edgeFades)
+{
+    const std::vector<GalleryTheme> themes = BuildGalleryThemes();
+    // Between the two colours in every channel, and strictly in each one that has a level between them.
+    const auto between = [](const GalleryMotionPoint& point) noexcept
+    {
+        bool strictly = false;
+        for (const uint32_t shift : {0u, 8u, 16u})
+        {
+            const uint32_t from = (point.from >> shift) & 0xFFu, held = (point.held >> shift) & 0xFFu, to = (point.to >> shift) & 0xFFu;
+            const uint32_t low = (std::min)(from, to), high = (std::max)(from, to);
+            if (high - low < 2u ? (held < low || held > high) : (held <= low || held >= high))
+                return false;
+            strictly = strictly || high - low >= 2u;
+        }
+        return strictly;
+    };
+    size_t failures = 0u;
+    for (const GalleryHeldMotionTile& held : kGalleryHeldMotionTiles)
+        for (const wchar_t* const slug : {L"light", L"high-contrast"})
+            for (const UINT percent : {100u, 150u})
+            {
+                if (held.edgeFade != edgeFades)
+                    continue;
+                const auto theme = std::ranges::find(themes, std::wstring_view(slug), &GalleryTheme::slug);
+                Require(theme != themes.end(), "the theme of a motion held half way is one of the gallery's");
+                const UINT dpi                       = GalleryDpiForScalePercent(percent);
+                const bool highContrast              = theme->palette.highContrast;
+                const GalleryHeldMotionCapture tile  = held.capture(theme->palette, dpi, true);
+                const GalleryHeldMotionCapture again = held.capture(theme->palette, dpi, false);
+                const BitmapComparisonStats repeated = CompareWindowHostBitmapCapturesForTest(tile.pixels, again.pixels, 0u);
+                const bool same                      = repeated.totalPixels > 0u && repeated.differingPixels == 0u;
+                // A place may keep its colour in High Contrast (a field's fill, whose border alone tells the hover); not every one.
+                bool placed = std::ranges::any_of(tile.points, [](const GalleryMotionPoint& point) noexcept { return point.from != point.to; });
+                std::cout << std::format("  gallery {} ({}, {}%): {} pixels differ between two captures; {}",
+                                         GalleryJsonString(held.label),
+                                         highContrast ? "high contrast" : "light",
+                                         percent,
+                                         repeated.differingPixels,
+                                         edgeFades ? (tile.started ? "fades" : "no fade") : (tile.started ? "moves" : "landed"));
+                for (const GalleryMotionPoint& point : tile.points)
+                {
+                    placed = placed && (highContrast ? point.held == point.to : between(point));
+                    std::cout << std::format("; {} {:06x} -> {:06x} -> {:06x}", point.name, point.from, point.held, point.to);
+                }
+                std::cout << '\n';
+                if (! same || ! placed || tile.started == highContrast)
+                    ++failures;
+            }
+    return failures;
+}
+
+// Each named place of a moving part is between the colours the same control shows before the change and once it has settled;
+// in High Contrast, where a colour lands at once, it has the settled one (W5.4).
+void TestGalleryFrozenMotionTiles()
+{
+    Require(CountGalleryHeldTileFailures(false) == 0u,
+            "a tile of a motion held half way is the same at every capture and shows its moving part half way, or landed in High Contrast");
+}
+
+// At each edge of a scrolled Tree and Grid the selected row's fill is between the surface and the same fill past the fade; in
+// High Contrast, where there is no fade, it is that fill (W5.3).
+void TestGalleryEdgeFadeTiles()
+{
+    Require(CountGalleryHeldTileFailures(true) == 0u,
+            "a tile of the edge fades is the same at every capture and shows a fade at both edges, or none in High Contrast");
+}
 } // namespace
 
 void RunGalleryScaleTests()
 {
+    DXUI_RUN_TEST(TestGalleryDraggedTabTiles);
+    DXUI_RUN_TEST(TestGalleryEdgeFadeTiles);
+    DXUI_RUN_TEST(TestGalleryFrozenMotionTiles);
     DXUI_RUN_TEST(TestGalleryTileCaptureAtOneHundredPercentMatchesTheSheet);
     DXUI_RUN_TEST(TestGalleryTileCapturesAtScaleHaveScaledPixelSizes);
 }

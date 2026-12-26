@@ -299,6 +299,11 @@ inline const std::array kRows{
     Row{"FormPanel::SetGap", L, {}, [](Scene& s) -> Control* { return Add<DxUi::FormPanel>(s); }, [](Control& c, bool b) { static_cast<void>(As<DxUi::FormPanel>(c).SetGap(b ? 6.0f : 5.0f, 4.0f)); }},
     Row{"FormPanel::SetPadding", L, {}, [](Scene& s) -> Control* { return Add<DxUi::FormPanel>(s); }, [](Control& c, bool b) { static_cast<void>(As<DxUi::FormPanel>(c).SetPadding(b ? 6.0f : 5.0f)); }},
     Row{"FormPanel::SetLayoutTransitionEnabled", Non, {}, [](Scene& s) -> Control* { return Add<DxUi::FormPanel>(s); }, [](Control& c, bool b) { As<DxUi::FormPanel>(c).SetLayoutTransitionEnabled(b); }},
+    Row{"Expander::SetTitle", L | P | N, {}, [](Scene& s) -> Control* { return Add<DxUi::Expander>(s); }, [](Control& c, bool b) { As<DxUi::Expander>(c).SetTitle(b ? L"Second" : L"First"); }},
+    Row{"Expander::SetLeadingIcon", L | P, {}, [](Scene& s) -> Control* { return Add<DxUi::Expander>(s); }, [](Control& c, bool b) { As<DxUi::Expander>(c).SetLeadingIcon(b ? L"\xE710" : L"\xE711"); }},
+    Row{"Expander::SetSummary", L | P, {}, [](Scene& s) -> Control* { return Add<DxUi::Expander>(s); }, [](Control& c, bool b) { As<DxUi::Expander>(c).SetSummary(b ? L"b" : L"a"); }},
+    Row{"Expander::SetContentHeight", L | P, {}, [](Scene& s) -> Control* { return Add<DxUi::Expander>(s); }, [](Control& c, bool b) { static_cast<void>(As<DxUi::Expander>(c).SetContentHeight(b ? 120.0f : 100.0f)); }},
+    Row{"Expander::SetCallerAcknowledged", Non, {}, [](Scene& s) -> Control* { return Add<DxUi::Expander>(s); }, [](Control& c, bool b) { As<DxUi::Expander>(c).SetCallerAcknowledged(b); }},
     Row{"ScrollPanel::SetContentHeight", P, {}, NewScrollPanel, [](Control& c, bool b) { As<DxUi::ScrollPanel>(c).SetContentHeight(b ? 2000.0f : 1500.0f); }},
     Row{"ScrollPanel::SetScrollOffset", P | H, {}, NewScrollPanel, [](Control& c, bool b) { As<DxUi::ScrollPanel>(c).SetScrollOffset(b ? 20.0f : 10.0f); }},
     Row{"ScrollPanel::SetScrollStepDip", Non, {}, NewScrollPanel, [](Control& c, bool b) { As<DxUi::ScrollPanel>(c).SetScrollStepDip(b ? 30.0f : 20.0f); }},
@@ -318,6 +323,7 @@ inline const std::array kRows{
     Row{"Grid::SetHeaderBusy", P, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetHeaderBusy(b); }},
     Row{"Grid::SetHeaderBusyColumn", P, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetHeaderBusyColumn(b ? 2u : 1u); }},
     Row{"Grid::SetSortSpec", P, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetSortSpec(DxUi::GridSortSpec{.columnIndex = b ? 2u : 1u, .direction = DxUi::SortDirection::Ascending}); }},
+    Row{"Grid::SetLayoutTransitionEnabled", Non, {}, NewGrid, [](Control& c, bool b) { As<DxUi::Grid>(c).SetLayoutTransitionEnabled(b); }},
 };
 // clang-format on
 

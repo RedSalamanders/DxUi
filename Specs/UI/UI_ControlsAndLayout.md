@@ -282,7 +282,8 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   same steps for a control whose frames repaint only the rectangle `ink()` returns (the TabControl's selection strip).
 - A state change lands at once, with no motion and no block, under one rule (`Detail::StateChangeLandsAtOnce`, shared by
   the Button family and the controls with their own block): no host, a control not yet painted, a disabled control, a
-  control whose own visibility flag is off, or the host's motion policy (reduced motion). A control under a hidden
+  control whose own visibility flag is off, or a motion policy that does not play the class of what moves (every class
+  under the `Remove` form of reduced motion, movements and loops under `Reduce`). A control under a hidden
   ancestor still starts its motion, which the host holds unseen; shown again, it is where the host's clock puts it (W3.4).
 - A control that keeps its fields in a lazily allocated motion block (W5.4) frees the block in one place only: its own
   `Tick`, after the advance returned, once every field rests (`Detail::ReleaseMotionAtRest`). Every other path that lands
@@ -319,13 +320,44 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   limit is served by one shared fallback brush set to its colour (two fetched before drawing would draw in the second
   colour), never by a keyed entry. A plain scope (a Tree row's fade) sends every colour the cache does not hold to the
   transition brushes.
-- Under reduced motion a changed target lands at once: one routing, no request, no tick; turned on in flight, the next tick
-  lands every field.
+- [Reduced motion](UI_ThemeAndTypography.md#reduced-motion) has two forms. Where the motion policy does not play the
+  motion's class (its token's, unless the call names the class of what it moves: every motion under `Remove`, a movement
+  or a loop under `Reduce`) a changed target lands at once: one routing, no request, no tick; a policy that turns so in
+  flight lands the field at the next tick.
 - A field's target is the final visual quantity it draws (W5.4): `Paint` reads each field alone and never combines two
   fields' progress with `max` or a product. A state change that moves two quantities starts two fields. The `Checkbox`
   moves its indicator fill toward "checked or indeterminate", its check mark toward "checked and not indeterminate" and
   its dash toward "indeterminate", so a toggle of an indeterminate box leaves the fill at rest and moves the dash and the
   mark, and clearing "checked and indeterminate" draws no mark on the way.
+- **No color between two system colors** (W5.14). In High Contrast no colour is shown between two colours while a state
+  changes. Every colour change in place (hover, press, focus,
+  selection, highlight, a scroll bar's hot colour) lands at once under every form of motion, full motion included, with
+  the small size its field carries: no start, no tick, and one landing per field (a list whose highlight or selection
+  moves notes one landing for the change, or one per row it touches). A field that travels (the `Toggle`'s
+  knob, the `Checkbox`'s mark and dash, the `RadioButton`'s dot, the `PageIndicator`'s position) follows the form
+  of motion, and every colour it carries is painted at its end from the first frame; a `RadioButton`'s dot that shrinks
+  away, whose end look has no dot, is drawn in the text colour, as the `Checkbox`'s mark that leaves. A whole picture
+  that appears or goes (a page's cross-fade, the tooltip, an opacity, the `Grid`'s sort glyph) still fades. When High
+  Contrast arrives while a colour is in flight, the next frame paints its end and the next tick lands it. When High
+  Contrast leaves while a travel is in flight, the colours the travel carries follow its progress again, in between, for
+  the rest of it. The rule is about changes, not about looks at rest, with one exception: the look a hover lands on in a
+  `TextField` or a `ComboBox` is itself made of whole palette colours ("Hovered fields in High Contrast").
+- **Hovered fields in High Contrast** (W5.14). The hover of an enabled `TextField` or `ComboBox` mixes no colour: its
+  fill stays `inputFill` and only outlines change, each to a whole colour. The one exception is the pointer over the
+  field's clear or reveal button, which `TextField::Paint` still fills with the translucent `hoverFill` (`pressedFill`
+  while pressed) over the field. While it is not focused, its border takes the theme's text colour, whole; focused,
+  hovered or not, the border is `focusStroke`, so that the two differ (in a theme whose `focusStroke` is itself the
+  text colour, because the selection colour and the accent do not stand out on the window, their borders look alike). A
+  focused `TextField` under the pointer therefore shows no hover: outside High Contrast its cue is the fill's tint,
+  which High Contrast does not mix. The drop button's border of a Window or a Modern box takes that same hover colour,
+  focused or not and open or not, and so does the split line of a Window or an Edit box, drawn over that border (an
+  Edit box's button border is its field's). The drop button keeps `buttonFill`, open or not; a Modern box has no outer
+  border, so its drop button's border alone shows the hover. The fields built on them follow: the `NumericStepper`'s
+  and the `ColorPicker`'s fields, the `RichTextEditor`'s frame, and the `TagPicker`'s frame (the Edit look). An editor
+  drawn without a border shows no hover in High Contrast, since `RichTextEditor::Paint` then fills its bounds only.
+  These are colours of the palette, which `MakeThemePalette` partly derives by mixing the consumer's colours. Light,
+  Dark and rainbow keep their hover mixes, and the other looks of a field (disabled, or open and not hovered) keep
+  theirs in High Contrast.
 - In High Contrast the focus ring and the focus tint do not fade (W5.4, assumption A11): the Button family draws them
   opaque on the frame focus shows and removes them on the frame it leaves. Its focus field lands at once there, and a fade
   in flight when High Contrast arrives is drawn at its target from the next frame. The focus rings of the `Slider`,
@@ -348,11 +380,248 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   - `ProgressBar`: determinate value: `spring.control`; indeterminate sweep: `curve.loop`.
   - `ThroughputGraph`: newest value and current-value marker: `spring.control`.
   - `PageIndicator`: selected dot: `spring.spatial`; focus ring: `spring.micro`.
-  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`.
+  - `TabControl`: selected tab chrome: `spring.spatial`; focus ring: `spring.micro`; page change: `curve.page`, or
+    `curve.fade` under the Reduce form of reduced motion (the third slice, "TabControl page change" below).
   - `Splitter`: hover, drag grip, focus ring, a subtle separator's handle: `spring.micro`.
   - `NumericStepper`: each step button's hover and press (its field's focus is the `TextField`'s): `spring.micro`.
   - `ColorSwatch`: hover, press, focus border and ring: `spring.micro`.
   - `ColorPicker`: its focus ring: `spring.micro`.
+- The animations moved by the second slice of W5.4, each with its own catalog test beside the rows:
+  - `PageHost` page change: `curve.page` ("Page transitions"). The transition, whether it runs, its start, its progress and
+    the diagnostics seam's frozen progress are held with its motions in the motion core; the `PageHost` keeps no start tick
+    or progress of its own. `SetPage` on a host with motion makes one start on the `PageHost` under `curve.page` (and, when
+    the connected element flies, one under `spring.spatial` and one under `curve.fade`); under the Reduce form of reduced
+    motion it makes one start, under `curve.fade`, and under Remove no start and one landing, and asks for no tick. The pictures are those of "Page transitions" at every instant
+    (`Embedded.Tests.PageTransitions.h`, `TestPageChangeIsOneCurvePageMotion`).
+  - `MenuPopup` slider item: the thumb's position, `spring.control`. A press or a drag onto another stop changes the item's
+    value and its accelerator text at once and moves the thumb from where it shows, with its velocity, so a drag across
+    several stops never jumps or restarts from rest; it makes one start on the popup's content control, which ticks the
+    position, repaints the popup on each frame it moves (the landing frame included) and asks for no tick once it lands
+    exactly on its stop. Between stops the thumb passes its stop by the spring's trace; the drawn position is held between
+    the first and the last stop, so at the ends the thumb and the filled part of the track stay in the track, as `Slider`
+    holds its own. Under reduced motion it makes no start and one landing, and asks for no tick
+    (`Controls.Tests.MenuSliderMotion.h`, suite `Animation`).
+  - `Grid` sort glyph: `spring.micro`, a row of the catalog itself ("Grid sort glyph"). A sort change cross-fades the glyph
+    from the old sort state (column and direction) to the new one by one progress from 0 to 1 in the `Grid`'s motion block,
+    started again from 0 by each change; while it moves the glyph space of both columns stays reserved, and once it lands the
+    header draws exactly the resting sort column. The fade landed after 140 ms on a linear curve before; the critically
+    damped spring lands about 220 ms after the change, without passing its end. The change makes one start; the frames
+    repaint the `Grid` as the frames of its old fade did; under `Remove`, before the first paint, without a host, or
+    when neither state sorts, it lands at once and asks for no tick.
+    The row's allocation clause (no C++ allocation over its frames) is checked in builds whose standard library adds no
+    checked-iterator proxies (Release): a Grid paint constructs strings on every paint, which Debug and sanitizer builds
+    count; the catalog prints the count there instead.
+  - `Grid` and `Tree` scrollbar track and thumb hot colour: `spring.micro`, rows of the catalog itself ("Grid scrollbar hot
+    colour", "Tree scrollbar hot colour"). Each scrollbar (the `Grid`'s two, the `Tree`'s one) moves two hot strengths, the
+    track's and the thumb's, toward the targets its hover and drag give (track 1 when the pointer is on the track or the
+    thumb or the thumb is dragged; thumb 1 when it is hovered or dragged, 0.45 when the track alone is hovered; 0 at
+    rest), one field each in the control's motion block, started from where it shows by each change. A change makes one
+    start per strength whose target changes (the pointer onto the thumb from outside: two). The colours are the resting
+    ones blended by the strengths, as before; an in-between colour is drawn through the paint's transition brushes. The
+    strengths moved linearly at one full span per 140 ms before, ticked from their own last tick; the critically damped
+    spring lands about 220 ms after the change, without passing its end, sampled on the host's clock. Its frames repaint
+    the control as the frames of the old transition did, the landing frame included; under `Remove`, before the
+    first paint, without a host, disabled or hidden, it lands at once (one landing per strength) and asks for no tick.
+    The `Grid` row's allocation clause is checked in Release only, as the sort glyph's.
+  - `Tree` expander chevron: `spring.control`, a row of the catalog itself ("Tree expander chevron"). An expand or collapse
+    the `Tree` animates turns its row's chevron by one progress from collapsed (0) to expanded (1) in the `Tree`'s motion
+    block, which holds a chevron only while it turns, in one of four slots with the item it turns for: a reversal
+    continues the item's own slot from where it shows, with its velocity; a turn that finds the four slots busy lands
+    the chevron nearest its landing and takes its slot, so the block never grows. The chevron turned for 240 ms on a
+    cubic-bezier(0.55, 0.55, 0, 1) before, restarted from rest by a reversal; the spring passes its end by a trace, which
+    the rotation shows, and lands about 420 ms after the change; its resting angles are unchanged. A change makes one
+    start; its frames repaint the `Tree` as the old turn's did, the landing frame included, and only while the last paint
+    drew a turning chevron ("Unseen motion" of `Rendering_Win32Host.md`: a chevron collapsed away or scrolled out of the
+    viewport keeps no frames, asks one tick at its settle, which lands it unseen, and is sampled on the host's clock when
+    shown again before that). Under reduced motion, before the first
+    paint, without a host, disabled or hidden, the chevron shows its state at once (one landing) and asks for no tick; a
+    refused toggle lands its chevron where the model puts it. The rows' expand and collapse glide is unchanged ("Tree
+    expansion and collapse motion").
+  - `Grid` spinners (a `Spinner` cell, the busy header's glyph) and indeterminate marquees (a `Marquee` cell with no
+    progress): `curve.loop`, rows of the catalog itself ("Grid busy header spinner", "Grid indeterminate marquee"). One
+    loop in the `Grid`'s motion block, 0 to 1 repeated on the host's clock from the tick that starts it, serves every one
+    of them; it runs while the last whole paint (or, when no paint has told, the model) shows one, and it stops, at rest,
+    when none shows, when the `Grid` is hidden, disabled or leaves its host, or under reduced motion. A spinner steps
+    through its four glyphs in 16 steps of 125 ms per loop (it showed a glyph for 120 ms of the host's absolute clock
+    before); a marquee band crosses its track once per loop, linearly, in 2,000 ms (1,400 ms before), and its phase starts
+    at 0 with the loop instead of from the host's absolute clock. While spinners alone show, the `Grid` is ticked once per
+    step, at its deadline, and repaints when the glyph changes; it asks for no frame between steps (it asked for every
+    frame before). A marquee in view repaints the `Grid` every frame, as before. Both repaint the whole `Grid` (the cells
+    that show them are not tracked); the placeholder pulse of rows not ready ("Rows not ready") is unchanged. A still
+    loop shows its still picture, as the `ProgressBar`'s indeterminate segment rests: a spinner its first glyph and a
+    marquee its band centred on its track (under reduced motion the band was not drawn before). The rows' allocation
+    clause is checked in Release only, as the sort glyph's.
+  - `Grid` row hover fill: `spring.micro`, rows of the catalog ("Grid row hover in", "Grid row hover out"). The row that
+    gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the `Grid`'s
+    motion block with its stable row id; it snapped before. The rows' allocation clause is checked in Release only, as
+    the sort glyph's. The rules are in "Grid data caches".
+  - `Grid` row selection look: `spring.micro`, rows of the catalog ("Grid selection in", "Grid selection out"). Each row
+    in view whose selection changes moves every colour the selection changes by one progress in one of four slots of the
+    `Grid`'s motion block with its stable row id; it snapped before. It lands at once in High Contrast (the catalog's
+    High Contrast run expects one landing and no start) and when more rows change than slots. The rules are in "Grid
+    data caches".
+  - `Grid` rows after a data change (`W5.5`, opt-in with `Grid::SetLayoutTransitionEnabled`): `spring.spatial`, one
+    progress for every row in view that the last paint drew elsewhere, in a block of its own (not the motion block, not a
+    catalog row: the setter is off in the catalog's scenes). The rules are in "Layout transitions", "Grid rows".
+  - `Tree` row hover fill: `spring.micro`, rows of the catalog ("Tree row hover in", "Tree row hover out"). The row
+    that gains the hover fades its fill in and the row that loses it fades it out, each in one of four slots of the
+    `Tree`'s motion block with its item; it snapped before. The rules are in "Tree row hover".
+  - `Tree` row selection look: `spring.micro`, rows of the catalog ("Tree selection in", "Tree selection out"). Each row
+    whose selection changes moves every colour the selection changes by one progress in one of four slots of the
+    `Tree`'s motion block with its item; it snapped before. It lands at once in High Contrast (the catalog's High
+    Contrast run expects one landing and no start) and when more rows in view change than slots. The rules are in
+    "Tree row selection".
+- The `MenuBar` item highlight (W5.4, third slice): `spring.micro`, rows of the catalog ("MenuBar item hover", "MenuBar
+  item press", "MenuBar open item"). The highlighted item is the pressed one, else the selected one (the item whose menu
+  is open, or the keyboard's item), else the hovered one, as before. Its look moves between its resting looks (none, the
+  header hover fill, the header pressed fill; the text colour does not change) by three progresses in the bar's motion
+  block, whatever the number of items: the highlight's presence on the highlighted item, that item's pressed tint, and
+  the highlight leaving the item it left last, which fades out with the tint it left with. A change makes one start per
+  progress whose target changes: the highlight onto an item from none, or off an item to none, one; from one item to
+  another, two (one fades out, one fades in); a press or release on the highlighted item, one. An item that comes back
+  while it fades out continues from the highlight it shows. A highlight that leaves an item while another item still
+  fades out replaces that one at once, so at most two items are drawn in between however fast the pointer sweeps the
+  bar. An in-between fill is drawn through the paint's transition brushes; at rest the bar draws exactly what it drew
+  before. Its frames repaint the bar. Under `Remove`, before the first paint, without a host, disabled or hidden,
+  and in High Contrast ("No color between two system colors"), it lands at once (one landing per progress) and asks for no
+  tick; new items (`SetItems`) show their highlight at once. The bar's keyboard and pointer
+  behaviour, its accessibility events and the popups (`MenuPopup`) are unchanged. The block is held only while a
+  progress moves; at rest the bar keeps the block's pointer and a record of the look the last change left (the item and
+  whether it shows pressed), 16 bytes more than before.
+- The `MenuPopup` row highlight (W5.4): `spring.micro`, rows of the catalog ("MenuPopup row highlight in", "MenuPopup row
+  highlight out"; in High Contrast both land at once). The row the highlight reaches (the pointer's
+  row or the keys' row) fades in and the row it leaves fades out, each a progress from no highlight to the highlight in
+  one of four slots with its item, in a block on the popup held only while a row moves and owned by the popup's content
+  control (whose Tick advances it and releases it at rest). Slots are chosen as the `ComboBox` list's: a row highlighted
+  again continues from the highlight it shows, and a change that finds the four busy lands the one nearest its landing.
+  Every colour the highlight changes moves with the one progress: the fill (from its transparent form), the label and
+  description, the accelerator, the icon glyph, the check or radio mark, the submenu arrow, and a slider item's track,
+  stops and thumb border; at 0 and at 1 a row draws exactly what it drew before, and in between through the paint's
+  transition brushes (no text layout is made and nothing is kept per row). The state does not wait: the highlighted
+  item, the submenu that opens or closes on it, the keys, the command and UI Automation change at the moment they did;
+  a row that keeps its highlight (its submenu open) moves nothing. The change repaints the popup as before; each frame of
+  the fade then repaints the moving rows alone, cut to the popup's viewport, never another popup of the chain: the
+  popup's content declares its painted extent (the popup's surface), so a region frame clips and culls it, and its paint
+  skips every row that misses the frame's clip before decoding, styling or drawing it. The paint makes no heap
+  allocation (a row's label is drawn from the item's text, or from a stack buffer once its mnemonic markers are removed),
+  so a fade frame allocates nothing, nor does a whole repaint (it made one to three per row in view before). A popup
+  window draws its shadow from a bitmap over its cleared composition surface, so a row's region does not grow to the
+  shadow there. On a ten-row popup a row-to-row change repaints the popup once (100,800 pixels at 100%, 226,800 at
+  150% on the test view), then about 14 frames at 60 Hz of at most two rows (11,880 and 26,820 pixels). The highlight lands at once (one landing per row under the motion core's rule, one for the change
+  otherwise) under `Remove`, before the content's first paint since the popup opened, without a host, in High
+  Contrast (the fill and the text it turns are two system colours with nothing between them; the `MenuBar`'s highlight
+  lands there too), in rainbow mode (the text follows its fill), on a scroll of the popup
+  and when its rows are built again (an item list, a DPI change, a measured description), and in a disabled content; a
+  closed popup frees its block with it, and a content destroyed first (a host's detach) clears the popup's link and
+  block. The popup holds 40 bytes more at rest: the block's pointer, its content control and the record of the look the
+  last change showed (the pointer's row, the keys' row, the scroll offset), written by the changes and when the popup
+  is laid out, never by a paint.
+- The host's tooltip fade (W5.4, third slice): `curve.fade` (140 ms, cubic-bezier 0.55, 0.55, 0, 1), through the motion
+  core, on the window host and the embedded host. The tooltip the host draws (its own `TooltipLayer`) fades in at a show
+  (after the delay, a tracking `SetTooltip`, an inspection) and out at a hide (after the delay, `ClearTooltip`, a
+  dismissal); it appeared and vanished at once before. The state never waits for the picture: `HasTooltip`,
+  `GetTooltipText`, the delays and deadlines, the inspection, the dismiss gesture and capture, hit testing, hover, focus
+  and UI Automation change at the same instants as before. A hide keeps the hidden tooltip's text, layout and rectangle
+  until the fade lands (140 ms), then releases them as before. A show during a fade-out or a hide during a fade-in
+  continues from the opacity shown; new text while the tooltip shows replaces it at once at the opacity shown (no
+  cross-fade); a new show while the old picture fades out drops the old picture. A moved origin draws the tooltip at
+  once at its new place. The end of an inspection, a DPI change, a hidden, minimized or detached host, a host that
+  presents no frame at the change and `Remove` land the fade at once (one landing, no start, no tick); a theme
+  change does not (each frame draws the current theme). An embedded view that is hidden or of no size presents no
+  frame: a tooltip that shows, takes new text or hides while the view is in that state lands at that change and leaves
+  no fade to play when the view is shown again. A fade that is moving when the view is hidden or loses its size lands
+  at that call; a tooltip still waiting to show is dropped by the hide, and kept, with the rest of its delay, by the
+  loss of size. A hide that only waits for its delay runs once the view is shown, and fades as any hide does.
+  It fades in High Contrast too, as the removed child's fade of a layout transition does. The opacity is drawn through
+  a layer, as the render effects' opacity is: no keyed brush per frame, so a fade frame allocates nothing once warm.
+  Each frame of a fade repaints the tooltip's rectangle as a region;
+  the show's and the hide's own frames repaint the view as before. The host's schedule asks for every frame while the
+  picture moves and nothing once it has landed (`frame.tooltipFadeTicks` counts the fade's wakes; `tooltipDeadlineTicks`
+  still counts deadlines only). The layer holds the fade's block only while it moves; at rest it keeps the block's
+  pointer and its host's, 16 bytes more than before. A `TooltipLayer` placed in a control tree does not fade: it shows
+  and hides at once, as before (a limit). The host's layer is not a control of the tree, so the control motion catalog
+  cannot drive it; tests of the tooltip on both hosts prove the catalog's clauses instead.- The state changes given motion by the third slice of W5.4 (they snapped before), each a row of the catalog test:
+  - `TextField` hover and focus: `spring.micro` ("TextField hover border and fill", "TextField focus border and accent
+    bar"). One progress each in the field's motion block, which it holds only while one moves (the control grows by the
+    block's pointer). The frame's border and fill are the resting looks of the two ends of each progress, mixed in the
+    space of their ends at rest; the accent bar at the bottom of a field whose focus shows its chrome fades by its opacity
+    alone, its geometry unchanged (4 DIP in from each side and 2 DIP tall; a field of 8 DIP of width or less shows none, and
+    one less than 2 DIP tall a bar as tall as itself). A change makes one start; the resting looks, and the text, caret, selection,
+    composition underline, mask, placeholder and the reveal and clear buttons, do not move. In High Contrast hover and
+    focus land at once ("No color between two system colors"). Under `Remove`, before the first paint,
+    without a host, disabled or
+    hidden, a change lands at once (one landing) and asks for no tick; a field disabled, hidden or leaving its host in
+    flight lands. The caret keeps its own clock, and a focus change keeps its caret, mask and blur work in their order
+    before the motion starts. A focus change from one field to another ticks both fields for about 220 ms (on `FX1`'s
+    100 ms steps, four ticks of each field, which the fixture plays in a phase of its own before each idle phase); a blur
+    whose look still moves keeps the host's schedule until it lands, and the schedule empties then. A `NumericStepper`'s
+    field moves the same way. The `RichTextEditor`'s frame, which reads the same resolver, still snaps.
+  - `ComboBox` field hover, open and focus: `spring.micro`, for each `ComboBoxVariant` ("ComboBox Window hover", "ComboBox
+    Window open", "ComboBox Window focus border", "ComboBox Edit hover", "ComboBox Edit focus border", "ComboBox Modern
+    hover", "ComboBox Modern open", "ComboBox Modern focus accent"). One progress each in the box's motion block, held only
+    while one moves (the control grows by the block's pointer). The field's fill and border, the drop button's fill and
+    border, the split line and the Modern left focus accent (3 DIP in from the top and the bottom; a box of 6 DIP of height
+    or less shows none) are the resting looks of the two ends of each progress, mixed in
+    the space of their ends at rest; a part drawn at one end only (the Modern drop button's background, its focus accent)
+    fades from or to its transparent form. The open look follows the popup opening and closing, which itself shows and goes
+    at once; the Edit variant draws no open look, so its open lands. A frame of the hover, open or focus motion repaints the
+    field alone (its bounds and reach: 7,828 pixels for a 200 by 32 DIP box at 96 DPI), and never the whole view with the
+    popup open: the open popup makes the box's painted reach unbounded (W4.10), so the box maps the field's rectangle to the
+    view itself. With the popup open that rectangle meets what the popup's blurred pane reads (W5.12), so the region grows to the
+    popup as well (W4.9): 33,558 pixels for that box and its two-item popup in a 320 by 240 view, where each such frame
+    repainted the whole view's 76,800 before. The opening and the closing themselves, and the first frame of a hover change,
+    repaint as any repaint of the box. The text, caret, selection, placeholder, chevron, the
+    text's inset and the popup do not move. In High Contrast focus, hover and open land at once. Under `Remove`,
+    before the first paint, without a host, disabled or hidden, a change lands at once and asks for no tick; a box disabled,
+    hidden or leaving its host in flight lands. While the host resets its interaction state (it detaches, replaces its
+    root, or `ResetInteractionState` runs) a hover, focus or open look of a box that changes lands at once (the look the
+    reset takes from the box, or one a handler gives a box from inside the reset), with every other look of that box
+    still in flight; a box of which nothing changes there finishes a fade it had started.
+  - `TagPicker` frame: `spring.micro` ("TagPicker frame hover in", "TagPicker frame hover out", "TagPicker frame focus in",
+    "TagPicker frame focus out"). The frame's fill and border move between the Edit field's resting looks; at rest they are
+    the Edit style of the hover and focus as before. Its hover is one progress of the picker's own for the pointer over a tag,
+    the frame's padding or the inner box (the union): a hover arriving at the picker starts at once; one leaving it, which may
+    be the pointer moving onto the inner box, is resolved at the picker's next tick, so a pointer moving from a tag onto the
+    box (or back) starts no motion and the frame repaints nothing of its own. The host tells a hover change to the hovered
+    control alone, so the inner box's own hover changes (the pointer straight onto the box from outside the picker, or off it)
+    reach the picker only at the paint the host gives it for them (the picker paints its inner box's hover, below): the frame's
+    motion then starts at the picker's next tick, one frame after the change, from the look it had. A change of the inner
+    box's hover that lands at once (High Contrast, reduced motion that removes fades) does not wait for that paint: the box
+    tells the picker (`TagPickerHoverAccess`), whose hover lands in the same frame and asks no tick. Its focus is the inner
+    box's own focus field, read through `ComboBoxMotionAccess` (no second motion): while it moves the picker asks its own
+    frames. The Edit variant has no open look, so the list opening and closing changes nothing of the frame. Each frame
+    repaints the picker's bounds and the library's paint reach as one rectangle, never the view. With the inner box's list
+    open the frame's region would meet the open list, which repaints the whole view, so a hover change then lands at once
+    (and a hover in flight lands when the list opens). Only a
+    paint of the picker on its own host asks for a tick or a frame: a picture painted outside it (a page's at a `TabControl`
+    page change, a removed child's) and a frame verifier's reference paint ask nothing. The landings are the `ComboBox`
+    field's: under `Remove`, before the first paint, without a host, disabled or hidden the hover lands at once and
+    asks for no tick (a pending hover change too, drawn at once); hidden, disabled or leaving its host in flight it lands;
+    hidden (itself or its `TabControl` page) it lands not hovered, since the host takes the hidden picker's and box's hover,
+    so shown again its first frame shows the rest look and no stale hover moves away; in
+    High Contrast focus (the box's) and hover land at once. While the host resets its interaction state the picker's
+    own hover lands; the inner box's hover and focus are the box's, which land at a reset as the `ComboBox` field's do, and the
+    frame lands with them; a reset calls no callback. The hover's block is held only while it moves. The tags have no hover,
+    press or selection look: nothing of them moves.
+  - `ComboBox` popup item highlight: `spring.micro` ("ComboBox popup item highlight in", "ComboBox popup item highlight
+    out"). The row that gains the highlight (pointer or keys) fades its fill and text in and the row that loses it fades
+    them out, each in one of four slots of the box's motion block with its item, chosen as the `Tree`'s and the `Grid`'s
+    row hover choose theirs: a returning item continues from what it shows, and a change that finds the slots busy lands
+    the one nearest its landing. A row in between mixes its look without the highlight (the selected fill, or none) and
+    the highlight's fill and text. A frame repaints the rows of the moving highlights; their rectangles meet the Solid
+    popup's shadow, which depends on the clip (W4.9), so a frame repaints at most the popup with its shadow reach, never
+    the whole view: in a 640 by 480 view, a 212 by 248 DIP popup, one row to the next takes 15 frames of at most 77,559
+    pixels where the change repainted the whole view's 307,200 once before. A scroll keeps a fade on its item; an item
+    scrolled out of the list asks no frame while out of view, goes on with its fade when it shows again before its end, and
+    otherwise lands unseen at one tick at its settle, with which the motion block goes. The highlight lands at once (one landing)
+    under `Remove`, before the first paint, without a host, disabled or hidden (one landing per row the change
+    moves), and, as one landing for the change, on a closed popup or one not painted since it opened, in High Contrast
+    ("No color between two system colors"), in rainbow mode, and under a blurred popup material (Mica, MicaAlt
+    or Acrylic with a backdrop, as the
+    popup's paint resolves it), where a row's repaint grows to what the pane's backdrop reads, up to the whole view; a
+    change that lands repaints the box as before (with the popup open, the whole view) and asks no frame. The
+    popup opening, closing, its items or filter changing, its placement reset and a scrollbar drag land every highlight.
+    No Direct2D resource is made by a fade after the first.
 - A `TabControl` tab reorder (W5.9) commits once, at the drop. A left press on a tab body selects it and arms the drag,
   which starts after 6 DIP of horizontal movement; from then on the strip shows the tabs as they will be after the drop
   (the dragged tab in its target slot, the tabs it passed shifted by its width and the gap), computed from the cached
@@ -364,15 +633,131 @@ runs no spring settle solve; a retarget of a scalar runs one, of a colour at mos
   the tab lands where it started. Escape while the control has the focus (the key is handled), losing the capture,
   `SetTabReorderingEnabled(false)`, a tab added, removed, hidden, shown, retitled or made closable or not, the control
   disabled, hidden or leaving its host, and a DPI, density, flow-direction or bounds change end the drag with the order
-  unchanged and no callback. During an active drag no hover highlight follows the pointer, no tooltip is scheduled (a
-  shown one starts its hide delay), a move allocates nothing, a move within the slot invalidates nothing and a slot
-  change invalidates the header band only: the selected chrome is drawn where the strip shows its tab without a
+  unchanged and no callback. A release acts on the tab that was pressed, found again by its identity, or on nothing: the
+  application may change the tabs while the button is held, and a tab that slid under the pointer is neither closed nor
+  selected. A press on a close button, and a press on a tab with reordering off, outlive a change of the tabs that leaves
+  their tab shown, and do nothing when that tab is gone, hidden or no longer under the pointer. With reordering on, which
+  is the default, a press on a tab's body is a drag that has not started: each change that ends a drag ends it too, a tab
+  retitled included, and its release does nothing; `SetTabTooltip` and `SetSelectedIndex` end neither. A press starts no
+  gesture when its selection callback, or another window of the thread told that it lost the capture
+  (`WM_CAPTURECHANGED`), left the pressed tab gone or hidden, or the control disabled, hidden (itself or a control that
+  contains it) or on another host, or when the control no longer holds the capture after that message. A window that
+  calls `ReleaseCapture` in its own `WM_CAPTURECHANGED` handler releases the press's new capture: that click does
+  nothing. The handler is at fault, and the control does not take the capture a second time. A press on a close button
+  also ends, with its capture, when its own focus callback leaves the tab or the control in one of these states; making
+  them reachable again before the release does not bring it back. A change of the tabs or of the host, or reordering
+  turned off, made in a request of the release itself ends the drag as above: nothing is dropped. A release closes,
+  selects and drops nothing when its own capture message, or the request of a drop, disabled or hid the control or a
+  control that contains it. The left
+  button alone holds a gesture: a second button pressed and released during one changes nothing, and the gesture, its
+  capture and its preview go on to the left button's release. A gesture whose left release never came ends as a lost
+  capture ends it: at the right button's release when `MK_LBUTTON` is not among its keys, and at a pointer move without
+  `MK_LBUTTON` when no capture carries the gesture any more. During an active drag no hover highlight follows the
+  pointer, no tooltip is scheduled (a
+  shown one starts its hide delay), a move allocates nothing, and a move that shifts the dragged tab's picture and a slot
+  change invalidate the header band only; where there is no picture, a move within the slot invalidates nothing and the
+  selected chrome is drawn where the strip shows its tab without a
   preparation pass, which would repaint the whole control. While the pointer rests within 24 DIP of an overflowing
   strip's viewport edge, or beyond it over an overflow button, the control's `Tick` on the host's animation clock scrolls
   the strip toward that edge in proportion to the depth, at most 600 DIP per second, also under reduced motion (it follows
   the pointer; it is no transition); the cached rectangles move in place, the slot follows the tabs moving under the
   pointer, and the scroll is marked as a geometry change for UI Automation. Touch and pen contacts reach the same
-  handlers.
+  handlers. The tabs a slot change passes glide to their new places (`W5.5`) instead of jumping: one `spring.spatial`
+  field per tab, sized when the drag starts (no later move or frame allocates), holds where the strip draws the tab's
+  leading edge along the strip's content, so the edge auto-scroll and the glide add up without a jump. Paint draws a
+  passed tab at its slot translated by the field's distance to it, snapped to whole device pixels; no frame lays out,
+  measures, arranges or builds geometry, and a glide frame invalidates the header band only. Hit testing, the slot
+  arithmetic and UI Automation read the tabs' slots, never the gliding places. A tab passed and passed back turns round
+  from the place and speed it has; a hidden tab has no place to glide. The dragged tab is lifted: from the drag's start its
+  slot shows the strip's own background, with the lines under the strip closed across it, and one opaque picture of the tab
+  (its selected look, its title, its close button) with the popup shadow is drawn above every tab, down to the strip's
+  bottom edge, where it stops at those lines and does not cover them; the strip's focus ring is not drawn meanwhile. The
+  picture stays in the strip's row, keeps the distance from the pointer to the tab's leading edge that the press had, is
+  drawn on whole device pixels, also while the strip scrolls, and is held inside the strip's viewport, whose clip
+  cuts its shadow: it covers no overflow button and no pixel of the page. In High Contrast it has no shadow, and a popup's
+  square corners and border. The picture and its shadow are one bitmap made at the drag's start; a drag frame makes no
+  effect, brush or picture. `EmbeddedStatistics::pageSnapshotBytes` counts its bytes while it is held, and the work counter
+  `memory.pageSnapshotBytes` those of each one made. After a drop the picture travels along the row from where the drag
+  left it to the tab's slot on `spring.spatial`, and after Escape, a lost capture or reordering turned off to the slot
+  the tab came from; it is released there. The travel is drawn only: the order and the layout, which hit testing and UI
+  Automation read, are final before it starts. A drop's `SetOnTabReordered` callback runs in the same call, just after
+  the travel has started, and a callback that changes the tabs or selects another one ends the travel there. Meanwhile
+  the slot shows the gap, and the picture is on whole device pixels. It stops where it first reaches the slot: its
+  spring passes the slot by up to 2 percent of the way and comes back, as a gliding tab shows, but no frame draws the
+  picture past the slot, and the first tick that finds the spring less than half a device pixel short of the slot, or
+  past it, releases the picture. A frame in flight allocates, lays out and creates nothing and repaints the header
+  band only; the last one draws the tab in its slot. The picture is released at once, with no travel, where it is less
+  than half a device pixel from the slot, under both forms of reduced motion, and where the control is disabled, hidden
+  or not seen. A travel ends in the call that changes the tabs or selects another one, moves a tab by key, disables or
+  hides the control or takes it off its host, changes its bounds, density or direction, hides an embedded view, or
+  drops the device's resources; at the first frame at another scale or in a theme that changes a color the picture
+  draws with; and at the next tick once reduced motion is on. A native window ends it with the memory it releases while
+  unseen: in the call for a minimize and for `SetNativePresentationVisible(false)`, and for a hide when the
+  `WindowHost.HiddenRelease` message that the hide posts arrives (a minimize or hide during a frame starts this when
+  that frame has ended). A left press that reaches the control during a travel, on a tab, a button of the strip or its
+  empty part, lands it first and then acts as a press; a right press, and a press that a control of the page receives,
+  leave it going. Every other end of the drag releases the picture at once: a change of the tabs, the control
+  disabled, hidden or off its host, and a change of its bounds,
+  density, direction or DPI (a DPI change ends the drag where the bounds in DIPs stay as they are too). A left press that
+  finds a drag still held, its release never seen, ends it as a lost capture does, but with the picture released at once,
+  and then acts as a press, on the tab
+  that the unchanged order has under the pointer: where the first tab was shown in the second slot, a press there selects
+  the second tab. It selects nothing when the application disabled or hid the control, or a control that contains it, in
+  a request that the drag's end made. The motion block
+  the picture was held in goes at the control's next tick, which the drag's end asks; under reduced motion a cancel and a
+  drop in place ask none. The picture follows the pointer under reduced motion too, with no tick. A window's lost device or
+  hide releases it during the drag (an embedded view's ends the drag with its capture), and so does a frame drawn on
+  another device, at another scale, in a theme that changes a color it draws with, or with another tab selected; the tab
+  is then drawn in its slot and the drag goes on. That frame, or
+  the first one once the strip can be seen, asks one tick, which makes the picture again under a still pointer; none is
+  asked while another tab is selected. The page is painted between the strip and the picture, and a control's `Paint` may
+  end the drag or release the picture: the picture is read again after the page, and drawn only when it matches the
+  device, the scale and the theme as they are then. A frame that finds none there shows the gap alone and repaints the
+  strip in another frame. There is no picture before the strip's first paint, under a transform that is not a
+  translation, over the snapshot budget or after a capture that failed: the tab is drawn in its slot and the drag works
+  alike. The picture is tried once in a drag, and again only after the control's prepared visuals are dropped (a lost
+  device, a host with no size, a redraw held by `WM_SETREDRAW`) or the window is hidden. The picture of a page change
+  that still fades counts against the same budget, so the one try can fail for that reason too, and it is not made again
+  when the fade ends. Hit testing, the slots and UI Automation never read the picture. Escape,
+  losing the capture and `SetTabReorderingEnabled(false)` glide the passed tabs back; the drop goes on with the glides
+  in flight from where they are drawn; every other end lands every tab at once and leaves no glide state. Under reduced
+  motion every tab lands at once and no frame is asked; a window that cannot be seen holds the glide as it holds the
+  other control motions.
+  The application may destroy the control inside any request a drag's end, a landing or an auto-scroll tick makes (an
+  embedded host calls `requestPreparation` at once): a landing asks no repaint of its own, the change that caused it
+  repaints the whole control, and nothing of the control is read after a request that can run the application's code. The
+  same holds where a window is told that a gesture's capture went (`WM_CAPTURECHANGED`), at each release and at each
+  change of the tabs or of the control that ends a drag. There the application may also change the tabs or move the
+  control to another host: the tabs are read again, the callback's final index is the moved tab's when it is called, and
+  the host the control left is asked nothing more. That holds too where the application moves the control to another host
+  in a close-request or closed callback, in a focus callback of a press on a close button, or in a request of a lost
+  capture.
+  The keyboard reorders too, only while reordering is enabled: Ctrl+Shift+Left and Ctrl+Shift+Right (Alt not held) move
+  the selected tab to the place of the nearest visible tab on that side of the strip, mirrored in right-to-left, passing
+  over hidden tabs and never wrapping. At the strip's end, with one visible tab, and while a drag shows its preview, the
+  key is handled and does nothing. One press, repeated presses included, is one drop: one `ReorderTab`, one layout, one
+  `SetOnTabReordered` callback with the starting and final index, and what a drop publishes to UI Automation; the moved
+  tab stays selected, the focus stays, and an overflowing strip brings the tab into view. A pointer press still held
+  without a preview ends with the move; the application can see its capture go, so the setting, the selection and the
+  neighbour are read again after it, and nothing moves when reordering went off or no place is left. At the strip's end
+  the press goes on. The passed tab and the moved tab glide to their places from where they are drawn, and no other tab
+  starts a glide. The selected chrome, the gaps it opens in the separators and the focus ring glide with the moved tab; a
+  selection change still in flight at the press lands first, its chrome at once on the selected tab. A move that must
+  scroll the strip to show the moved tab lands at once, with any glide in flight, and asks no frame: the places tabs glide
+  from are held along the strip's content, so the tab would first be drawn going back by the scroll. Under reduced motion,
+  either form, both tabs are there at once and no frame is asked for them.
+  While tabs glide, a drag's included, the selected tab is painted last, so its card covers the titles it passes in either
+  direction. On a strip that overflows, the selected tab's ring is clipped to the strip's viewport and the ring's own
+  reach, in a glide and at rest: it is never drawn over a scroll button. A selection change during a glide
+  moves the chrome between the two tabs' drawn places, so it starts where it was drawn; between two tabs the chrome lies
+  under the titles, as in any selection change.
+  The hover names a place: after a move by key the hovered tab is the one now under the resting mouse, its close button
+  with it, and a click there without a move acts on that tab. When the host knows no resting mouse the hovered index
+  stays. A tooltip shown or pending for a tab starts its hide delay, as at a drag's start.
+  The callback runs last, once per press, and may change anything: removing the moved tab or destroying the control ends
+  the matter; turning reordering off leaves the move done, and the next chord selects; a move from inside the callback is a
+  move of its own, with its own callback. It is not called when the application destroys the control in a request made
+  before it. With reordering off, with no selected tab and with any other modifiers, the arrows select as before.
 - The test probe (`Detail::MotionProbe`, a seam compiled only under `DXUI_ENABLE_DIAGNOSTICS`, W5.4) covers every field
   kind: an animated scalar, color or vector, and a raw `MotionValue` a control keeps. `MoveAnimated` moves each (the raw
   value through its own overload, landing as `AssignAnimated` lands), and the probe records each start or landing with the
@@ -391,8 +776,9 @@ A control's render effects (performance and motion plan W5.3, `DXUI_HAS_RENDER_E
 hit, never its layout: `SetRenderTransform(matrix)`, `SetOpacity(opacity)` and `SetClip(rect)` or `SetClip(roundedRect)`
 with `ClearClip()`, read by `GetRenderTransform`, `GetOpacity` and `GetClip`. Each setter takes a `PropertyMotion`:
 `Immediate` (the default) takes the value at once; `SpringMicro`, `SpringControl`, `SpringSpatial`, `CurveFade` and
-`CurvePage` animate it under that motion token as an animated assignment does (above), and land at once under reduced
-motion. A getter returns the target, not the value in flight. The storage is `Control::RenderEffects` in the control's side
+`CurvePage` animate it under that motion token as an animated assignment does (above), and land at once under the
+`Remove` form of reduced motion; under `Reduce` the transform and the clip land and the opacity still fades. A getter
+returns the target, not the value in flight. The storage is `Control::RenderEffects` in the control's side
 state, allocated on the first effect that differs from the default (an identity transform or an opacity of 1 assigned to
 a control without effects allocates and routes nothing); `sizeof(Control)` does not change (the side state replaced the
 form-presentation pointer, which now lives beside it).
@@ -441,10 +827,21 @@ form-presentation pointer, which now lives beside it).
   at positions that are whole pixels only up to float rounding (a few pixels by up to 24 levels in Direct2D alone; in the
   library's controls up to 10 pixels by 1 or 2 levels on a `Checkbox` indicator and 5 by 16 on a `TextField` border), and
   on the window host at 175% with ClearType the colour fringes of text whose device start lies on a quarter pixel, which
-  change at one position in seven of a horizontal move (inherent to Direct2D's ClearType glyph placement). A `ScrollPanel`'s offset is not a render transform:
-  content scrolled by an offset that is not whole DIPs can still draw its text one device pixel off its box at 125 and
-  150% (open), and a translated control there moves its text against its box on the frame it takes a transform (one
-  row down at 125%, one up at 175%, none at 150%, by three device pixels of scroll).
+  change at one position in seven of a horizontal move (inherent to Direct2D's ClearType glyph placement). A `ScrollPanel`
+  draws its content the same way (W5.13, decided 20 December 2026): under its drawn offset, the logical offset rounded to
+  whole device pixels with the host's `GetPaintScale` (at 100% too), pushed as a pure translation, so content scrolled
+  away from 0 is painted at device scale at 125, 150 and 175% and keeps its text's row against its box; at offset 0
+  nothing is pushed and the content is drawn as before, and at 100% and 200% the state is not entered. The drawn offset
+  is the one place that turns the logical offset into a position: the paint, the overlay pass (a `ComboBox` popup, a
+  `PopupLayer`'s content), hit testing and pointer positions, the anchors of popups, context menus and tooltips, the
+  caret and IME rectangles, UI Automation rectangles on both hosts and the paint regions all read it, so content is found
+  where it is drawn. `GetScrollOffset`, `SetOnScrollChanged` and the scroll bar's thumb keep the logical, unrounded offset;
+  a logical change that leaves the drawn offset where it was draws the same content. A nested `ScrollPanel` composes its
+  own drawn offset into the same world, both on whole device pixels; under a scaled or rotated ancestor (or render
+  effect of the panel itself) the state is not entered and the content is drawn under the rounded offset as before.
+  A child of scrolled content follows the rule above for a translated subtree in its own `Paint` and `PaintOverlay`.
+  Measured (WARP, the rigid-move scene scrolled by every whole device pixel from 0 to 130): the content is its unscrolled
+  picture moved, except colour emoji and the rest `kScrollRigidRest` names (Embedded.Tests.CrispGeometry.h).
 - The clip is in the control's own coordinates with the origin at its bounds' top-left corner, applied before the transform
   (it turns with the control). A rectangle is pushed as an axis-aligned clip; a rounded rectangle, or a rectangle the world
   transform turns or skews, as the geometry mask of a layer. Its geometry (`ID2D1RoundedRectangleGeometry`, counted) is
@@ -553,8 +950,10 @@ the flight ends where the target is drawn at rest.
   `PageHost` no longer walks it, but a control in it that asked the host for frames (a spinner, a caret, its own
   transition) is still ticked through the host's frame schedule until the page is detached at landing, and what it
   changes is not shown; no existing call stops a subtree's requests without detaching it. The page
-  object is kept, and detached and destroyed once, at the end as before. The snapshots are released when the transition
-  ends, when the `PageHost` leaves its host and when the device they were made on is lost or replaced.
+  object is kept, and detached and destroyed once, at the end as before. Its detach and its destructor are application
+  code, which may destroy the `PageHost`: nothing of the `PageHost` is read after either unless it still exists. The
+  snapshots are released when the transition ends, when the `PageHost` leaves its host and when the device they were
+  made on is lost or replaced.
 - **The first frame equals the live one.** At progress 0 the picture drawn from the snapshots equals, on WARP, the live
   paint it replaces within 1 level per channel on every pixel, and the pixels that differ at all are partially covered
   ones (antialiased shape edges and glyph edges); a fully covered pixel is identical. The tolerance comes from the
@@ -626,13 +1025,97 @@ the flight ends where the target is drawn at rest.
   the paint that makes its composite (a resize, a DPI or flow direction change there lands the transition; the retired
   page is never drawn at its old bounds). A `PageHost` hidden during a transition (itself or an ancestor) lands it at
   once: its outgoing page is detached and its snapshots and their context are released, so a hidden `PageHost` holds
-  nothing of a transition, and shown again it shows its page at rest. A window occluded or minimised in mid-flight
-  sends its controls no notification: the snapshots are held until the window paints again; that frame draws the
-  transition at the time elapsed since it started (its end, after a long absence) and the tick after it lands the
-  transition.
-- **Reduced motion.** The transition takes one of three forms, one parameter of it: remove (`theme.reducedMotion`, today's
-  only reduced form) lands at once and makes no snapshot; reduce (a cross-fade in place: no offset and no flight; selected
-  by the reduced-motion policy of W5.14, reachable today only through a diagnostics seam) and full (above).
+  nothing of a transition, and shown again it shows its page at rest. A page change made while the `PageHost` is not shown
+  lands at once under every form of motion: the page that leaves is detached and destroyed inside `SetPage`, one landing is
+  recorded, no snapshot is made and no tick is asked, and shown again it shows its page at rest. Not shown is: itself or an
+  ancestor hidden; its embedded view hidden or of no size; its native window not visible (hidden, never shown, a minimised
+  top-level window, or hidden through an ancestor window: hidden, minimised at the top level or in a redraw block) or with
+  its presentation or its redraw turned off. The window is asked at the call, so a change made as soon as it is shown again
+  animates. A window that is only occluded is shown, and so is a minimised child window (an MDI child). A host with no window
+  yet is shown unless its presentation or its redraw is off, and an embedded view is before its first `Prepare` unless it was
+  hidden: a page that replaces another there begins a transition, which is held until the frames come.
+  A page's detach, its destructor and its tick are application code, which may take the `PageHost` out of its host and
+  destroy that host; so is the detach of a child of the page, while other children are still to be detached, and so are the
+  focus, capture, tooltip and invalidation callbacks `SetPage` raises. None of the pages the `PageHost` holds, nor any
+  child of them, is then left on that host, the page `SetPage` is attaching included. Any panel, `Expander` included, keeps
+  the same rule for its children: when a child's attach or detach moves the panel, every child ends on the panel's own host
+  (a child that is joining a panel which is moved again and again ends on no host: `Rendering_EmbeddedD3D11.md`),
+  and a host destroyed there leaves none of them on it, nor any of the children `ClearChildren` is taking out; one of those
+  that its own detach destroyed is not read again. A `PageHost` that goes from one host to another ends its transition before
+  a page of it joins the next host, also when the host it left is destroyed during that change. A focused text field put back
+  on the host it was leaving blinks its caret again only while it still has the focus.
+
+  A host that is neither the one a control leaves nor the one it joins ends no change of that control when it is destroyed.
+  When the host it leaves is destroyed, a control that has reached the next host stays there and its join is completed; one
+  that has not goes to no host first, and only the move of its container, or the attach that is running, then brings it to
+  the next host. When the host it joins is destroyed, a control that has reached it goes to no host, and one that has not
+  stays where it was. A child then follows its container, as above. Where a `PropagateHost` override keeps such a
+  "no host" from the library, the library takes that control off the destroyed host by its own step. It does so for a
+  control that is itself changing host, and at any depth below one, also below a control that passed the call on and in
+  a collapsed `Expander`, whose content is no logical child. It runs nothing of what a derived control does after its
+  base call: an override must still pass the call on each time.
+
+  A rich title that a control was showing as a tooltip is closed when that control's own leaving reaches the host, and
+  stays closed when the control is put back on the host it was leaving: the pointer's next move over the titled element
+  asks for it again. A container put back before its child's own leaving has begun closes nothing.
+
+  A control whose container a request of its join takes out, and a request of its leaving puts back, has not left and has
+  joined whole: the host counts it for hit testing, and its layout, its preparation and the tick it had pending are asked
+  for. A join therefore asks for the tick last.
+
+  All this limits the harm; it permits nothing: an
+  embedded view's preparation callback must not destroy the view
+  ([hosting](../../docs/hosting.md)), and `ControlHost::SetRoot` still reads a host destroyed while its new root joins it.
+
+  `SetPage` refuses the page change when such code takes the `PageHost` out of its host, puts it in another, or takes it out
+  and puts it back, between the end of the new page's attach and its installation, whether a transition was running or not.
+  That code is the detach of a page or of its child, the destructor of a page that was already leaving or of a page never
+  painted, and the focus, capture, tooltip and invalidation callbacks `SetPage` raises there. Then:
+  - the page the call brought is detached and destroyed;
+  - the `PageHost` keeps the page its own detach left it, at rest, with nothing of a transition held, and every control of
+    that page is on the host the `PageHost` ends in. `SetPage(nullptr)` obeys the same rule: the page stays;
+  - it may keep no page: when the page replaced was never painted and its destructor takes the `PageHost` out, that page is
+    gone, and the detach has ended the transition and destroyed the page that was leaving.
+
+  A `PageHost` moved at another moment of the call does not refuse the page; the new page follows it:
+  - while the new page takes its bounds or is attached, with no transition running: the new page is installed, on the
+    `PageHost`'s host or on none. A `PageHost` that is moved again each time the page follows it, more than four times, and
+    ends on a host refuses the page, which is then on none (`Rendering_EmbeddedD3D11.md`). With a transition running, the
+    `PageHost`'s own detach has ended it and changed its pages, so the page the call brought is refused as above;
+  - in the destructor of the page shown, at a change that lands at once: the new page is the current one already (after
+    `SetPage(nullptr)` there is none);
+  - in a callback raised after the installation.
+
+  A page whose class does not let the `PageHost`'s host reach it (a `PropagateHost` override that does not call its base) is
+  refused before anything of the `PageHost`'s own page is touched; a `PageHost` that is on no host accepts it. An application's
+  `PropagateHost` override may be called with the host its control is on already, or with `nullptr` for a control that is on
+  none, also for a refused page that was never attached. It passes the call to its base each time: an override that returns
+  early when the host is unchanged can leave children behind. `SetPage` reports no refusal: `GetPage()` tells which
+  page is shown. A
+  native window hidden or minimised in mid-flight, or whose presentation is turned off, lands the transition the same way
+  at its unseen release (W10.1,
+  [Rendering_Win32Host.md, "Video memory"](../Rendering/Rendering_Win32Host.md#video-memory)): no snapshot is held while it
+  is unseen, and shown again it shows the page at rest. A transition that began while the window was shown is not told when the
+  window becomes hidden only through an ancestor window: its ticks stop and its snapshots are held until the window paints
+  again, or until a page change, which is then made while not shown: it lands at once and releases them. The frame painted
+  again draws the transition at the time elapsed since it started (its end, after a long absence) and the tick after it lands
+  the transition. A window that becomes occluded changes nothing: its ticks go on and land the transition in its normal time,
+  and a page change animates from what is shown.
+- **Reduced motion.** While `ThemePalette::reducedMotion` is on, `ThemePalette::reducedMotionForm` selects what a page change
+  does (W5.14). `Remove`, the default: it lands at once, makes no snapshot and asks for no tick. `Reduce`: the two pages
+  cross-fade in place on `curve.fade` (140 ms), with no offset or transform in any frame and no connected flight; the
+  snapshot, its budget and every refusal are those above, and at most `ceil(0.14 * rate)` ticks pass time at `rate` Hz
+  (the last one lands it).
+  A `SetPage` during that cross-fade is a retarget as above: the composite of what is shown fades out in place and the new
+  cross-fade runs its whole 140 ms. High Contrast changes none of this. When the theme turns in mid-transition, the next
+  tick lands a slide under `Reduce` and any transition under `Remove`. A `SetPage` between a turn to `Reduce` and that
+  tick lands first a slide that has been painted, or that interrupted a painted one, and cross-fades from its page at
+  rest; when the interrupting slide had not painted its own page yet, that page is shown whole for the first time by this
+  landing. The tick that lands a transition, by its motion's end or under the theme, asks for its repaint and for no tick
+  of the `PageHost`'s own; only its pages' requests, or a page change made by the page that leaves, keep ticks coming.
+  A slide that painted nothing is not landed: its incoming page is replaced without being shown, and the
+  cross-fade starts from the page that was leaving. When reduced motion is turned off, a cross-fade in flight goes on in
+  place, and a slide that interrupts it leaves its picture where it is.
 - **Paint regions and input.** Everything a transition draws (both pages, the composite and the connected element, overlay
   content included) is clipped to the `PageHost`'s bounds, so while a transition runs the `PageHost`'s painted extent is
   its bounds, with no reach, and the damage of each transition frame is those bounds: a region frame, the controls beside
@@ -660,6 +1143,54 @@ the flight ends where the target is drawn at rest.
   lands (`spring.spatial` outlasts the 250 ms page curve), not when the page curve does, so a click never reaches the target
   while it is still drawn away from its laid-out place. UI Automation
   rectangles during the flight are the laid-out ones (the target's included): the transition moves pixels only.
+
+### TabControl page change
+
+A `TabControl` whose selected page changes (`SetSelectedIndex`, a click on a tab, the keyboard) cross-fades its content
+rectangle (`GetContentRect()`, below the tab strip) on `curve.page` (250 ms, 16 frames at 60 Hz) through the motion core
+(on `curve.fade`, 140 ms, under the `Reduce` form of reduced motion, below), with the `PageHost`'s snapshot mechanism ("Page transitions"): its one snapshot function, its budget and its mode. Only the
+picture moves; it starts beside the chrome's `spring.spatial` start, after it.
+
+- **State at once.** The selection, the selection callbacks, focus, the pages' hidden state, layout, hit testing and UI
+  Automation change at the call, exactly as before: the page that leaves is hidden at once, is never painted live again and
+  is not ticked; the page that arrives receives input at once.
+- **The picture.** At the change, before the page that leaves is hidden, the `TabControl` renders what its content rectangle
+  shows into one bitmap (`PageTransitionAccess::RenderSnapshot`, premultiplied BGRA at the frame's DPI, on a device context
+  of its own, at the origin its last paint recorded) and holds it with the fade in its lazily held motion block. Each frame
+  of the fade draws that picture at opacity `1 - p` and paints the page that arrives live at opacity `p` under a pooled
+  layer (`PushLayer(parameters, nullptr)`), cut to the content rectangle; at `p = 1` the page is painted without a layer. The
+  arriving page's overlay content (`PaintOverlay`) is drawn at full opacity during the fade. Each frame repaints the content
+  rectangle alone (a declared ink rectangle, `AdvanceAnimatedInk`): the tab strip and the controls beside the
+  `TabControl` are not repainted by the fade.
+- **At once, with no picture.** The page changes as before, with one landing recorded and no tick asked by the page change
+  (the selected tab's chrome is a movement of its own, which asks as any control's does), under the `Remove`
+  form of reduced motion (the default form), before the control's first paint, with no host, on a hidden or disabled control,
+  below a hidden ancestor, in an embedded view that is hidden or of no size, in a native window that is not visible (hidden,
+  never shown, a minimised top-level window, or hidden through an ancestor window: hidden, minimised at the top level or in a
+  redraw block) or whose presentation or redraw is turned off (a window that is only occluded is shown), for a control outside the view, when no page leaves or none arrives, when the content
+  rectangle is empty, when the last paint's transform was not a translation, and when the picture does not fit the budget
+  (`Detail::PageSnapshotBudget()`, 16 MiB; a 1280x720 content area is 3.4 MiB at 100%, 10.3 MiB at 175%) or cannot be made.
+  A page that is hidden is never painted live.
+- **Lands.** A fade lands at once, its picture and context released, on a structural change (a tab added, removed, hidden,
+  retitled or reordered, the children cleared), on a size, flow direction or density change, when the control is disabled
+  or hidden or leaves its host; on a DPI, device or theme change (High Contrast included), at the frame that paints it,
+  which then paints the page at rest. At landing the picture and its device context are released, and the motion block
+  goes at the next tick once the chrome rests too. A native window hidden or minimised in mid-fade, or whose presentation
+  is turned off, lands the fade at its unseen release as a hidden control does (W10.1, as a `PageHost`'s): no picture is
+  held while it is unseen, and shown again the page is at rest. A window hidden only through an ancestor sends the control
+  no notification: the picture is held until the window paints again, and the first tick then lands the fade.
+- **A change under a fade.** It starts from what is shown: the new picture is the composite of the interrupted fade's
+  picture and its arriving page at the fade's progress, made at the change; the interrupted picture is released in the same
+  call, so at most two pictures exist for that call and one otherwise.
+- **Reduced motion.** `ThemePalette::reducedMotionForm` selects the form while `ThemePalette::reducedMotion` is on (W5.14).
+  Under `Remove` the page changes at once, as said above. Under `Reduce` the cross-fade is kept, on `curve.fade` (140 ms),
+  with the arriving page painted live as above; the selected tab's chrome, a movement, lands at once. When the theme turns
+  in mid-fade, the next tick lands a `curve.page` fade under `Reduce` and any fade under `Remove`. A selection change
+  between a turn to `Reduce` and that tick does not land the `curve.page` fade first: the picture is what that fade
+  shows, and the `curve.fade` cross-fade starts from it.
+- **High Contrast** fades as the `PageHost`'s transition does (its mode depends on reduced motion alone).
+- **ClearType.** Text inside a layer is grayscale, so on a ClearType host the arriving page's text is grayscale during the
+  fade and returns to ClearType at landing, as a `PageHost`'s incoming page does; the picture is grayscale too.
 
 ### Hairlines
 
@@ -724,9 +1255,24 @@ drawing no overshoot (the `Tree`) did not show; a band alone keeps its spring to
 distance from rest at which a band lands (the `Tree` gives half a device pixel, below which no frame can show a move):
 at 100 % a 280 DIP band then lands after 572 ms instead of 1,194 ms with the token's 0.001 DIP, and a 5,600 DIP band
 after 884 ms instead of 1,334 ms.
-Under reduced motion every change lands at once and asks for no frame. The `Tree`'s expand and collapse use the band
+Under the `Remove` form of reduced motion every change lands at once and asks for no frame. Under the `Reduce` form
+(`ThemePalette::reducedMotionForm`) what moves in space lands and the fade of an item that appears plays: every item is at
+its layout from the change on and every band lands; an item that appears fades in at its final place and size, with no
+growth; an item that leaves is gone at once, with no ghost, because the items that take its place are there already and an
+adopter draws ghosts beneath them. Frames are asked until the last fade lands, then none. A stagger is a delay, not a
+movement: it holds a fade back under `Reduce` too, and an item whose move landed keeps its step in the order. When the theme
+turns to `Reduce` in mid-motion, the next tick lands the translations, the bands, the ghosts and the scale; a change
+of items before that tick lands the translations, the ghosts and the scale and leaves the bands, and a change of
+bands lands the bands alone. The fades in flight go on from their opacity; a turn to `Remove` lands those too; a turn
+from `Reduce` to full motion or from `Remove` to `Reduce` changes nothing in flight and starts nothing, and a fade
+begun at the item's size ends at it. After a turn from `Reduce` back to full motion, for as long as each new change
+comes before the last of these fades has ended (140 ms each), the items added go on fading in with no growth and the
+items removed fade out with no shrinking; the first change after that grows and shrinks its items again.
+The `Tree`'s expand and collapse use the band
 form ([below](#tree-expansion-and-collapse-motion)); the `StackPanel` uses the items form through the panels' shared
-glide below; the other panels, the `TabControl` tab reorder and the `Grid` rows are later slices of `W5.5`.
+glide below; the `TabControl` glides the tabs a reorder drag passes (its tab reorder paragraph above); the `Grid`
+glides its rows after a data change with a record of its own ("Grid rows" below), and the `Tree` its rows after a
+reorder drop ("Tree reorder drop" below).
 
 **Panels.** A panel glides its children through one block it shares with every panel (`DxUi.PanelLayoutGlide.h`): the
 recorder, one entry per shown child (its address, its lifetime token and a stable id) and the last pass's bounds, pixel
@@ -738,21 +1284,140 @@ one line to the next when it wraps) and the `FormPanel` (its fields; with column
 some bounds were set lands): before it, each shown child is recorded at the rectangle it is drawn at (relative to the
 panel's origin, so a panel moved with its parent does not glide its children); after it, at its new layout. A child is
 matched by address and lifetime token, so a new child built at a destroyed child's address appears and never glides
-from the other's place. Moved children glide, a child added fades in and grows from 0.92, a child removed or hidden is
-gone at once (no ghost), and nothing staggers. The glide is drawn only: bounds, hit testing, focus, keyboard navigation
+from the other's place. Moved children glide, a child added fades in and grows from 0.92, a child removed fades out
+where it was drawn (below), a child hidden is gone at once, and nothing staggers. The glide is drawn only: bounds, hit testing, focus, keyboard navigation
 and UI Automation follow the final layout from the change on. Each glide frame composes the child's render effects with
 its glide sample (its own translation and opacity are kept, the opacity applied once); a translation is snapped to whole
 device pixels, so a child that only translates is drawn as its unmoved pixels. The panel's painted extent holds its
 children's drawn places, and each frame repaints the moving children's drawn places before and after it, never more; a
 child drawn away from its bounds is repainted there when only that place is invalid. The glide lands, every child at
 its layout at once, once no child is drawn away from its layout by a device pixel nor moves half a pixel in a frame.
+Under `Reduce` a child added fades in at its final place and size, the others are at their places in the frame of the
+change, and a child removed is gone in that frame: no picture of it is made, since the pictures are drawn below the
+children, so the ones that take its place would cover its fade. When the theme turns to `Reduce` in mid-glide, every
+frame painted from then on draws each child at its layout and size, with its fade alone, and no removed child's
+picture, whether or not a tick came before it, and the panel's painted extent follows; the next tick or pass lands
+the recorder and releases the pictures.
 Nothing glides at the first layout, when the panel's own size, the DPI, the flow direction or the density changed since
-the last pass, under reduced motion, while the panel is hidden, or outside a host; a glide in flight lands at a
+the last pass, under `Remove`, while the panel is hidden, or outside a host; a glide in flight lands at a
 layout change that does not animate, when the panel is hidden, leaves or changes its host, at a DPI change, when its own
-size changes, under reduced motion and when the setter turns it off (which also frees the block). A child that a
+size changes, under `Remove` and when the setter turns it off (which also frees the block). A landing adds the
+drawn places to the repaint and asks for no frame, since its cause asks for one after it; only the setter, whose change
+repaints nothing, asks for the frame, last. So an application that destroys the panel inside the glide's own request (an
+embedded host's `requestPreparation`), at a landing or at the pass that starts a glide, leaves nothing of it in use.
+A `FlexPanel` whose ancestor is hidden asks for its layout, gliding or not, before anything lands, and does nothing more when the
+application destroyed it in that request. A child that a
 compositor layer draws is drawn by its layer at its layout. The block holds a fixed part and two entry buffers of 40
-bytes per child, and the recorder its items' buffers: 1,696 bytes for 3 children, 4,496 for 10 and 40,400 for 100. A
+bytes per child, and the recorder its items' buffers: 1,752 bytes for 3 children, 4,552 for 10 and 40,456 for 100. A
 change of the same size allocates nothing and no frame allocates. A panel adopts it by calling `BeginLayoutGlide` before its pass and `CommitLayoutGlide` after it.
+
+A child taken out of a gliding panel (`TakeChild`) fades out as a short-lived picture. The picture is rendered in the
+removal call, from the child, which is still the panel's and attached there: as it is drawn on screen then (its glide
+sample and render effects included), covering its painted extent, through the page snapshot mechanism
+([Page transitions](#page-transitions)) on the block's own device context, made from the device of the host's context (which a
+host holds outside a frame too), under the translation of the panel's last paint. After the call the panel holds no
+pointer to the child and never calls it: the owner may destroy it at once. The next layout pass records the picture as
+the recorder's ghost of a new id (never the child's), so it fades on `curve.fade` and shrinks toward 0.92 about its
+centre at its drawn place, drawn below the children while the siblings glide; it takes no input, no focus and is not
+in UI Automation (the tree of controls is final at the removal). A change during the fade follows the recorder: the
+fades of the earlier pictures go on, a second removal adds its own picture at full strength where that child was
+drawn, and the siblings continue from their drawn places and velocities. The picture is made after the removal has taken
+the focus out of the child and before its last focus and capture checks: the child's `Paint` is application code, and a
+child whose paint puts the focus or a capture back into its subtree stays in its panel (`TakeChild` returns nothing).
+A pass that still shows the child (its removal was refused after the picture was made) drops the picture. No picture is
+made, and the child disappears at once as before, when the transition is off, under reduced motion, before the panel's
+first glide pass or its first paint, while it is hidden or in no host, for a child the last pass did not show, for a
+child whose painted extent is not bounded (an undeclared control or an unbounded reach,
+[Painted extent](#painted-extent): a control of a class outside the library fades only if that class calls
+`DeclarePaintOverhang`, and the removal does not call the `Paint` of one that does not), when the panel's last paint was
+not under a translation, or when the picture would take the panel's pictures past the page snapshot budget (16 MiB of pixel bytes
+per panel, `kPageSnapshotBudgetBytes`; a picture's bytes are its device pixels times 4). A pass made for another size,
+DPI, flow direction or density drops the pictures (the change lands). A picture is released when its fade ends, when
+the glide lands for any cause above (hidden, another host, a DPI change, its own size, reduced motion, the setter
+turned off) and at the next frame after the host's device changes, or at a removal before it: a picture of one device
+is never held beside one of another. The context goes with the last picture. A removal
+allocates the picture's bitmap, the context when none is held, and the picture list's growth past its capacity;
+no frame of the fade allocates and no frame is asked after it. `ClearChildren` is not a removal of this kind: its
+children go at once.
+
+**Grid rows.** A `Grid` glides its rows in view after a data change (`NotifyDataChanged`: a sort, an insert, a removal)
+when `Grid::SetLayoutTransitionEnabled(true)` (off by default, the same words as the panels'). It does not use the recorder:
+its rows appear and leave at once, and its "after" is known only to the paint that draws it. The record of "before" is the
+last whole paint's, never the model's (at `NotifyDataChanged` the model has already changed): every whole paint with the
+transition on records the Ready rows it draws, each by its stable id (`GetStableRowId`, which the paint asks anyway) with
+its top at rest (its place without a glide offset), at most 128 rows (more rows in view: no record, the next
+change is drawn at once), with the geometry it was drawn under (the bounds, the scroll offsets, the row, group header and
+header heights, the pixel scale, the density, the flow direction, the model assignment, the columns' widths and order,
+and the group headers in view). The first whole paint after the change looks each Ready row it draws up in that record: a
+row was drawn at its recorded top plus the offset the glide in flight (if any) draws it at, which that paint reads before
+the glide lands. A row drawn elsewhere than its new place starts there, and every such row moves to its place on one
+`spring.spatial` progress from 0 to 1 (the panels' token), its offset its start times one minus the progress, on whole
+device pixels. A row that was not in view
+appears at its place, a row that leaves the view disappears (no picture, no search of the model for it), and a row that
+is not Ready takes its place, at once; with the default ids (the row indices) nothing moves. Only the picture moves: the
+hit test, the hover, the selection, the focus, the keyboard, the scroll offset and UI Automation use the rows at rest from
+the change on. A hover fill or a selection look in flight is drawn on its row and moves with it; the spinners and marquees
+of busy cells go on. A second change under a glide, or after it landed, starts every row from where it is drawn, also
+when the glide's frames repainted the body alone (a `Grid` whose body is less than half of its view) and no whole paint
+recorded since. Each glide frame repaints the body (the rows' area), never the header, and asks the model for every row
+in view again (its cells, its id and its style), as a whole paint of the body does; a glide frame allocates nothing. Where
+the body covers more than half of the view, the host repaints the whole view at each glide frame, as for any region that
+large. Nothing
+glides, the change being drawn at once, under reduced motion, before the first paint, while the `Grid` is hidden,
+disabled, out of view or in no host, after a new model, or when the geometry the record was drawn under changed (a scroll
+by the user or the application, a resize, a DPI, density, flow direction, row or header height or column change, a group
+toggled or laid out); each of these lands a glide in flight, as do turning the transition off and a host that resets its
+interaction state while the `Grid` holds the pointer or the hover. An application may retire the `Grid` inside the
+embedded host's `requestPreparation`, which a repaint request can call at once. So a landing that a direct call causes
+(hiding, disabling, a new model, a data change drawn at once, a group toggle, the host's reset) asks for no repaint
+itself: that call repaints the whole `Grid` after it (a hidden `Grid` only frees its block). A glide frame and the turning
+off repaint the body last, and what called them checks the `Grid`'s lifetime before it goes on. High Contrast glides (a
+move is not a colour), as the panels do. A
+`Grid` with the transition on holds one block of 6,400 bytes from its first whole paint (the record, the paint's next
+record and the rows that glide, 128 each), freed when the transition is turned off or the `Grid` is hidden;
+a `Grid` with it off holds an empty pointer, and `sizeof(Grid)` grew by that pointer's 8 bytes (the flag fills padding).
+An exact `Grid` declares its glide frames to UI Automation (they move pictures only); a class derived from `Grid` does
+not, by design, since its own paint may draw what UI Automation reads: while a UI Automation client listens, each of its
+glide frames makes an undeclared invalidation and may be followed by a whole publication.
+
+**Tree reorder drop.** A `Tree` glides its rows in view after the data change that answers a drop of its own reorder drag
+([Tree row drag](#tree-row-drag)), always (no setter, as its expand and collapse) and for that change only; any other
+change is drawn at once, as before. The `Grid` rows' rule applies, with its own record: every whole paint of a reorder
+drag records the Ready rows it draws, each by its item id with its top at rest and whether it belongs to the
+dragged row's subtree, at most 128 rows (more rows in view: no record, the drop is drawn at once), with the geometry it
+was drawn under (the bounds, the scroll offset, the row height, the pixel scale, the density, the flow direction and the
+model binding). The record is read from those paints and never from the model: a drop asks the model nothing more than
+before. A record serves its own drag alone: a drag released before any paint of it has none, and its drop is drawn at
+once. The drop adds to each recorded row the offset a glide in flight draws it at, then marks the record just before
+`OnTreeReorder`. The change that glides is the one published inside the delegate's call, before the `Tree`'s next paint:
+the first `NotifyDataChanged` there takes the mark when the scroll offset is still the one the drag drew under, and
+further notifications before the next whole paint join it (a delegate that publishes its move in two steps glides as one
+that publishes once). The release asks a repaint of the `Tree`; that paint drops a mark no change took, so a move
+published after it is drawn at once. The first whole paint after the change starts the glide: each Ready row in view that
+the record holds at another place starts there and moves to its place on one `spring.spatial` progress, on whole device
+pixels. The rows between the drop's ends shift by the dragged rows' height, the dragged row's visible children travel
+with it, and the dragged rows are drawn last, above the rows they cross, on the tree's background. A row that was not in
+view appears at its place, a row that leaves the view (a drop `Inside` a collapsed target hides its row) disappears, and a
+row that is not Ready takes its place, at once. Only the picture moves, and it is drawn live (no picture is made): the hit
+test, the hover, the selection, the focus, the keyboard, the scroll offset and UI Automation use the rows at rest from the
+change on; a hover fill or a selection look in flight moves with its row, and the chevrons and spinners go on. A second
+drop under a glide starts every row from where it is drawn. Each glide frame repaints the rows' area (the content
+rectangle, never the frame or the scroll bar) and reads every row in view from the model, as a whole paint does; no glide
+frame allocates. Each glide frame's repaint, and each landing's, is declared to UI Automation (it changes nothing a client
+reads, so it makes no undeclared invalidation and no whole publication) and is made last, after the glide's state has
+changed and with nothing of the `Tree` read after it; a repaint request can run the application's code, which may retire
+the `Tree`. The tick checks the `Tree`'s lifetime after a frame or a landing in it. Outside a tick, a landing repaints
+the rows' area only at an expand or a collapse, which checks the `Tree`'s lifetime after it; a landing when the `Tree` is
+disabled, at a new model, at a data change or when the host resets its interaction state repaints nothing of its own,
+since the whole `Tree` repaints after it under the caller's lifetime check, and a hidden `Tree` or one that leaves its
+host forgets its glide with no repaint. Nothing glides under reduced motion, while the `Tree` is hidden, disabled, out
+of view or not painted, or when the geometry changed between the drag's paint and the change; a glide in flight lands at
+once at those causes, at a new model, a size, DPI, density, row height or flow direction change, a scroll by the user or
+the application, any other data change, an expand or a collapse (the reorder glide lands, then the expansion glides as before), a host that resets
+its interaction state (with no model call) and when the `Tree` leaves its host. High Contrast glides. The block (the
+record and the rows that glide, 128 each) is 4,288 bytes, allocated by the drag's first whole paint and released when
+the glide lands, when the drag ends without a drop that a change answered, or at the landings above: a `Tree` at rest
+holds an empty pointer, and `sizeof(Tree)` grew by its 8 bytes.
 
 ## Painted extent
 
@@ -791,6 +1456,53 @@ distinct strings than that its controls are repainted with the whole view and no
 their text under a clip inside their bounds (`Tree`, `Grid`, `TextField`, `ComboBox`, `RichTextEditor`, `TabControl`) are not
 checked.
 
+### Controls smaller than what they draw
+
+A library control laid out smaller than what it draws is promised nothing: its parts keep their fixed sizes (a
+`Toggle`'s track, a `Checkbox`'s box, a `RadioButton`'s ring), so it may paint outside its bounds plus reach, over its
+neighbours. Where only shapes are outside, a region frame does not repaint the part outside when the control changes,
+moves or goes. Where its text is outside too, its ink escapes: every change of the control repaints the whole view, its
+shapes included, which is slow; so does a change of a control below a class that declares no extent. The layout gives a
+control its size or hides it. A `Slider`, a `PageIndicator` and a `ColorPicker` paint over their neighbours in a small
+box too, but declare it as their reach (above), so it is repainted.
+
+A Debug build of the library (`_DEBUG`) tells the developer. When a control whose extent is declared and bounded draws
+a shape beyond the device pixels its bounds plus reach touch, the end of its paint makes one message: the control's
+class, name and place in the tree, its bounds, the reach, the box it drew and how far that passes each side, whether
+its text escaped too, what it means (which of the two cases above it is) and the size to give it. The message goes to
+`Diagnostics::sink` at level `warning` and to the debugger's output. It comes once: again only when the control has
+painted inside its bounds after they changed, or when it joins another host. A control outside only while hovered is
+reported at the first hover and not at the next ones. The host's state is back as it is between two controls when the
+sink is called, and the host reads nothing of the control after it.
+
+The host also marks the control in its window or view while it stays outside: a 2 DIP outline around its bounds and
+what it drew, at least 12 by 12 DIP, and one line of text under it (above it at the view's bottom) with its class, then
+its bounds and what it drew as the last message gave them; a view narrower than the line cuts its end. The marks are
+black on magenta in every theme (6.7 to 1), at most 16 for a host, and are drawn last in the frame, over the overlays
+and the tooltip. They are no control: nothing hits, focuses, lays out, animates or publishes them, and nothing waits
+for them. A mark goes when the control paints inside its bounds, is hidden or leaves the host, and follows its render
+effects and the scrolls above it. A control that a panel's layout transition glides to a new place has its mark at the
+final place from the start of the glide. Below a `PageHost` in transition no control is marked, on either page; the
+marks are back at the landing. A mark's place never comes from a paint on another context than the frame's (a page's
+picture, a compositor layer). A control that is not seen takes none of the 16 places, and a place that frees goes to a
+control outside that had none. The host keeps at most 32 entries, those of controls inside their bounds again included,
+so a control outside at each hover allocates nothing from the second one on; a full list drops an entry that is not
+shown first. A frame in which the set of marks or the place of one changes is painted and presented whole; an unchanged
+mark is repainted by region frames like anything else and costs no whole frame. `Diagnostics::paintBoundsMark` (on by
+default) is read at the start of each host's frame and turns the marks off, not the messages. Each module that links
+the library, an executable or a DLL, has its own switch, which its hosts read. A Release build has the switch and none
+of the rest.
+
+Limits of the mark: content on a compositor layer is drawn above it; it stays when a parent of a class that declares no
+extent stops painting its child without hiding it, since nothing paints the control again.
+
+The message does not see every case. It sees the shapes the library draws through its shared fill and stroke helpers: at 0, 3
+and 7 DIP it reports every `Toggle`, `Checkbox` and `RadioButton`. It does not see what a class that clips its text draws
+(`Tree`, `ComboBox`, `TabControl` and the others above: they have no limit to compare with), a control inside another that keeps
+bounds of its own (`TagPicker`), a shape drawn on the device context directly (a `Splitter`'s handle), text alone (a `MenuBar`'s
+items), an undeclared class, an application's subclass of a library control included unless it declares its extent, or what a
+class declared as its reach.
+
 A host trusts the extent only of a declared control: a library class exactly (the same 35 classes as the hit test,
 `Control::IsHitTestReported`), or a class outside the library whose own constructor calls `DeclarePaintOverhang`. The
 declaration covers exactly that class: a subclass of `Button` that does not declare is undeclared even though it inherits
@@ -800,7 +1512,8 @@ children, and changes its pixels only through its own invalidation (`Assign`, `I
 `InvalidateMeasure`), and draws those children into the frame's own target. Its `Paint` therefore reads no state of another
 control (a child's hover, focus, press, value or text) that changes without invalidating it; a host-level change (focus,
 focus visibility, the default button) repaints the whole view, and the library's one reader of a child's hover, `TagPicker`
-(its field's frame follows its inner `ComboBox`'s hover), is added to the region with every hover change below it. A declared class that draws a shadow or blur, `PaintTransientSurface` included, adds the effect's
+(its field's frame follows its inner `ComboBox`'s hover, which it takes up at the paint this gives it), is added to the region
+with every hover change below it. A declared class that draws a shadow or blur, `PaintTransientSurface` included, adds the effect's
 sampling reach (its offset plus three standard deviations) to its overhang. Any invalidation of an undeclared control, or of
 a control below one, repaints the whole view; an undeclared control is never culled, and nothing below it is culled
 either (the paint clip is unbounded while its `Paint` runs, and while its `PaintOverlay` runs), because its `Paint` or
@@ -1378,7 +2091,7 @@ separate work as recorded in capabilities.json.
 The public API exposes Panel, PageHost, CardPanel, Separator, Label, Button, Toggle, Checkbox, RadioButton, RadioButtons,
 ProgressBar, PageIndicator, ThroughputGraph, Slider, Toolbar, MenuBar, TabControl, ColorSwatch, TextField, ComboBox, TagPicker,
 StatusStrip, PopupLayer, StackPanel, ScrollPanel, TooltipLayer, Tree, Grid, Splitter, NumericStepper, ColorPicker,
-FlexPanel, FormField, FormPanel and RichTextEditor.
+FlexPanel, FormField, FormPanel, RichTextEditor and Expander.
 GetControlCatalog returns immutable
 descriptors; CreateControl constructs the selected kind and returns E_INVALIDARG for unknown kinds, leaving the
 existing result intact on failure. Controls with models are configured by the caller; the factory does not invent
@@ -1452,7 +2165,9 @@ Keyboard and `RequestValue` ease the painted inner thumb to the new value, and s
 thumb (a release with no move lets that jump finish); from the first pointer move with the button held the thumb follows the
 pointer exactly for the rest of the drag, and `SetValue` snaps. A touch press and its release never show the hover look:
 the inner thumb goes between its rest and pressed sizes directly.
-Reduced motion snaps every visual. Keyboard steps still use `SetStep` / `SetLargeStep`. Consumers that need a
+Under `Remove` every visual snaps; under `Reduce` the inner thumb's and the chrome disc's colors and the focus ring's
+opacity fade, the touch halo fades in at its full size at a touch press and is gone at once at the release, and the
+thumb's size and place snap. Keyboard steps still use `SetStep` / `SetLargeStep`. Consumers that need a
 fat-finger target size the control to at least the 48 DIP hit band; they do not enlarge the chrome disc to match. Give the
 Slider 48 DIP of cross-axis room to show the full touch halo and keep neighboring content outside its bounds; a scrolled
 viewport or host edge clips both the halo and the control's rendering. Popup and menu overlay layers paint above the halo.
@@ -1488,6 +2203,69 @@ Consumers name it with `SetAccessibleName`. The persisted position is consumer s
 callback. That bounds revision keeps the drag while the splitter stays in the tree and it and its ancestors stay
 enabled and visible
 ([`Rendering_EmbeddedD3D11.md`](../Rendering/Rendering_EmbeddedD3D11.md)).
+
+### Expander
+
+`Expander` (W5.15) is a section header that reveals and hides one content child. The Expander is the header itself: a
+focusable row of `kHeaderHeightDip` (40 DIP) with the title (leading), an optional leading icon, an optional trailing
+summary and the disclosure chevron (`DrawDisclosureChevron`, at the trailing end, mirrored in right-to-left flow), drawn
+with the subtle Button rules (hover, press, focus ring; High Contrast system colours). The summary takes its measured
+width, at most 40 % of the room between the icon and the chevron, and the title the rest; each is trimmed with an
+ellipsis where its box ends (the library's shared trimmed row text). The summary is in the subdued text colour, and in
+High Contrast in the header's text colour. Given less than its parts need (under 40 DIP high, or narrower than the
+chevron with its padding), the header shrinks the icon and chevron boxes to its height, leaves out a part with no room
+and draws nothing outside its bounds. `SetContent<T>` replaces its one content child, which it owns like a Panel child and places below the header,
+the width of the Expander and `SetContentHeight` high. With no height set, the Expander measures the content at its own
+width when it expands and whenever `GetLayoutHeight` is asked, so a StackPanel, which measures no child, gets the
+content's height too. `GetLayoutHeight` is the header plus, while expanded, the content; a measuring parent (FlexPanel,
+FormPanel) does not ask it but measures the Expander, whose measure gives the same height, and an application that lays
+out a StackPanel gives the stack that height from the changed callback and lays it out again. The content keeps its
+expanded place below the header at every bounds change, collapsed too. The content is the first child: a child added
+through the `Panel` base is owned and follows the Expander's host, flow direction, density and DPI; the Expander hides it
+when it takes a content, joins a host and toggles, so from then on it is never painted, ticked or in the painted extent,
+and it is never arranged, hit or focused (`SetContent` removes it). Nothing tells the Expander of a child added while it
+is on its host: such a child shows until the next of those three events.
+
+The state changes at the toggle and the layout commits once to it: `IsExpanded`, the measured height, the hit test, the
+logical children (the Tab order and native text input), the UI Automation state and tree. Only the picture moves: one
+reveal progress on `spring.spatial` clips the content to the height it shows and fades it by the same progress, and turns
+the chevron; the siblings below glide through a parent whose layout transition is on (W5.5), so no layout runs during the
+motion. An expand moves in every parent. A collapse moves only when the Expander's direct parent is a StackPanel,
+FlexPanel or FormPanel whose layout transition is on (`Expander::CollapseMoves`, the one place of the rule): elsewhere the
+siblings below move up at once over the content's place, so the collapse lands at the toggle, and a transition turned off
+while a collapse moves lands it at the next tick. Only the direct parent is read: an Expander in a plain Panel inside a
+gliding stack lands its collapse. A reversal continues from what is shown, with its velocity. A content height changed
+during the reveal lands on the new height (the reveal is a progress of the content's height). While a collapse moves, the content is painted
+(clipped, fading) but is already out of navigation, input and UI Automation; once it lands the Expander hides the content
+(`SetVisible(false)`: the Expander owns its content's visibility), so collapsed content is not measured, arranged,
+ticked, painted, hit or focused and has no node in the UI Automation tree (W3.4). Reduced motion (the reveal under either
+form, the hover and the focus ring under `Remove`), a disabled or hidden Expander and one not yet painted land at once.
+The reveal moves in High Contrast too; the hover and the focus ring land at once there.
+Leaving the logical tree does not cut the content off from its Expander: in every state the Expander gives its content
+the host it joins or leaves (a content set on a collapsed Expander before the tree is attached joins the host with it),
+and passes on flow direction, density, DPI and hiding changes, as a `PageHost` does for its pages. The Expander paints a
+collapsing content itself, under the content's own painting scope; the content's overlay drawing ends at the toggle of a
+collapse, as it leaves the logical tree. A content set while a collapse moves lands the collapse and is never shown. A
+frame in which only the hover or the focus ring moves repaints the header alone (with the ring's 3 DIP reach for the
+ring); a frame of the reveal repaints the Expander and its content. The state and the reveal's rest are written together
+before any call that can run application code, so a toggle that such code re-enters (an invalidation callback, a focus
+handler, a second toggle) ends with the reveal resting or moving toward the state the Expander has.
+
+A click on the header (press and release in it with the left button), Enter and Space toggle, at the key press and at
+each repeat of a held key, as a `Toggle` does (no control of the library filters a key's repeats). A key pressed with Alt
+is left to the system (Alt+Space opens the window menu): the Expander neither toggles nor reports it handled. A disabled
+Expander is not hit: the host's hit test passes a disabled control by, as for any control, and the point reaches the
+control beneath. Focus inside a content
+that collapses moves to the header first; when the header cannot take it (the application made it not focusable), the
+focus leaves the content at the toggle, as the host prunes a focus whose control left the tree. `SetExpanded` changes
+the state and does not call back; `RequestExpanded(host, expanded)` is the user's path (pointer, keys, UI Automation),
+through the host the user acts in: a disabled or hidden Expander, a request through a host the Expander is not in and a
+toggle the application undid by moving the Expander out of its host during the focus move refuse it; in the default mode
+it toggles and then calls `SetOnExpandedChanged` with the new state (only a state the Expander has); in the caller-acknowledged mode
+(`SetCallerAcknowledged(true)`, as the disclosure Button's contract) it calls back with the requested state and changes
+nothing until the application calls `SetExpanded`, so a refused toggle leaves no motion start. UI Automation exposes the
+header as a Group named from its title with ExpandCollapse only (no Invoke); see `UI_InputAndAccessibility.md`. A group
+that keeps only one section open is not part of the control.
 
 ### Numeric stepper
 
@@ -1585,6 +2363,80 @@ viewport's top or bottom edge: the viewport need not hold a whole number of rows
 one. Such a row shows only its part inside: its fill, focus ring, text, badge and expander are clipped at the edge. The
 same applies to rows an expansion or collapse animates. The reorder marker is clipped 1 DIP past the viewport, inside
 the inset, so an insertion line on the edge keeps its full 2 DIP.
+
+### Tree row hover
+
+A change of the hovered row alone (the pointer moves from one row to another, or onto a row or off every row while it
+stays over the tree) repaints the row that lost the hover and the row that gained it, each its row rectangle clipped to
+the viewport as paint clips it, and nothing else: the hover's fill and the focus ring whose colour follows that fill lie
+inside it, and a row out of view repaints nothing. The repaint reads no row and is declared for UI Automation, since the
+hovered row is not part of the tree's record. A change that also moves the scrollbar's hot part, changes the tooltip,
+comes during an expansion's glide (the rows are drawn away from their places) or comes while the host resets its
+interaction state repaints the whole tree. When the pointer enters or leaves the tree itself, the host's own hover change
+repaints the whole tree; the tree's leave adds only its hovered row to that.
+
+The hover fill moves (W5.4, `spring.micro`, about 220 ms): the row that gains the hover fades its fill in from none and
+the row that loses it fades it out, each a progress from 0 to 1 in one of four slots of the tree's motion block with its
+item, never its row. Four slots hold the row entered and about three rows still fading out when the pointer enters a new
+row every few frames; a change that finds them busy lands the fill nearest its landing, which repaints its row once, so
+the block never grows and a frame allocates nothing. A row the pointer returns to continues from the fill it shows, with
+its velocity. Only the fill moves: the text, icon, badge, expander and focus ring keep their resting colours, and the
+focus ring of a row that is not selected does not follow the hover. A selected row shows its selection: a fade under it
+goes on unseen (seen through while the selection look itself moves, "Tree row selection"), and a row unselected while its
+fill moves shows the fill of that instant and goes on. In rainbow mode,
+where the hovered row's text follows its fill, the hover lands at once, and so it does in High Contrast ("No color between two
+system colors").
+The change lands at once under `Remove`, before the first paint, without a host, on a tree disabled or hidden, and
+while the host resets its interaction state; it makes one landing per row whose hover changed and reads no row. The row
+left is known by the item whose fill fades in, else by one read of its identity. A scroll keeps each fade with its item
+(the wheel does not move the hover); a change the model publishes (an expansion, a collapse, a reorder, any other) lands
+the fill fading in, since the hovered row keeps its index, and the fills fading out go on with their items on the rows
+the next paint finds them on; a fill whose item is gone from view lands at its time unseen; a new model lands them all.
+A fill asks for frames only while the last paint drew it, and each frame repaints the rows of the moving fills alone,
+as a hover change does, the landing frame included, then asks no tick; during an expansion's glide they repaint the
+whole tree. At rest the tree holds no byte more: the slots live in the motion block, which goes once every field rests.
+On a tree of 36 rows in view at 1280x720, a move from one row to another repaints 50,400 pixels on each of 16 frames
+over 250 ms (806,400 in all) where it repainted 50,400 once.
+
+### Tree row selection
+
+The selection look moves (W5.4, `spring.micro`, about 220 ms): each row whose selection changes (selected now and not
+before, or the reverse) moves its look from where it shows to its new resting look, by one progress from its unselected
+look (0) to its selected look (1) in one of four slots of the tree's motion block with its item, never its row; the
+hover's slots are its own. Every colour the selection changes moves with that progress, so no text flips over a fill half
+way: the fill, the text, the icon, the expander chevron, the badge's fill and text (a dot badge is the text colour), the
+focus ring's colour, and on a row not loaded the placeholder pill's colours or the failed-state text. The unselected end is
+the row's look with its hover fill where that fill stands, so a hovered row that is clicked moves from its hover fill to its
+selection while its hover fill may still move under it; at 0 and at 1 the row draws exactly its resting look. Four slots
+hold the rows of a held arrow key, which moves the selection one row about every 33 ms; a change that finds them busy lands
+the look nearest its landing, so the block never grows and a frame allocates nothing. The rows a change counts are the
+rows in view, never the whole selection: with a single selection the change is the row that left and the row that joined
+(two at most, each moving, a look the paint does not draw asking no frames); with a multiple selection the change first
+records, on its own stack and never in the tree, the rows around the view (those the paint visits and one more on each
+side, at most 128), each with its item and whether it was selected, and then compares those of them that are in view
+after the change, stopping at the fifth that changed. Its work is bounded by the rows in view, never by the size of the
+selection, and it allocates nothing (the ids come from the ids the change already collected, or from the model through a
+reused row record). A change of more rows in view than the slots (a range such as Shift+End, `SetSelectedItemIds` of a
+new set) lands at once for every row, with the looks in flight; a row out of view takes no look, so a click that
+replaces a selection lying out of view moves the clicked row's look in. A change that scrolls (an arrow key at the last
+row in view reveals and selects the next one, `SetSelectedItemId` of a row out of view) compares the rows in view at the
+new scroll position: a row recorded before the change moves its look, and a row the scroll brings in from beyond the
+record takes its new look at once; the record's extra row on each side holds the row a one-row scroll brings in, so an
+arrow key at the edge moves both rows' looks. Select all (Ctrl+A) lands at once whatever the rows in view, and so does
+every change of a multiple selection in a view with more rows around it than the record holds (more than about 125 rows
+in view). A selection the application sets (`SetSelectedItemId`, `SetSelectedItemIds`) moves as the user's does. The change
+lands at once under `Remove`, before the first paint, without a host, on a tree disabled or hidden, in High Contrast
+("No color between two system colors") and in rainbow mode (the row's fill and text come from its own tint, as for its
+hover); it makes one landing per row in view whose selection changed (one for a select all or a view the record does not
+hold). A look in flight when one of these arrives is drawn at its
+target from the next frame. A scroll keeps each look with its item; a change the model publishes (an expansion, a
+collapse, a reorder, any other), a new model and a change of `SetMultiSelectEnabled` land every look (the tree repaints
+whole). The selection itself, the delegate's callbacks and the UI Automation events are those of the change, raised as
+before; the look's landing raises nothing. The first frame of a change repaints the whole tree, as before; the frames
+after it repaint the rows of the moving looks alone, the landing frame included, then ask no tick; a look asks for frames
+only while the last paint drew it. At rest the tree holds no byte more: the slots live in the motion block, which goes
+once every field rests. On a tree of 36 rows in view at 1280x720, a selection moved from one row to the next repaints the
+whole tree (921,600 pixels) once, as before, then 50,400 pixels on each of 15 frames over 250 ms (756,000 more).
 
 ### Tree expansion and collapse motion
 
@@ -1688,12 +2540,21 @@ is handled without a repaint; one that cannot move it (at either end) is unhandl
 Grid borrows its model. After a normal SetModel return the caller may destroy the previous model; subsequent
 geometry and input use the replacement. Unexpected C++ allocation/callback failures use the
 [fatal policy](../Core/Core_FailureHandling.md) and cannot return with an uninstalled replacement.
+A Tree and a Grid call nothing of their model, their delegate or their row availability interface while their host
+resets its interaction state (it detaches, is destroyed, replaces its root, or `ResetInteractionState` runs): a hover
+fill or a selection look in flight lands there with no row worked out, and the whole control repaints.
 ### Tree refresh and input routing
 
 A model refresh reconciles identities and clamps the scroll offset without moving the viewport to an unchanged focus.
 It also keeps the rows in view where they were when rows were inserted or removed above the viewport: the tree looks up
 once, by id, the first row its last paint drew and moves the offset by the distance that row moved, then clamps. When
-that row is gone, or a wheel spring, fling, bounce or pan is moving the list, the offset is only clamped; an expand or
+that row is gone, or a wheel spring, fling, bounce or pan is moving the list, the offset is only clamped. At a reorder
+drop that row is forgotten before `OnTreeReorder` when the drag carries it (the pressed row or a row under it; when
+the pressed row belongs to a multiple selection, another selected row): the change published inside the call, or
+before the tree's next paint, only clamps the offset. The view then does not follow the dropped rows, and the rows
+after them close the gap, as at a drop of another row in view; a row the drag does not carry anchors as at any change,
+so dragged rows taken from above the view leave the rows in view where they were. A row under another selected row is
+not recognised as carried, and a move published after the next paint anchors on what that paint drew. An expand or
 collapse the tree asked for anchors nothing. Typeahead cycles after the current row on a fresh one-character search and retains the current match as the prefix grows. A first keyboard action that selects the first row reports that selection; movement reports its final landing once. Ctrl and Shift row-selection gestures do not trigger single-click invocation. Replacing the model or delegate, or disabling single-click invocation while a row pointer gesture is armed or active, cancels that gesture and releases host capture before the next pointer release. A wheel event directed outward at a scroll extent bubbles to an enclosing scroller, including partial detents.
 
 ### Tree item lookup and model notifications
@@ -1743,10 +2604,12 @@ itself or the index is current. `SetFocusedItemId` looks its item up once.
 at least 4 DIP, the tree draws an insertion line on the top or bottom half of the row under the pointer, or highlights
 the row when the pointer is in its middle and that row has children. Release calls `ITreeDelegate::OnTreeReorder`
 once with the source id, the target id and `TreeDropPlace` (`Before`, `After` or `Inside`). The tree does not change
-the model. The dragged row's own visible descendants (the deeper rows that follow it) are never targets, so a drop
-cannot make a row its own ancestor. Escape and capture loss cancel and do not call the delegate; so do disabling or
-hiding the tree or an ancestor, and `SetModel`. `NotifyDataChanged` during a drag re-resolves the dragged row by id
-and clears the target until the next pointer move; a removed row ends the drag. A wheel scroll during the drag
+the model; the change the application publishes for the drop glides the rows in view to their new places
+([Layout transitions](#layout-transitions), "Tree reorder drop"). The dragged row's own visible descendants (the
+deeper rows that follow it) are never targets, so a drop cannot make a row its own ancestor. Escape and capture loss
+cancel and do not call the delegate; so do disabling or hiding the tree or an ancestor, and `SetModel`.
+`NotifyDataChanged` during a drag re-resolves the dragged row by id and clears the target until the next pointer move;
+a removed row ends the drag. A wheel scroll during the drag
 retargets the row now under the pointer, and moving within one drop zone repaints nothing. The release point
 decides the drop, a second (right) button cancels, and model id 0 is an ordinary row. A click that does not travel
 4 DIP selects as before, does not reorder and reports its release unhandled. Row drag is pointer-only: consumers
@@ -1884,6 +2747,14 @@ menu, checkbox toggle, group restoration and UIA result follow, with rows re-res
 are no longer visible and clears an anchor whose row left the visible model. UIA focus and selection operations do not
 activate rows.
 
+Only the left button holds a gesture of the Grid: the drag of a column's edge or of a scroll thumb, a header press and
+a header reorder drag. Releasing the right button during one does nothing to it and leaves its capture alone, and
+`OnMouseUp` returns false; the gesture goes on to the left button's release, unless a lost capture or a change of the model
+ends it first. A gesture whose left release never came ends as a lost capture ends it: at the right button's release when
+`MK_LBUTTON` is not among its keys, and at a pointer move without `MK_LBUTTON` when no capture carries the gesture any
+more. The right press itself keeps its own meaning: over a row it selects the row and asks for its context
+menu, also during a gesture, and a menu that takes the capture ends the gesture.
+
 Ctrl+C copies the selected rows in visible selection order and columns in displayed order. Fields containing quotes,
 tabs or line breaks use quoted TSV syntax and embedded quotes are doubled; all other Unicode values are preserved. With
 nothing selected Ctrl+C is left unhandled and the clipboard keeps what it holds. The grid binds no key to full-value
@@ -1959,6 +2830,71 @@ visible cells only when no paint or tick has found the answer yet. A whole paint
 starts a text generation, sweeps and counts the animated cells as before. The frame verifier's reference paint and its
 repaint of a differing frame do none of this bookkeeping, whatever they cover.
 
+The row hover moves (W5.4, `spring.micro`, about 220 ms): the row that gains the hover fades its hover look in and the row
+that loses it fades it out, each a progress from 0 to 1 in one of four slots of the Grid's motion block with the row's
+stable id (`GetStableRowId`, the row's index for a model that does not override it), never its index. Four slots hold the
+row entered and about three rows still fading out when the pointer enters a new row every few frames; a change that finds
+them busy lands the fill nearest its landing, which repaints its row once, so the block never grows and a frame allocates
+nothing. A row the pointer returns to continues from the fill it shows, with its velocity. Only the row's fill moves, in
+the standard look (the fill blended toward `hoverFill`) and in the folder view (`hoverFill` over a row with no tone), and
+so do the colours drawn from that fill on a row that is not selected: a marquee's track and a swatch's border and
+translucent fill; the text, icons, badges, checkboxes, separators and focus ring keep their resting colours, as none of
+them follows the hover outside rainbow mode. A selected row shows its selection: a fade under it goes on unseen and lands
+at its time, and a row unselected while its fill moves shows the fill of that instant and goes on. In rainbow mode, where
+a rainbow row's text follows its fill, the hover lands at once, and so it does in High Contrast ("No color between two
+system colors"). The change
+lands at once under `Remove`, before the first paint, without a host, on a Grid disabled or hidden, and while the
+host resets its interaction state, with one landing per row whose hover changed. A row entered that is not Ready (pending
+or failed) or whose hovered cell does not resolve shows its hover at once, and so does a row left that is not Ready: no
+fade reads its cells. What the move asks the model is unchanged in cells (the hovered cell's own query); it learns a row's
+id by `GetStableRowId`, which reads no cell: the row entered's, and the row left's unless it is the row whose fill fades
+in (a row left is asked `GetRowRun` first when the model reports row states). An application's model is asked for the
+cells of a hovered row at each frame of its fade, as a scroll asks for the rows in view at each frame: each frame repaints
+the rows of the moving fills alone, as a hover change does, the landing frame included, and asks the model for those rows'
+cells alone, then asks no tick. A fill asks for frames only while the last paint drew it; one the last paint did not draw
+(its row out of view, selected, or moved away) asks one tick at its settle, which lands it unseen. A scroll keeps each
+fade with its row id; a change the model publishes (`NotifyDataChanged`: a sort, a filter, an insert, a reorder) lands the
+fill fading in, since the hovered row keeps its index, and the fills fading out go on with their ids on the rows the next
+paint finds them on; a group collapsed or expanded, a touch pan and a new model land the fill fading in with the hover
+they clear (a new model lands them all). At rest the Grid holds no byte more: the slots live in the motion block, which
+goes once every field rests. On a Grid of 1280x720 (four columns, rows of 20 DIP), a move from one row to the next
+repaints 50,720 pixels and asks for 8 cells on each of 16 frames over 250 ms (811,520 pixels and 128 cells in all) where
+it did so once; the move itself asks for the hovered cell, as before.
+
+The row selection look moves (W5.4, `spring.micro`, about 220 ms), decided as the Tree's ("Tree row selection"): each row
+in view whose selection changes moves its look in or out, a progress from 0 (unselected) to 1 (selected) in one of four
+slots of the Grid's motion block with the row's stable id, and every colour the selection changes moves with that one
+progress: in the standard look and the folder view, the row's fill, its text and captions, a spinner's glyph, a
+marquee's track and band, an icon glyph, a checkbox's fill, border and check, a swatch's fill and border, a badge's fill
+and text, and the focus ring and the current cell's ring, whose colour depends on the selection. A bitmap
+icon and the separators do not change with the selection. A hovered row that is clicked moves from its look with its
+hover fill where that fill stands, while the fill may still move under it; at 0 and at 1 the row draws exactly its
+resting look, so a selected row at rest shows its selection whatever its hover. The change is compared over the rows in
+view, never over the whole selection, and copies nothing: before it, the Grid records on the change's own stack the rows
+around the view (the rows in view and one more on each side, at most 128), each Ready row's stable id (one
+`GetStableRowId` per row) and whether it was selected; after it, it compares the recorded rows in view at the scroll the
+change made, and the focused row (an arrow key reveals its row after the selection callbacks, where the Tree has already
+scrolled), up to the fifth row that changed. Single and multiple selection are compared the same way (the Tree compares a
+single selection's two rows). A change of more rows than slots (a range, select all, a selection the application sets),
+a view of more rows than the record, High Contrast (system colours, between which no colour lies), rainbow mode,
+`Remove`, before the first paint, without a host, on a Grid disabled or hidden, while the host resets its interaction
+state, a change of selection mode, a new model and a change the model publishes or a group shown or hidden land every look
+at once. A row out of view, a row the scroll brought in from beyond the record and a row that is not Ready (pending or
+failed) take their look at once and are never read for the fade. What a selection change asks the model in cells is
+unchanged; it asks one id more per Ready row around the view (36 on a Grid of 1280x720 with rows of 20 DIP). The first
+frame repaints the whole Grid, as a selection change did before; each later frame repaints the rows whose look moves
+alone and asks the model for those rows' cells, as the hover fade's frames do: a click from one row to the next repaints
+50,720 pixels and asks for 8 cells on each of 15 frames. Its UI Automation selection events are raised at the change,
+never at a frame or at the landing. At rest the Grid holds no byte more.
+
+The header draws in this order: its fill, then each column header's fill, separator and title, then the line along its
+bottom edge (the Grid surface's header border, one hairline of the Grid's hairline width at the header's snapped bottom
+edge, over the whole header width). The line comes last, so it shows under every column header and beyond the last
+column, whatever fill a column header takes (plain, hovered, pressed, being dragged or being resized); the vertical
+separators between column headers end at it. It moves nothing: the header's height, the first row's top, the hit areas and
+the UI Automation rectangles do not depend on it. A paint whose clip misses the header draws none of it, the line included,
+and a paint of the region of one column header leaves the line whole.
+
 Rows have one height, so a row's top is its index less the rows of collapsed groups before it, times the row height,
 plus the group headers above it: the copy keeps the collapsed rows before each group, and a top, a visible ordinal and
 the row at an ordinal are binary searches over the groups. The vertical arithmetic (a row's top, the body height, the
@@ -1980,8 +2916,8 @@ replaces it. The retained-cache registry drops both copies, so the incremental-v
 
 ### Grid asynchronous rows
 
-Status: first slice implemented (performance and motion plan W10.3) for the `Grid` only; the `Tree` has no asynchronous
-rows. `DXUI_HAS_ASYNC_MODELS` marks headers with `ModelRowState` (`Ready`, `Pending`, `Failed`), `ModelRowRun` and
+Status: implemented (performance and motion plan W10.3) for the `Grid`; the `Tree`'s asynchronous rows are the next
+section. `DXUI_HAS_ASYNC_MODELS` marks headers with `ModelRowState` (`Ready`, `Pending`, `Failed`), `ModelRowRun` and
 `IGridRowAvailability`. A Grid model that also derives from `IGridRowAvailability` reports which rows it has; the Grid
 finds it once, in `SetModel`, and a model that does not derive from it makes exactly the calls it made before.
 
@@ -1993,42 +2929,122 @@ finds it once, in `SetModel`, and a model that does not derive from it makes exa
   share a state, never once per row. `GetRowRun` and `RequestRows` are called on the owner thread, never block, throw
   or call back into the Grid; a row reported Ready stays readable until control returns to the application's message
   loop or the model publishes a change.
-- **Placeholder.** A row that is not Ready draws its fill, separators, selection, hover and focus, and in each cell a
+- **Placeholder.** A Pending row draws its fill, separators, selection, hover and focus, and in each cell a
   placeholder bar instead of content: 8 DIP high with a 4 DIP radius, in the cell's content rectangle, from the leading
   edge of the column's alignment (mirrored right to left), 40 to 85 % of the content width chosen by a hash of the row
   id and the column, so a row always draws the same bars; a checkbox column draws a 12 DIP rounded square. Its colour
-  is opaque: the row's text over the row's opaque fill at 10 % (12 % in a dark theme, 25 % on a selected row), or
-  `errorText` at 20 % for a Failed row. High Contrast draws no fill but an outline in the row's own role (`errorText`
-  for a Failed row, the row's text on a selected row, else `disabledText`). No bar is drawn before the pending episode
-  is 150 ms old, so rows that arrive quickly show no placeholder at all; data that arrives is never delayed.
+  is opaque: the row's text over the row's opaque fill at 10 % (12 % in a dark theme, 25 % on a selected row). High
+  Contrast draws no fill but an outline in the row's own role (the row's text on a selected row, else `disabledText`).
+  No bar is drawn before the pending episode is 150 ms old, so rows that arrive quickly show no placeholder at all;
+  data that arrives is never delayed.
+- **Failed row.** A Failed row draws its fill, its row separator, selection, hover and focus, and, instead of bars
+  (a bar says that content is coming), its failed-state text (`SetFailedStateText`, default "Unavailable") as one text
+  for the whole row: in the Grid's cell font, from the leading edge of the visible columns' extent clipped to the body,
+  inset 8 DIP on each side as a cell's content, vertically centred in the row, one line ended by an ellipsis at the
+  trailing edge of that extent. Right to left, it starts at the right edge and reads right to left. The text crosses
+  the cells, so a Failed row draws no column separators. Its colour is `errorText`, or the row's own text on a selected
+  row (the selection's text); High Contrast uses the same roles (`errorText`, the selection's text). Where `errorText`
+  would not reach 4.5:1 over the row's painted fill, the row's own text is drawn instead (measured: the hovered row of
+  the light default theme, `BF0000` over `B4D6F0` at 4.27:1, draws the row's text). The text is drawn from the
+  first paint that meets the row, with no grace, and never pulses. Its layout is made once and kept by the Grid,
+  renewed when the text, the theme's format, the DPI or the extent's height changes, or when the width no longer fits
+  the text; a frame with failed rows in view allocates nothing for it.
 - **Pulse.** A Pending row's bars pulse slowly on the `curve.loop` period (2,000 ms): full opacity at the instant
   the bars show, half at mid-period, full again, as `1 - 0.5 * (1 - cos(2 pi phase)) / 2`; every bar of the Grid is
   in one phase, and a row that becomes pending later joins it. The pulse advances in steps of 50 ms, each a deadline
   of the motion schedule and never a frame: a step repaints the rows that show pulsing bars and nothing else, reads
   no cell and no row style, calls the model for nothing, allocates nothing and changes nothing for UI Automation.
-  A Failed row's bars stay still. Under reduced motion every bar stays at full opacity and no step is asked. A Grid
-  that is hidden, out of its host or in a window that is not seen asks no step.
+  A Failed row has no bar and asks for no step. Under reduced motion every bar stays at full opacity and no step is
+  asked. A Grid that is hidden, out of its host or in a window that is not seen asks no step.
 - **Requests.** When a pending row it painted lies outside its last want, the Grid calls `RequestRows` for the rows in
-  view with one viewport of overscan on each side; each want replaces every earlier one. While the list moves fast the
-  want is held until the scroll has rested 50 ms. A Grid hidden or removed from its host sends an empty want (count 0);
-  nothing is sent to a replaced model. Each want carries a generation, `GetRowRequestGeneration()`, which moves with
-  every model assignment and published data change.
+  view with one viewport of overscan on each side; each want replaces every earlier one. A want is one range in the
+  model's row order, from the first row in view to the last: the rows of a collapsed group that lies between two groups
+  in view are inside it although none is shown, so a want can be far larger than the view. The Grid does not ask again
+  for a pending row inside its last want; the model may load a want in the order it likes and answer in several calls.
+  While the list moves fast the want is held until the scroll has rested 50 ms. A Grid hidden while it is still in its
+  host sends one empty want (count 0). Removed from its host, moved to another host or torn down with its host, it
+  calls nothing on its model and forgets its want; the model keeps the last want until the Grid asks again, which it
+  does at its first paint in a host that meets a pending row. Nothing is sent to a replaced model. Each want carries a
+  generation, `GetRowRequestGeneration()`, which moves with every model assignment and published data change.
 - **Arrival.** The model answers later, never from inside `RequestRows`, with `Grid::NotifyRowStatesChanged(firstRow,
-  count, generation)`: the Grid repaints only those of the rows in view and reads nothing. The call returns false and
+  count, generation)`: the Grid repaints only those of the rows in view, each repaint declared for UI Automation, and
+  reads nothing. Every accepted arrival of at least one row marks the Grid's name, so the next publication re-reads it
+  from the previous generation, including the rows it publishes outside the view (selected rows, rows a client asked
+  for), which are never left published with their old state. The call returns false and
   does nothing for another generation, for a model that is not an `IGridRowAvailability`, and from a thread other than
   the one that assigned the model (refused with `ERROR_INVALID_THREAD_ID` and reported). The same call reports rows
   that failed or went back to pending.
 - **Interaction.** A hovered pending row draws hover but shows no tooltip, also when it arrives under the pointer (the
-  next pointer move shows it). A press on it selects and focuses it and reads no cell, so it is never a checkbox press;
-  a double-click activates it; `ToggleCheckboxCell` and the checkbox key refuse it. Ctrl+C with any selected row
-  pending or failed is refused: the key stays unhandled, the clipboard keeps what it has, and nothing is requested.
-  `InspectFocusedCell` and `IsFocusedCellClipped` answer false for it, `GetCellLayoutMetrics` gives the metrics of an
-  empty text cell, and `GetVisibleWorkMetrics` counts its cells in `visiblePendingCellCount` (and in
-  `visibleCellCount`, in no other count). The animation probe skips pending rows, so a Grid resting on them asks for no
-  frame beyond its pulse steps. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  next pointer move shows it). A tooltip does not outlive its row's content: a notice whose range holds the hovered row
+  begins the tooltip's hide, and one whose range holds the focused row of a focused Grid ends a keyboard inspection
+  (`InspectFocusedCell`); a notice whose range holds neither leaves them. A press on it selects and focuses it and
+  reads no cell, so it is never a checkbox press; a double-click activates it; `ToggleCheckboxCell` and the checkbox
+  key refuse it. Ctrl+C with any selected row pending or failed is refused: the key stays unhandled, the clipboard
+  keeps what it has, and nothing is requested. `InspectFocusedCell` and `IsFocusedCellClipped` answer false for it,
+  `GetCellLayoutMetrics` gives the metrics of an empty text cell, and `GetVisibleWorkMetrics` counts its cells in
+  `visiblePendingCellCount` (and in `visibleCellCount`, in no other count). The animation probe skips pending rows, so
+  a Grid resting on them asks for no frame beyond its pulse steps. The debug visual states of a row and a cell report `pending`, `failed` and the placeholder's colours.
+  For a Failed row these are still the colours of the bars it no longer draws; its text's colour is not reported there.
 - **Cost.** The asynchronous-row state lives in one block allocated only for a model that is an `IGridRowAvailability`:
   any other Grid grows by one pointer. Work counters `lists.gridRowRuns`, `gridRowRequests`, `gridRowArrivals`,
-  `gridStaleArrivals` and `gridPlaceholderCells` count the work.
+  `gridStaleArrivals`, `gridPlaceholderCells` and `failedRowTexts` (the failed rows' texts drawn, shared with the Tree)
+  count the work.
+
+### Tree asynchronous rows
+
+`ITreeRowAvailability` is the Tree's `IGridRowAvailability` (plan W10.3), addressed by visible index as `ITreeModel`
+addresses rows. A Tree finds it once, in `SetModel`; a Tree whose model is not one allocates nothing for it and makes no
+call per row.
+
+- **Identity and content.** A row the model reports Pending or Failed is still read with `GetVisibleItem`: its `id`,
+  `parentId`, `depth`, `hasChildren` and `expanded` are used as for any row. Its `text`, `iconText`, `badgeText`,
+  `badgeTone`, `badgeIsDot` and `tooltipText` are dropped right after the read and used by no reader. Paint asks
+  `GetRowRun` once per run of rows in view that share a state, a frame of an expansion's glide included; a count beyond
+  the rows asked for is cut to them, there and in the UI Automation record.
+- **Placeholder and pulse.** The row's fill, focus ring and chevron are drawn as for any row; in a Pending row's text
+  rectangle one pill 8 DIP high, 60 % of the rectangle wide (at most 160 DIP), from the leading edge, in the Grid's
+  placeholder style (`ResolveGridPlaceholderVisualStyle`). The episode, its 150 ms grace and the pulse (50 ms steps over
+  `curve.loop`, depth 0.5, none under reduced motion) are the Grid's, from the shared `PlaceholderPulseOpacity`; a pulse
+  step repaints only the pending rows' rectangles. A paint that meets no pending row ends the episode: the step already
+  asked may wake the Tree once more, which then repaints and asks nothing.
+- **Failed row.** A Failed row draws no pill: in its text rectangle (the label's place, after the indentation and the
+  chevron) it draws its failed-state text (`SetFailedStateText`, default "Unavailable") in the label's font, from the
+  leading edge, vertically centred, one line ended by an ellipsis at the rectangle's trailing edge, mirrored and read
+  right to left in a right-to-left Tree. Its colour is the Grid's failed-row colour: `errorText`, the selection's text
+  on a selected row, the row's own text where `errorText` would not reach 4.5:1 over the row's painted fill; High
+  Contrast uses the same roles. It is drawn from the first paint, with no grace, never pulses and asks for no step; a
+  collapse's picture draws it as the live paint does. Its layout is made once and kept by the Tree, renewed when the
+  text, the theme's format, the DPI or the rectangle's height changes, or when a width no longer fits the text; a
+  frame with failed rows in view allocates nothing for it.
+- **Wants.** When a pending row painted lies outside the last want (or its generation is gone), the Tree sends the rows in
+  view with one viewport of rows before and after. A want counts visible rows, so the children of a collapsed node are
+  never inside one (the Grid's want across a collapsed group has no counterpart here). A hidden Tree sends one empty
+  want; removed from its host, moved or torn down with it, it calls nothing on its model and forgets its want (the
+  model keeps the last one until the Tree asks again). There is no held want during a fast scroll (the Grid's 50 ms
+  rest).
+- **Arrivals.** `Tree::NotifyRowStatesChanged(firstVisibleIndex, count, generation)` is taken only on the thread that
+  assigned the model and for the current generation (`GetRowRequestGeneration`, moved by `SetModel`, `SetDelegate` and
+  `NotifyDataChanged`); it reads no row and drops the Tree's text-measurement caches. Every accepted arrival of at least
+  one row marks the Tree's name, so the next publication re-reads it from the previous generation: the Tree publishes
+  every visible row of its model, not the viewport's, so a row that changed state out of view is never left published
+  with its old state. Only an arrival that meets the rows in view (laid from the scroll offset; during an expansion's
+  glide, any arrival) repaints the Tree, with an invalidation declared for UI Automation; an arrival out of view repaints
+  nothing. The focused row of a focused Tree announces its change of state by its Name change alone. A model that also
+  supplies prepared accessibility rows is published from that source alone, state text included: the Tree adds none and
+  raises no such Name change (`UI_InputAndAccessibility.md`, the Tree's row availability).
+- **Readers.** Hit testing, selection, keyboard navigation, focus, expand and collapse, and reorder drags use identity only
+  and treat the row as any row. Hovering it shows no tooltip; a notice whose range holds the hovered row begins the
+  tooltip's hide, and the row, ready again, shows its tooltip at the next pointer move. Type-ahead skips it without
+  reading it.
+  `GetItemLayoutMetrics` and `DebugGetRowVisualState` describe its structure alone (no icon, no badge). A collapse's
+  ghost draws it as the live paint drew it at that instant: no bar within the grace, then the bar at the pulse's
+  opacity. The Tree has no copy command, so there is nothing to refuse.
+- **Expanding a node whose children are pending.** The Tree invents no row. The model publishes one child row of its own,
+  reports it Pending and replaces it, with `NotifyDataChanged`, when the children arrive; focus, selection and the first
+  row in view are kept by id, as for any data change.
+- **Cost.** Work counters `lists.treeRowRuns`, `treeRowRequests`, `treeRowArrivals`, `treeStaleArrivals`,
+  `treePlaceholderRows` (pending rows' pills), `failedRowTexts` and `treeRowContentReads` (rows whose content a paint,
+  tooltip or type-ahead used) count the work.
 
 ### Localized built-in text
 
@@ -2482,7 +3498,8 @@ name. In Subtle style a pointer over a fenced or indented code frame reveals Cop
 Ctrl+Shift+C invokes the block containing the source caret. UI Automation exposes a named button with
 its own Invoke action. All three inputs write the rendered code body, preserving indentation and
 normalizing line endings. On successful copy, the icon animates into a check on the host's clock and
-then stops requesting frames. With reduced motion it shows the check immediately. A refused write
+then stops requesting frames. Its stroke is a movement, with no color or opacity that fades: under both reduced forms of
+motion (`Reduce` and `Remove`) the first frame after the copy shows the whole check and no tick is asked for it. A refused write
 leaves confirmation inactive. Copy controls are editor chrome and are omitted from document replay.
 
 `SetOnCodeCopyRequested` remains available for applications that supply their own clipboard transport.
@@ -2500,8 +3517,19 @@ Draw and print replay use the same physical placement. The viewport scales the p
 without changing line breaks. Proportional manuscript leading lets an inline object affect its own
 line. Justification applies to wrapped column prose when enabled. An explicit reference section
 range and generated bibliography paragraphs stay leading-aligned.
+Content before `wideUntil` uses the full printable width; what follows reads down each column. A paragraph or
+code block that begins before `wideUntil` keeps the full width to its end. A callout panel that contains
+`wideUntil` closes at the width of its last content. A full-width region that follows columns starts at
+the left margin, below the lowest column. A quote's frame passes its content by 6 DIP on both sides at either width.
 
 The paper heading may supply a citation style and a key-sorted table of reference records.
+`TrySetAppearance` refuses with `InvalidSource`, and changes nothing, an unknown citation style, a table that is not
+in ascending order of exact key, and a record whose key, author, year or entry is not valid UTF-16 or holds a NUL.
+Equal keys are accepted and the first record is used. A direct user of `SemanticBuilder::SetPaperHeading` owes the
+same table as a precondition: a malformed string that the text cites is a contract failure when the block is prepared.
+Changing the heading object retires pending and published semantics and stale UIA children, keeps in-flight image
+requests, and tries again a manuscript that the previous heading carried over a semantic limit. It changes neither
+source nor history.
 Successful citations and figure links own their authored source spans as single transformed display
 ranges. Figure labels number in source order. The caller supplies file and bibliography policy.
 The linked-scroll anchor is a source offset and fractional leading-line displacement computed
@@ -2785,9 +3813,12 @@ accepted declaration is hidden only in semantic presentation. A matching exact,
 case-sensitive standalone ASCII word gets a source-owned abbreviation element,
 its authored expansion as UIA HelpText and the ordinary read-only/Ctrl hover title.
 Code, transformed tokens and words adjacent to Unicode or Markdown delimiters
-are left ordinary. Duplicate, malformed or over-capacity declarations remain
+are left ordinary. Paper text matches citations and figure references first, and an
+abbreviation beside them in the same text is recognized like any other; a reference key
+is never one. Duplicate, malformed or over-capacity declarations remain
 visible as ordinary Markdown. Accepted hidden declarations retain F2 source
-editing. Declaration collection and text matching yield cooperatively. Changing
+editing. Declaration collection and text matching, that of citations and figure references
+included, yield cooperatively. Changing
 the extension mask preserves same-source in-flight image requests. No source,
 selection, history, or network behavior
 changes, and CommonMark/GFM cannot enable these two flags.

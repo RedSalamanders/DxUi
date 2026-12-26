@@ -118,8 +118,8 @@ inline void Report(const std::vector<std::string>& failures, std::string_view fi
 // L1. The snapped bounds land on whole pixels; an offset of 0.4 pixel moves them between pixels, so the border covers 0.4 of
 // the pixel line just past its outer edge on the side it moved to. That line (a column after a slide in X, a row under a
 // fractional scroll in Y) must be the border's, not the background's, over the Grid's whole height or width: a render-transform
-// slide 0.4 pixel right (the right column), 0.4 pixel left (the left column), and a ScrollPanel parent scrolled so the Grid
-// sits 0.4 pixel higher (the top row).
+// slide 0.4 pixel right (the right column) and 0.4 pixel left (the left column). A ScrollPanel parent scrolled 0.4 pixel past a
+// whole pixel draws the Grid at that whole pixel (W5.13): its border is the whole top row.
 inline void TestGridBorderWholeUnderFractionalOffset(GraphicsFixture& gpu)
 {
     const D2D1_RECT_F bounds{20.0f, 20.0f, 320.0f, 220.0f};
@@ -171,14 +171,25 @@ inline void TestGridBorderWholeUnderFractionalOffset(GraphicsFixture& gpu)
             if (std::fabs(offsetPx - std::round(offsetPx)) < 0.3f)
                 failures.push_back(
                     std::format("{} dpi: the scroll offset {} px is not 0.4 pixel past a whole pixel, so the case shows nothing", dpi, offsetPx));
-            if (const int count = missing(frame, left + 2, top - 1, 1, 0, right - left - 4, 0, -3); count != 0)
+            // Since W5.13 (decided 20 December 2026) a ScrollPanel draws its content under the offset rounded to whole device
+            // pixels: 0.4 pixel past a whole pixel is drawn at that whole pixel, so the border is the whole row `top` and the row
+            // above it is the background's in every column (before, the border covered 0.4 of row `top - 1`).
+            if (const int count = missing(frame, left + 2, top, 1, 0, right - left - 4, 0, -1); count != 0)
                 failures.push_back(
-                    std::format("{} dpi, scrolled 0.4 px up: the border's outer row {} shows the background in {} of {} columns (scroll offset {} DIP)",
+                    std::format("{} dpi, scrolled 0.4 px up: the border's row {} shows the background in {} of {} columns (scroll offset {} DIP)",
                                 dpi,
-                                top - 1,
+                                top,
                                 count,
                                 right - left - 4,
                                 scroller->GetScrollOffset()));
+            if (const int count = missing(frame, left + 2, top - 1, 1, 0, right - left - 4, 0, -3); count != right - left - 4)
+                failures.push_back(std::format(
+                    "{} dpi, scrolled 0.4 px up: the row {} above the border is drawn in {} of {} columns, not the background (scroll offset {} DIP)",
+                    dpi,
+                    top - 1,
+                    right - left - 4 - count,
+                    right - left - 4,
+                    scroller->GetScrollOffset()));
         }
     }
     Report(failures,

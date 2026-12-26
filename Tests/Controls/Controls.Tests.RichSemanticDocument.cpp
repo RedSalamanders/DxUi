@@ -2313,6 +2313,63 @@ void TestRichPaperCitationFigureAndSectionNote()
                 display.find(L"\u24d8 Information") != display.npos,
             "retained callout elements carry the four statuses in source order");
     RichSemanticDocumentTests::CheckGraph(*result);
+
+    // An abbreviation in the text node of a citation or a figure reference, or in a text sibling joined to it, is an
+    // element like any other; the key of a reference is never one. The surrogate pair beside a citation is a guard.
+    constexpr std::wstring_view mixed =
+        L"## Findings\n\nThe HTML format [@maier_2025] in \\ref:{fig:trace} is HTML too, \U0001F600@maier_2025 agrees.\n\n"
+        L"Cited [@HTML] with [@absent], HTML again \\& then HTML last.\n\n![Vector trace \\label{fig:trace}](<trace.svg>)\n\n*[HTML]: Hyper Text\n";
+    heading             = std::make_shared<PaperHeading>(*heading);
+    heading->references = std::make_shared<const std::vector<PaperReference>>(
+        std::initializer_list<PaperReference>{{L"HTML", L"Standard", L"2024", L"Standard (2024)."}, {L"maier_2025", L"Maier", L"2025", L"Maier (2025)."}});
+    MarkdownParser parser;
+    parser.Begin(mixed, 2u, MarkdownProfile::RichMarkdown, MarkdownExtensions::RichAll | MarkdownExtensions::Abbreviations);
+    while (parser.HasPendingPreparation())
+        parser.Advance(4096u);
+    const auto mixedSyntax = parser.Published();
+    builder.SetPaperHeading(heading);
+    builder.Begin(mixedSyntax);
+    const auto mixedResult  = RichSemanticDocumentTests::Complete(builder, *mixedSyntax);
+    const auto mixedDisplay = mixedResult->Map().Display();
+    Require(mixedDisplay.find(L"The HTML format (Maier, 2025) in Figure 1 is HTML too, \U0001F600Maier (2025) agrees.") != mixedDisplay.npos &&
+                mixedDisplay.find(L"Cited (Standard, 2024) with [@absent], HTML again & then HTML last.") != mixedDisplay.npos,
+            "text with an abbreviation keeps its citations, its figure reference and a whole surrogate pair");
+    std::vector<std::size_t> abbreviated(0u);
+    for (const auto& element : mixedResult->Elements())
+        if (element.role == SemanticRole::Abbreviation)
+        {
+            Require(element.name == L"HTML" && element.title == L"Hyper Text", "an abbreviation beside a citation has its authored expansion");
+            abbreviated.push_back(element.source.first);
+        }
+    RichSemanticDocumentTests::CheckGraph(*mixedResult);
+
+    // A long manuscript paragraph yields like other matched text, whether or not abbreviations are enabled.
+    std::wstring lengthy(0u, L' ');
+    while (lengthy.size() < 32768u)
+        lengthy.append(L"open [bracket and @maier_2025 cited, ");
+    lengthy.append(L"end.\n");
+    const auto lengthySyntax = RichSemanticDocumentTests::Parse(lengthy, MarkdownProfile::RichMarkdown);
+    builder.Begin(lengthySyntax);
+    std::size_t turns{}, mostWritten{};
+    while (builder.HasPendingPreparation())
+    {
+        const auto written = DxUi::Detail::Work().rich.displayUnitsWritten;
+        builder.Advance(1u);
+        mostWritten = (std::max)(mostWritten, static_cast<std::size_t>(DxUi::Detail::Work().rich.displayUnitsWritten - written));
+        ++turns;
+    }
+    for (const auto first : abbreviated)
+        std::cout << std::format("  paper text: abbreviation at source unit {} of {}\n", first, mixed.size());
+    std::cout << std::format("  paper text: {} abbreviations; {} source units in {} steps, at most {} units written by one\n",
+                             abbreviated.size(),
+                             lengthy.size(),
+                             turns,
+                             mostWritten);
+    Require(abbreviated == std::vector{mixed.find(L"HTML format"), mixed.find(L"HTML too"), mixed.find(L"HTML again"), mixed.find(L"HTML last")},
+            "every standalone abbreviation in text with a citation or a figure reference is an element, and a reference key is not");
+    Require(turns > lengthy.size() / 256u && mostWritten <= 512u, "matching the citations of a long paragraph yields cooperatively");
+    Require(TextCopy(builder.Published()->Map().Display()).find(L"open [bracket and Maier (2025) cited, end.") != std::wstring::npos,
+            "the yielded paragraph is complete");
 }
 namespace
 {

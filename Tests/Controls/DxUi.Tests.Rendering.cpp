@@ -1,4 +1,5 @@
 #include "Controls.Tests.AssignSetters.h"
+#include "Controls.Tests.Direct2DAlone.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
 #include "Controls.Tests.GridMultilineFixtures.h"
 #include "Controls.Tests.HostControlRegressions.h"
@@ -3702,6 +3703,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestTraceProviderEventsReadBackThroughEtw);
     DXUI_RUN_TEST(TestPerformanceFixtureFrameworkOnWindowHost);
     DXUI_RUN_TEST(TestPerformanceFixturesAreDeterministicOnWindowHost);
+    DXUI_RUN_TEST(TestReducedMotionGatesOnWindowFx11);
     DXUI_RUN_TEST(TestAssignEqualityOnControlSuite);
     DXUI_RUN_TEST(TestAssignSettersOnWindowHost);
     DXUI_RUN_TEST(TestScrollPanelResizeReclampsItsOffset);
@@ -3712,6 +3714,7 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestPointerHitWindowDifferentialMatchesTheUncachedHitTest);
     DXUI_RUN_TEST(TestPointerHitWheelUsesDeliveredModifierState);
     DXUI_RUN_TEST(TestPointerHitWindowResultNeverOutlivesItsControl);
+    DXUI_RUN_TEST(TestPointerHitWindowMoveReachesItsControlOnce);
     DXUI_RUN_TEST(TestPointerHitWindowUnreportedControlIsNeverReused);
     DXUI_RUN_TEST(TestPointerHitPlainLabelsAreNotPrepared);
     DXUI_RUN_TEST(TestPointerHitWindowCursorQueryUsesTheDeliveredPoint);
@@ -3836,4 +3839,6 @@ void RunRenderingTests()
     DXUI_RUN_TEST(TestAttachedHostResizeDoesNotFlushD2DInWrongState);
     DXUI_RUN_TEST(TestAttachedHostRecoversAfterSimulatedDeviceLoss);
     RunIncrementalParityTests();
+    DXUI_RUN_TEST(TestDirect2DAloneDeviceDpiAgainstWorldScaleOnWarp);
+    DXUI_RUN_TEST(TestDirect2DAloneDeviceDpiAgainstWorldScaleOnHardware);
 }

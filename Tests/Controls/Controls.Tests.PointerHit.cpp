@@ -375,6 +375,41 @@ void TestPointerHitWindowResultNeverOutlivesItsControl()
     Require(! host.DebugHasPointerHitResult(), "detach drops it");
 }
 
+// One WM_MOUSEMOVE, one OnMouseMove: the reference the embedded host's DispatchPointer Move matches (the same cases in
+// Embedded.Tests.PointerHit.h). A window message reports nothing back.
+void TestPointerHitWindowMoveReachesItsControlOnce()
+{
+    using namespace PointerHitDifferential;
+    Log log; // outlives the scene, whose detach reports hover changes
+    NativeHitScene scene(true);
+    const auto cases = RunMoveDeliveryCases(scene,
+                                            log,
+                                            [&scene](D2D1_POINT_2F dip) -> std::optional<bool>
+    {
+        scene.Move(dip);
+        return std::nullopt;
+    });
+    constexpr std::array<std::array<size_t, 2u>, 10u> kExpected{{
+        {0u, 0u}, // over nothing (first)
+        {1u, 0u}, // entering the handler
+        {1u, 0u}, // over the handler
+        {0u, 1u}, // leaving the handler for the decliner
+        {0u, 1u}, // over the decliner
+        {0u, 0u}, // over the disabled probe
+        {0u, 0u}, // over nothing
+        {1u, 0u}, // entering the handler again
+        {1u, 0u}, // captured, over the handler
+        {1u, 0u}, // captured, over the decliner
+    }};
+    Require(cases.size() == kExpected.size(), "every move case ran");
+    for (const MoveDeliveryCase& seen : cases)
+        std::cout << "    window " << seen.name << ": handler " << seen.handlerMoves << ", decliner " << seen.declinerMoves << ", disabled "
+                  << seen.disabledMoves << '\n';
+    for (size_t index = 0u; index < cases.size(); ++index)
+        Require(cases[index].handlerMoves == kExpected[index][0] && cases[index].declinerMoves == kExpected[index][1] && cases[index].disabledMoves == 0u,
+                "one window pointer move reaches its control once");
+}
+
 // A control whose hit test the host cannot see turns reuse off while it is in the tree; library controls and a control that
 // declares its hit test reported keep it.
 void TestPointerHitWindowUnreportedControlIsNeverReused()

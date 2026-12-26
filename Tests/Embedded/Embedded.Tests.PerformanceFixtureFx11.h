@@ -60,7 +60,7 @@ inline constexpr size_t kWarm        = 0u;
 inline constexpr size_t kProgressSlide = 1u + kRates.size() * kTransitions;
 inline constexpr size_t kProgressSteps = 1u + static_cast<size_t>(2u * kWindowMs * 60u / 1000u);
 // The first step of progress-slide-60hz after the slide out settled (the slide starts at step 24 and lasts kPageTransition).
-inline constexpr size_t kProgressSettledStep = 41u;
+inline constexpr size_t kProgressSettledStep = 40u;
 // W3.4: unseen-60hz. Step 0 adds the scrolled panel; step kUnseenStartStep (16 ms, after the Slider's first paint: W5.4, L3)
 // starts the Slider's value motion (spring.control); step kUnseenOutStep (100 ms) scrolls the panel's content out of view; step
 // kUnseenBackStep (500 ms) scrolls it back; the rest show it running.
@@ -109,7 +109,14 @@ static_assert(kPhases.size() == kUnseen + 1u);
     return 1u + rateIndex * kTransitions + static_cast<size_t>(transition);
 }
 
-inline constexpr std::array kVariants{Variant{"default", 480u, 360u, 96.0f, false}};
+// The scene under the three forms of motion (MotionMode): "default" moves everything; "reduce" and "remove" turn the theme's
+// reduced motion on in the form of their name (Scene::Build). Every transition runs in each: under "remove" it lands in the
+// change's own frame, under "reduce" its colors and opacities fade.
+inline constexpr std::array kVariants{
+    Variant{"default", 480u, 360u, 96.0f, false},
+    Variant{"reduce", 480u, 360u, 96.0f, false},
+    Variant{"remove", 480u, 360u, 96.0f, false},
+};
 
 // A two-level tree: three folders of six items; the first folder starts collapsed. The delegate publishes every toggle
 // before it returns, so the Tree animates from the rows before the request to the rows after it.
@@ -208,6 +215,14 @@ class Scene final : public Scenario
 public:
     HRESULT Build(Context& context) override
     {
+        // Only the two reduced variants, by their names: a caller's own variant (the Tree's scaled scenes) keeps full motion.
+        if (context.variant.name == "reduce" || context.variant.name == "remove")
+        {
+            DxUi::ThemePalette theme = context.controls.GetTheme();
+            theme.reducedMotion      = true;
+            theme.reducedMotionForm  = context.variant.name == "reduce" ? DxUi::MotionMode::Reduce : DxUi::MotionMode::Remove;
+            context.controls.SetTheme(theme);
+        }
         auto root  = std::make_unique<DxUi::Panel>();
         _root      = root.get();
         _pageHost  = root->AddChild<DxUi::PageHost>();
@@ -317,6 +332,37 @@ public:
         }
     }
 
+    // Whether every control holds the state that the changes made up to and including `step` of `phase` ask for, a page change
+    // landed. Read before the next change, by a gate that must know the change was made.
+    [[nodiscard]] bool Reached(size_t phase, size_t step) const noexcept
+    {
+        const auto pageShown = [this] { return _newestPage && _pageHost->GetPage() == _newestPage && ! _pageHost->HasActiveTransition(); };
+        if (phase == kWarm)
+            return true;
+        if (phase == kUnseen)
+            return _unseenSlider && _unseenSlider->GetValue() == (step < kUnseenStartStep ? 20.0 : 80.0) &&
+                   _unseenScroll->GetScrollOffset() == (step >= kUnseenOutStep && step < kUnseenBackStep ? 900.0f : 0.0f);
+        if (phase == kProgressSlide)
+            return pageShown() && _newestHasProgress == (step < (kProgressSteps - 1u) / 2u);
+        switch (static_cast<Transition>((phase - 1u) % kTransitions))
+        {
+            case Transition::PageSlide: return pageShown() && ! _newestHasProgress;
+            case Transition::TreeExpand: return _model.GetVisibleItemCount() == MotionTreeModel::kFolders * (1u + MotionTreeModel::kChildren);
+            case Transition::TreeCollapse:
+                return _model.GetVisibleItemCount() == MotionTreeModel::kFolders * (1u + MotionTreeModel::kChildren) - MotionTreeModel::kChildren;
+            case Transition::ToggleOn: return _toggle->IsChecked();
+            case Transition::ToggleOff: return ! _toggle->IsChecked();
+            case Transition::CheckboxOn: return _checkbox->IsChecked();
+            case Transition::CheckboxOff: return ! _checkbox->IsChecked();
+            case Transition::SliderUp: return _slider->GetValue() == 80.0;
+            case Transition::SliderDown: return _slider->GetValue() == 20.0;
+            case Transition::PopupOpen: return _comboBox->IsPopupOpen();
+            case Transition::PopupClose: return ! _comboBox->IsPopupOpen();
+            case Transition::Count:
+            default: return false;
+        }
+    }
+
 private:
     // A page of a title, a line of text and a button; with `progress`, an indeterminate ProgressBar too.
     std::unique_ptr<DxUi::Control> MakePage(bool progress)
@@ -331,6 +377,8 @@ private:
             bar->SetIndeterminate(true);
             bar->SetBounds(D2D1::RectF(8.0f, 120.0f, 216.0f, 136.0f));
         }
+        _newestPage        = page.get();
+        _newestHasProgress = progress;
         return page;
     }
 
@@ -346,6 +394,8 @@ private:
     DxUi::Slider* _slider            = nullptr;
     DxUi::ComboBox* _comboBox        = nullptr;
     size_t _pages                    = 0u;
+    DxUi::Control* _newestPage       = nullptr; // the last page made, given to the page host at once
+    bool _newestHasProgress          = false;
 };
 
 inline constexpr std::array kSources{std::string_view("Tests/Embedded/Embedded.Tests.PerformanceFixtureFx11.h")};
@@ -354,7 +404,8 @@ inline constexpr Definition kDefinition{
     .id         = "FX11",
     .title      = "Motion",
     .scenario   = "PageHost slide, Tree expand and collapse, toggle/checkbox/slider state changes, popup open and close, all with motion enabled, sampled at "
-                  "30/60/144/240 Hz. Proves G14, G7. 480x360 at 96 DPI, dark theme, motion enabled; one phase per transition and rate, each a 400 ms window "
+                  "30/60/144/240 Hz. Proves G14, G7. 480x360 at 96 DPI, dark theme, motion enabled (variants reduce and remove: reduced motion in that form); "
+                  "one phase per transition and rate, each a 400 ms window "
                   "on the frozen fixture clock (step 0 the state change, then one tick and frame per sample); a last 60 Hz phase slides out a page holding "
                   "an indeterminate ProgressBar. ComboBox popup only: MenuPopup needs a native window.",
     .budgets    = kBudgets,

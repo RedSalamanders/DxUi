@@ -6,6 +6,7 @@
 // nothing: a control without an animated field pays nothing. A stated class (MotionScheduleAccess::State) folds its fields
 // into its StateMotion with StateAnimatedMotion.
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "Support/Motion.h"
 
 #include <algorithm>
@@ -24,7 +25,14 @@ namespace DxUi::Detail
 }
 [[nodiscard]] inline MotionPolicy HostMotionPolicy(const ControlHost& host) noexcept
 {
-    return MotionPolicy{host.GetTheme().reducedMotion};
+    return ThemeMotionPolicy(host.GetTheme());
+}
+// `policy` for a motion whose class the call names, whatever its token: everything plays where the policy plays that class,
+// nothing where it does not. The motion core judges by the token's class (ClassOf); this is for a field whose token says
+// otherwise (a transform on a fade token, an opacity on a spatial one).
+[[nodiscard]] inline MotionPolicy PolicyOfClass(const MotionPolicy& policy, MotionClass moved) noexcept
+{
+    return MotionPolicy{! policy.Allows(moved)};
 }
 [[nodiscard]] constexpr MotionRgba ToMotionRgba(const D2D1_COLOR_F& color) noexcept
 {
@@ -149,6 +157,16 @@ struct MotionProbe final
                 starts[index].scalar = nullptr;
             }
     }
+    // The same for one field that goes before its control's block (a TabControl's travelling tab picture holds its own).
+    void ForgetField(const void* field) noexcept
+    {
+        for (size_t index = 0u; index < (std::min)(count, kCapacity); ++index)
+            if (starts[index].field == field)
+            {
+                starts[index].field  = nullptr;
+                starts[index].scalar = nullptr;
+            }
+    }
 };
 // The probe installed on this thread, if any.
 inline thread_local MotionProbe* t_motionProbe = nullptr;
@@ -191,6 +209,14 @@ inline void ForgetMotion([[maybe_unused]] const Control& control) noexcept
 #if DXUI_ENABLE_DIAGNOSTICS
     if (MotionProbe* const probe = t_motionProbe)
         probe->Forget(control);
+#endif
+}
+// Tells it that one field is destroyed before the block of its control (MotionProbe::ForgetField).
+inline void ForgetMotionField([[maybe_unused]] const void* field) noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    if (MotionProbe* const probe = t_motionProbe)
+        probe->ForgetField(field);
 #endif
 }
 
@@ -284,7 +310,7 @@ public:
     {
         if (_motion.IsAtRest())
             return false;
-        if (! policy.ShouldAnimate() || nowUs >= _settleUs)
+        if (! policy.Allows(ClassOf(_motion.Token())) || nowUs >= _settleUs)
         {
             LandAtEnd(nowUs, policy);
             return false;
@@ -495,6 +521,44 @@ private:
 };
 static_assert(sizeof(AnimatedVector<6>) == 6u * sizeof(MotionValue), "an animated vector costs one MotionValue per component");
 
+// A field advanced under the class of what it moves instead of its token's (PolicyOfClass): what a control passes to
+// AdvanceAnimated and its variants in place of the field. Borrows the field for the call.
+template <typename Field> class MovedAs final
+{
+public:
+    MovedAs(Field& field, MotionClass moved) noexcept : _field(&field), _moved(moved)
+    {
+    }
+    [[nodiscard]] bool IsAtRest() const noexcept
+    {
+        return _field->IsAtRest();
+    }
+    [[nodiscard]] bool StartsAfter(uint64_t nowUs) const noexcept
+    {
+        return _field->StartsAfter(nowUs);
+    }
+    void Land() noexcept
+    {
+        _field->Land();
+    }
+    bool Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
+    {
+        return _field->Advance(nowUs, PolicyOfClass(policy, _moved));
+    }
+    [[nodiscard]] MotionWake NextWake(uint64_t nowUs) const noexcept
+    {
+        return _field->NextWake(nowUs);
+    }
+    [[nodiscard]] uint64_t SettleUs() const noexcept
+    {
+        return _field->SettleUs();
+    }
+
+private:
+    Field* _field;
+    MotionClass _moved;
+};
+
 // ---- The frame schedule (W3.4, "Unseen motion") ------------------------------------------------------------------------
 
 // Folds the fields' motion into what a stated class's StateMotion reports (MotionScheduleAccess::State): `loop` becomes true
@@ -666,13 +730,16 @@ enum class BeforeFirstPaint : uint8_t
 //   field takes the target at once (the probe records a landing there), unless `beforeFirstPaint` is Moves. Returns true. Asking the wake and routing can
 //   each run the application's code, which may destroy the control, move it or land its fields: the lifetime is taken before
 //   both, a control destroyed by the wake is not routed, and the field is not touched after the wake (WakeThenRoute).
+// - `policy`, when given, judges the motion in place of the host's (HostMotionPolicy): a page change's fade (W5.14),
+//   or a render effect judged by what it moves (PolicyOfClass).
 template <typename Field, typename Target>
 bool AssignAnimated(Control& control,
                     Field& field,
                     const Target& target,
                     MotionToken token,
                     Control::Affects affects          = Control::Affects::Paint,
-                    BeforeFirstPaint beforeFirstPaint = BeforeFirstPaint::Lands) noexcept
+                    BeforeFirstPaint beforeFirstPaint = BeforeFirstPaint::Lands,
+                    const MotionPolicy* policy        = nullptr) noexcept
 {
     ControlHost* const host = AssignAccess::Host(control);
     if (! IsFiniteTarget(target))
@@ -721,7 +788,7 @@ bool AssignAnimated(Control& control,
     const uint64_t nowUs = AnimationClockUs(host->GetAnimationTickMs());
     if (field.StartsAfter(nowUs))
         field.Land();
-    field.Retarget(target, token, nowUs, HostMotionPolicy(*host));
+    field.Retarget(target, token, nowUs, policy ? *policy : HostMotionPolicy(*host));
     NoteMotion(control, &field, scalar, token, nowUs, field.IsAtRest(), KindOfField<Field>());
     // The wake, then the routing (W5.4 review A, M-A1): both can run the application's code, which may destroy the control,
     // land or free the block that holds `field`, or move the control to another host (WakeThenRoute).
@@ -737,16 +804,16 @@ bool AssignAnimated(Control& control,
 // a field that moves geometry or hit testing (W5.3) needs a frame variant that routes what it moves.
 namespace AnimatedAssignmentDetail
 {
-// AdvanceAnimated's steps, with the frame's repaint `repaint()`.
+// AdvanceAnimated's steps under `policy`, with the frame's repaint `repaint()`.
 template <typename Repaint, typename... Fields>
-bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
+bool AdvanceAndRepaintUnder(
+    const MotionPolicy& policy, Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
 {
     const bool moved = (! fields.IsAtRest() || ...);
     if (! moved)
         return false;
-    const uint64_t nowUs      = AnimationClockUs(nowTickMs);
-    const MotionPolicy policy = HostMotionPolicy(host);
-    const auto advance        = [&](auto& field) noexcept
+    const uint64_t nowUs = AnimationClockUs(nowTickMs);
+    const auto advance   = [&](auto& field) noexcept
     {
         if (field.StartsAfter(nowUs))
             field.Land();
@@ -759,6 +826,14 @@ bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, 
     // application calling Tick) can.
     return WakeThenRoute(host, control, nowUs, repaint, fields...);
 }
+// Under the host's policy, which is read only when a field moves.
+template <typename Repaint, typename... Fields>
+bool AdvanceAndRepaint(Control& control, ControlHost& host, uint64_t nowTickMs, const Repaint& repaint, Fields&... fields) noexcept
+{
+    if (! (! fields.IsAtRest() || ...))
+        return false;
+    return AdvanceAndRepaintUnder(HostMotionPolicy(host), control, host, nowTickMs, repaint, fields...);
+}
 } // namespace AnimatedAssignmentDetail
 
 template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost& host, uint64_t nowTickMs, Fields&... fields) noexcept
@@ -769,9 +844,10 @@ template <typename... Fields> bool AdvanceAnimated(Control& control, ControlHost
 // AdvanceAnimated whose moving frames repaint only part of the control (W5.4: the TabControl's selection indicator repaints
 // the strip of its header it crosses, never the page under it): `ink()`, called after the advance and before the repaint,
 // returns the rectangle in DIPs that the frame changes (from where the last frame drew to where this one draws), and the frame
-// is an attested ink invalidation of it. The same steps and answer as AdvanceAnimated otherwise.
+// is an attested ink invalidation of it. The same steps and answer as AdvanceAnimated otherwise. The Under form judges the
+// fields by `policy` in place of the host's (a page change's fade, W5.14).
 template <typename Ink, typename... Fields>
-bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
+bool AdvanceAnimatedInkUnder(const MotionPolicy& policy, Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
 {
     const auto repaint = [&]() noexcept
     {
@@ -785,7 +861,15 @@ bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs,
         const AttestedInvalidation reported(&host);
         PaintExtentAccess::InvalidateInk(host, control, changed);
     };
-    return AnimatedAssignmentDetail::AdvanceAndRepaint(control, host, nowTickMs, repaint, fields...);
+    return AnimatedAssignmentDetail::AdvanceAndRepaintUnder(policy, control, host, nowTickMs, repaint, fields...);
+}
+// Under the host's policy, which is read only when a field moves.
+template <typename Ink, typename... Fields>
+bool AdvanceAnimatedInk(Control& control, ControlHost& host, uint64_t nowTickMs, const Ink& ink, Fields&... fields) noexcept
+{
+    if (! (! fields.IsAtRest() || ...))
+        return false;
+    return AdvanceAnimatedInkUnder(HostMotionPolicy(host), control, host, nowTickMs, ink, fields...);
 }
 
 // AdvanceAnimated whose moving frames route `frame` (W5.3): Affects::Paint is AdvanceAnimated itself; with Affects::Hit (a

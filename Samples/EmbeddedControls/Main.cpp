@@ -3,6 +3,7 @@
 #include "EmbeddedTextClient.h"
 #include "GraphicsFixture.h"
 #include "RichImageLoader.h"
+#include <DxUi/Diagnostics.h>
 #include <DxUi/Failure.h>
 #include <DxUi/FileDrop.h>
 #include <UIAutomation.h>
@@ -795,6 +796,9 @@ int wmain(int argc, wchar_t** argv)
             return 2;
         if (documentPath && ! richText)
             return 2;
+        // A picture a program reads has no marks; a person at the window sees them (a Debug build's, docs/layout.md).
+        if (output)
+            DxUi::Diagnostics::paintBoundsMark.store(false);
         auto appOwner = []
         {
             const DxUi::Failure::Scope construction;

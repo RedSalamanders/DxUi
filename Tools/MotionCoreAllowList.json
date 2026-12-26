@@ -1,26 +1,19 @@
 {
-  "description": "Hits of Tools/MotionCore.psm1 that are allowed today (see Tools/tests/Test-MotionCore.ps1). Each entry names file, symbol, identifier, kind (E call of EvaluateEasing, T transition field) and a reason: \"later slice: ...\", \"kept public member: ...\" or \"not a transition: ...\". An entry that matches no hit is stale: remove it. Never add an entry for a control that already moves under the motion core.",
+  "description": "Hits of Tools/MotionCore.psm1 that are allowed today (see Tools/tests/Test-MotionCore.ps1). Each entry names file, symbol, identifier, kind (E call of EvaluateEasing, T transition field, R access of reducedMotion or reducedMotionForm outside the motion policy) and a reason: for E and T \"later slice: ...\", \"kept public member: ...\" or \"not a transition: ...\"; for R \"write: ...\" where the function only writes the member, otherwise \"routed through the policy in a later change of W5.14\". An entry of kind R also holds count, the exact number of accesses in that function of that file (same-named functions summed): lower it as reads are routed, never raise it for a new read. An entry that matches no hit is stale: remove it. Never add an entry for a control that already moves under the motion core.",
   "entries": [
     {
       "file": "src/Controls/DxUi.Controls.cpp",
       "symbol": "EvaluateEasing",
       "identifier": "EvaluateEasing",
       "kind": "E",
-      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library controls no longer call it except the Tree"
+      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library's controls no longer call it"
     },
     {
       "file": "include/DxUi/DxUi.h",
       "symbol": "EvaluateEasing",
       "identifier": "EvaluateEasing",
       "kind": "E",
-      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library controls no longer call it except the Tree"
-    },
-    {
-      "file": "src/Controls/DxUi.Controls.cpp",
-      "symbol": "PageHost",
-      "identifier": "_transition",
-      "kind": "T",
-      "reason": "later slice: PageHost page change (curve.page, W5.6): PageHost still holds the start tick and linear progress of the page transition"
+      "reason": "kept public member: the public free function EvaluateEasing returns the eased value of a curve at t; the library's controls no longer call it"
     },
     {
       "file": "src/Controls/DxUi.Controls.cpp",
@@ -28,13 +21,6 @@
       "identifier": "_transitionState",
       "kind": "T",
       "reason": "not a transition: the owner of the drawn-from-content page transition state of src/Controls/DxUi.PageTransition.cpp, which is the motion core"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "PageHost",
-      "identifier": "_transition",
-      "kind": "T",
-      "reason": "later slice: PageHost page change (curve.page, W5.6): PageHost still holds the start tick and linear progress of the page transition"
     },
     {
       "file": "include/DxUi/DxUi.h",
@@ -126,76 +112,6 @@
       "identifier": "DebugGetPressAnimationProgress",
       "kind": "T",
       "reason": "kept public member: a read-only probe; returns the thumb's press look (0 to 1) as the last Tick showed it from the thumb field, the target at rest; drives nothing"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "kSpinnerFrameDurationMs",
-      "identifier": "kSpinnerFrameDurationMs",
-      "kind": "T",
-      "reason": "later slice: Grid spinner (curve.loop, steps)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "kMarqueeCycleDurationMs",
-      "identifier": "kMarqueeCycleDurationMs",
-      "kind": "T",
-      "reason": "later slice: Grid marquee (curve.loop)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "kSortGlyphTransitionDurationMs",
-      "identifier": "kSortGlyphTransitionDurationMs",
-      "kind": "T",
-      "reason": "later slice: Grid sort glyph (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "Grid",
-      "identifier": "_sortGlyphTransition",
-      "kind": "T",
-      "reason": "later slice: Grid sort glyph (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "Grid",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Grid.cpp",
-      "symbol": "Grid",
-      "identifier": "_horizontalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Grid",
-      "identifier": "_sortGlyphTransition",
-      "kind": "T",
-      "reason": "later slice: Grid sort glyph (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Grid",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Grid",
-      "identifier": "_horizontalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Menu.cpp",
-      "symbol": "kSliderAnimationDurationMs",
-      "identifier": "kSliderAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: MenuPopup slider item (spring.control)"
     },
     {
       "file": "src/Controls/DxUi.Menu.cpp",
@@ -205,81 +121,11 @@
       "reason": "not a transition: the delay before a hovered submenu item opens its cascade, not a timed change of a drawn value"
     },
     {
-      "file": "src/Controls/DxUi.Menu.cpp",
-      "symbol": "SetSliderAnimationTarget",
-      "identifier": "SetSliderAnimationTarget",
-      "kind": "T",
-      "reason": "later slice: MenuPopup slider item (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Menu.cpp",
-      "symbol": "UpdateSliderInteractionAtPoint",
-      "identifier": "SetSliderAnimationTarget",
-      "kind": "T",
-      "reason": "later slice: MenuPopup slider item (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Scrollbar.cpp",
-      "symbol": "kScrollbarInteractionAnimationDurationMs",
-      "identifier": "kScrollbarInteractionAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_expanderAnimations",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "_treeExpanderAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_expanderAnimations",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_verticalScrollbarAnimation",
-      "kind": "T",
-      "reason": "later slice: scroll bar track and thumb hot color (spring.micro)"
-    },
-    {
-      "file": "include/DxUi/DxUi.h",
-      "symbol": "Tree",
-      "identifier": "_treeExpanderAnimationDurationMs",
-      "kind": "T",
-      "reason": "later slice: Tree expander chevron (spring.control)"
-    },
-    {
-      "file": "src/Controls/DxUi.Tree.cpp",
-      "symbol": "Tree",
-      "identifier": "EvaluateEasing",
-      "kind": "E",
-      "reason": "later slice: Tree expander chevron and row slide on expand and collapse"
-    },
-    {
       "file": "src/Controls/DxUi.WindowHost.cpp",
       "symbol": "kDefaultCaretBlinkTimeMs",
       "identifier": "kDefaultCaretBlinkTimeMs",
       "kind": "T",
-      "reason": "later slice: caret of TextField, ComboBox and RichTextEditor (curve.blink)"
+      "reason": "not a transition: the fallback for the user's caret blink time when GetCaretBlinkTime fails; the caret follows the user's blink time and caret timeout through the caret clock (W3.2), which the fixed curve.blink token cannot express"
     },
     {
       "file": "src/Controls/DxUi.Controls.cpp",
@@ -322,6 +168,20 @@
       "identifier": "_layoutTransitionEnabled",
       "kind": "T",
       "reason": "not a transition: an opt-in flag; the glide itself runs in the shared layout glide recorder of the motion core, this member only says whether ApplyLayout records one"
+    },
+    {
+      "file": "src/Controls/DxUi.Grid.cpp",
+      "symbol": "Grid",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the rows' glide itself runs on an animated float of the motion core under spring.spatial, this member only says whether a whole paint records the rows it draws"
+    },
+    {
+      "file": "include/DxUi/DxUi.h",
+      "symbol": "Grid",
+      "identifier": "_layoutTransitionEnabled",
+      "kind": "T",
+      "reason": "not a transition: an opt-in flag; the rows' glide itself runs on an animated float of the motion core under spring.spatial, this member only says whether a whole paint records the rows it draws"
     },
     {
       "file": "src/Controls/DxUi.Tree.cpp",
@@ -371,6 +231,30 @@
       "identifier": "_sharedTransitionColorCount",
       "kind": "T",
       "reason": "not a transition: colours of the host that the shared brushes of one frame were taken for (a Tree row fade); they hold a colour and a brush slot, no progress, time or curve"
+    },
+    {
+      "file": "src/Controls/DxUi.Controls.cpp",
+      "symbol": "ThroughputGraph::GetDebugState",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "count": 1,
+      "reason": "write: fills the debug state's own field of that name from a member; it reads no theme"
+    },
+    {
+      "file": "src/Controls/DxUi.Menu.cpp",
+      "symbol": "MenuPopupSliderForTest::SetReducedMotion",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "count": 1,
+      "reason": "write: a test seam sets the theme of the popup host"
+    },
+    {
+      "file": "src/Controls/DxUi.Theme.cpp",
+      "symbol": "MakeDefaultThemePalette",
+      "identifier": "reducedMotion",
+      "kind": "R",
+      "count": 1,
+      "reason": "write: the system setting (SPI_GETCLIENTAREAANIMATION) turns reduction on in the default theme"
     }
   ]
 }

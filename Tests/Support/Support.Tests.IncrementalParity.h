@@ -247,23 +247,65 @@ inline void RequireRetainedCachesEmpty(std::span<const DxUi::RetainedCacheCount>
 }
 
 // Differences a host is known to produce today, each exempted by name with its reason and reported, never hidden. A Scene
-// declares the ones it takes in `static constexpr uint32_t kKnownDifferences`.
+// declares the ones its host can produce in `static constexpr uint32_t kKnownDifferences`, a script the ones its scene can
+// show (ParityScript::knownDifferences); only a difference both declare is exempted.
 enum ParityKnownDifference : uint32_t
 {
     kNoKnownDifference = 0u,
-    // None today. The native window host's stale bounding rectangles after Control::SetBounds, found by this oracle (W0.5),
-    // were exempted here until W8.2 published geometry incrementally.
+    // The native window host's stale bounding rectangles after Control::SetBounds, found by this oracle (W0.5), were exempted
+    // here until W8.2 published geometry incrementally.
+    //
+    // W5.12 (the developer's decision of 18 December 2026): on WARP, Direct2D draws the retained shadow of a blurred popup
+    // surface one level differently on a few pixels, depending on what the device drew before (shown without the library;
+    // never seen on a hardware adapter). Exempted only when all of this holds: the scene and the script both declare it; the
+    // script names the open surface of the frame, with its corner radius; every differing pixel differs by at most 1 level in
+    // each channel, has its centre outside that rounded surface (the shadow shows in its corners) and no further than
+    // kWarpShadowTailReachDip from its bounding rectangle on any side; and at most kWarpShadowTailMaxPixels pixels differ. A
+    // missing, moved or wrongly blurred shadow differs by more levels on more pixels and still fails
+    // (TestParityShadowTailExemptionIsNarrow). What it can hide: a fault of that one host alone that leaves so few pixels
+    // one level off, that close to the open surface, in a script that declares it.
+    kWarpRetainedPopupShadowTail = 1u << 0u,
 };
+inline constexpr size_t kWarpShadowTailMaxPixels = 128u;
+// How far the widest shadow of such a surface reaches: three standard deviations of its blur (12 DIP) and its offset (4 DIP),
+// the ComboBox list's values (ResolveComboBoxPopupMaterialStyle).
+inline constexpr float kWarpShadowTailReachDip = 3.0f * 12.0f + 4.0f;
+
+// The known differences exempted for one script on one scene: those both declare.
+[[nodiscard]] constexpr uint32_t ExemptedKnownDifferences(uint32_t scene, uint32_t script) noexcept
+{
+    return scene & script;
+}
+static_assert(ExemptedKnownDifferences(kNoKnownDifference, kWarpRetainedPopupShadowTail) == kNoKnownDifference);
+static_assert(ExemptedKnownDifferences(kWarpRetainedPopupShadowTail, kNoKnownDifference) == kNoKnownDifference);
+static_assert(ExemptedKnownDifferences(kWarpRetainedPopupShadowTail, kWarpRetainedPopupShadowTail) == kWarpRetainedPopupShadowTail);
+
+// True when the point lies in the rounded rectangle (left and top edges in, right and bottom edges out).
+[[nodiscard]] inline bool InsideRoundedRect(const D2D1_ROUNDED_RECT& shape, float x, float y) noexcept
+{
+    const D2D1_RECT_F& rect = shape.rect;
+    if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom)
+        return false;
+    const float radiusX = (std::min)(shape.radiusX, (rect.right - rect.left) * 0.5f);
+    const float radiusY = (std::min)(shape.radiusY, (rect.bottom - rect.top) * 0.5f);
+    if (! (radiusX > 0.0f) || ! (radiusY > 0.0f))
+        return true;
+    const float dx = x < rect.left + radiusX ? rect.left + radiusX - x : x > rect.right - radiusX ? x - (rect.right - radiusX) : 0.0f;
+    const float dy = y < rect.top + radiusY ? rect.top + radiusY - y : y > rect.bottom - radiusY ? y - (rect.bottom - radiusY) : 0.0f;
+    return (dx / radiusX) * (dx / radiusX) + (dy / radiusY) * (dy / radiusY) <= 1.0f;
+}
 
 // Empty when the frames agree; otherwise the first difference, pixels first. channelTolerance stays 0 except for an item
-// whose gate declares one (an effect rasterized differently on purpose). An exempted known difference is appended to
-// `known` instead of failing.
-[[nodiscard]] inline std::string FirstDifference(
-    const ParityFrame& incremental, const ParityFrame& fresh, uint8_t channelTolerance = 0u, uint32_t knownDifferences = 0u, std::string* known = nullptr)
+// whose gate declares one (an effect rasterized differently on purpose). An exempted known difference is written to
+// `known` instead of failing; the controls and the UI Automation elements are still compared. `openSurfacePx` is the open
+// popup surface of the frame in pixels, for kWarpRetainedPopupShadowTail.
+[[nodiscard]] inline std::string FirstDifference(const ParityFrame& incremental,
+                                                 const ParityFrame& fresh,
+                                                 uint8_t channelTolerance               = 0u,
+                                                 uint32_t knownDifferences              = 0u,
+                                                 std::string* known                     = nullptr,
+                                                 const D2D1_ROUNDED_RECT* openSurfacePx = nullptr)
 {
-    // No difference is exempted today (ParityKnownDifference); the parameters stay for the next one a scene declares.
-    static_cast<void>(knownDifferences);
-    static_cast<void>(known);
     if (incremental.widthPx != fresh.widthPx || incremental.heightPx != fresh.heightPx || incremental.bgra.size() != fresh.bgra.size())
         return std::format("frame size {}x{} incremental, {}x{} fresh", incremental.widthPx, incremental.heightPx, fresh.widthPx, fresh.heightPx);
     if (fresh.bgra.empty())
@@ -271,12 +313,18 @@ enum ParityKnownDifference : uint32_t
     size_t differing = 0u;
     std::optional<size_t> first;
     UINT left = fresh.widthPx, top = fresh.heightPx, right = 0u, bottom = 0u;
+    // kWarpRetainedPopupShadowTail: why the differing pixels are not that difference; empty while they still can be.
+    const bool tailDeclared                = (knownDifferences & kWarpRetainedPopupShadowTail) != 0u;
+    const D2D1_ROUNDED_RECT* const surface = tailDeclared ? openSurfacePx : nullptr;
+    std::string_view notTail               = ! tailDeclared ? "not declared" : ! surface ? "the script names no open surface for this frame" : "";
+    UINT notTailX = 0u, notTailY = 0u;
+    const float reachPx = kWarpShadowTailReachDip * fresh.dpi / 96.0f;
     for (size_t offset = 0u; offset < fresh.bgra.size(); offset += 4u)
     {
-        bool same = true;
+        int levels = 0;
         for (size_t channel = 0u; channel < 4u; ++channel)
-            same = same && std::abs(int{incremental.bgra[offset + channel]} - int{fresh.bgra[offset + channel]}) <= channelTolerance;
-        if (same)
+            levels = (std::max)(levels, std::abs(int{incremental.bgra[offset + channel]} - int{fresh.bgra[offset + channel]}));
+        if (levels <= channelTolerance)
             continue;
         ++differing;
         first            = first.value_or(offset);
@@ -287,24 +335,61 @@ enum ParityKnownDifference : uint32_t
         top              = (std::min)(top, y);
         right            = (std::max)(right, x);
         bottom           = (std::max)(bottom, y);
+        if (surface && notTail.empty())
+        {
+            const float centerX = static_cast<float>(x) + 0.5f, centerY = static_cast<float>(y) + 0.5f;
+            if (levels > 1)
+                notTail = "a pixel differs by more than one level";
+            else if (InsideRoundedRect(*surface, centerX, centerY))
+                notTail = "a pixel lies on the open surface";
+            else if (centerX < surface->rect.left - reachPx || centerX >= surface->rect.right + reachPx || centerY < surface->rect.top - reachPx ||
+                     centerY >= surface->rect.bottom + reachPx)
+                notTail = "a pixel lies beyond the shadow's reach";
+            notTailX = x;
+            notTailY = y;
+        }
     }
-    if (first)
+    const bool notTailAtPixel = surface && ! notTail.empty();
+    if (first && notTail.empty() && differing > kWarpShadowTailMaxPixels)
+        notTail = "too many pixels differ";
+    if (first && surface && notTail.empty())
+    {
+        if (known)
+            *known = std::format("{} BGRA pixels differ by one level inside ({},{})-({},{}), outside the open surface ({:.0f},{:.0f})-({:.0f},{:.0f}) "
+                                 "of radius {:.0f}: the retained popup shadow on WARP (kWarpRetainedPopupShadowTail)",
+                                 differing,
+                                 left,
+                                 top,
+                                 right,
+                                 bottom,
+                                 surface->rect.left,
+                                 surface->rect.top,
+                                 surface->rect.right,
+                                 surface->rect.bottom,
+                                 surface->radiusX);
+    }
+    else if (first)
     {
         const size_t offset = *first;
         const UINT x = static_cast<UINT>((offset / 4u) % fresh.widthPx), y = static_cast<UINT>((offset / 4u) / fresh.widthPx);
         const auto bgra = [&](const ParityFrame& frame)
         { return std::format("{:02X}{:02X}{:02X}{:02X}", frame.bgra[offset], frame.bgra[offset + 1u], frame.bgra[offset + 2u], frame.bgra[offset + 3u]); };
-        return std::format("{} BGRA pixels differ inside ({},{})-({},{}); first at ({},{}): incremental {} fresh {}; control {}",
-                           differing,
-                           left,
-                           top,
-                           right,
-                           bottom,
-                           x,
-                           y,
-                           bgra(incremental),
-                           bgra(fresh),
-                           ControlAtPixel(fresh, x, y));
+        std::string difference = std::format("{} BGRA pixels differ inside ({},{})-({},{}); first at ({},{}): incremental {} fresh {}; control {}",
+                                             differing,
+                                             left,
+                                             top,
+                                             right,
+                                             bottom,
+                                             x,
+                                             y,
+                                             bgra(incremental),
+                                             bgra(fresh),
+                                             ControlAtPixel(fresh, x, y));
+        if (tailDeclared && notTailAtPixel)
+            difference += std::format("; not the declared shadow difference ({} at ({},{}))", notTail, notTailX, notTailY);
+        else if (tailDeclared)
+            difference += std::format("; not the declared shadow difference ({})", notTail);
+        return difference;
     }
     const size_t controls = (std::min)(incremental.controls.size(), fresh.controls.size());
     for (size_t index = 0u; index < controls; ++index)
@@ -351,6 +436,10 @@ template <typename Scene> struct ParityScript final
     size_t steps;
     void (*build)(Scene& scene);
     void (*step)(Scene& scene, Rng& rng, size_t step);
+    // The known differences this script's scene can show (ParityKnownDifference) and, for kWarpRetainedPopupShadowTail, the
+    // open popup surface of the current frame in DIPs, with its corner radius (false when none is open).
+    uint32_t knownDifferences                                 = kNoKnownDifference;
+    bool (*openSurface)(Scene& scene, D2D1_ROUNDED_RECT& dip) = nullptr;
 };
 
 // DXUI_PARITY_SEED=<seed> (decimal or 0x hex) runs only that seed of every script, to replay a failure alone.
@@ -367,7 +456,8 @@ template <typename Scene> struct ParityScript final
 }
 
 // Runs the script on an incremental and a fresh scene made by `make` and returns the first difference, or an empty string.
-// `replay` names how to run this test alone. The first frame is compared before any step.
+// `replay` names how to run this test alone. The first frame is compared before any step. `known` receives the frames
+// whose only difference was exempted by name: how many, and the first.
 template <typename Scene, typename Make>
 [[nodiscard]] std::string RunParityScriptOnce(
     const ParityScript<Scene>& script, uint64_t seed, const Make& make, uint8_t channelTolerance = 0u, std::string* known = nullptr)
@@ -395,6 +485,8 @@ template <typename Scene, typename Make>
     freshly([&] { script.build(*fresh); });
     Rng incrementalRng{seed};
     Rng freshRng{seed};
+    size_t exemptedFrames = 0u;
+    std::string firstExempted;
     for (size_t step = 0u; step <= script.steps; ++step)
     {
         if (step != 0u)
@@ -407,16 +499,34 @@ template <typename Scene, typename Make>
         ParityFrame b;
         freshly([&] { b = fresh->Capture(true); });
         std::string exempted;
-        if (std::string difference = FirstDifference(a, b, channelTolerance, Scene::kKnownDifferences, &exempted); ! difference.empty())
+        D2D1_ROUNDED_RECT surfaceDip{};
+        const bool surfaceOpen = script.openSurface && script.openSurface(*fresh, surfaceDip);
+        const float scale      = b.dpi / 96.0f;
+        // A popup surface is painted on whole pixels (SnapRectToPixel).
+        const D2D1_ROUNDED_RECT surfacePx = D2D1::RoundedRect(D2D1::RectF(std::round(surfaceDip.rect.left * scale),
+                                                                          std::round(surfaceDip.rect.top * scale),
+                                                                          std::round(surfaceDip.rect.right * scale),
+                                                                          std::round(surfaceDip.rect.bottom * scale)),
+                                                              surfaceDip.radiusX * scale,
+                                                              surfaceDip.radiusY * scale);
+        if (std::string difference = FirstDifference(a,
+                                                     b,
+                                                     channelTolerance,
+                                                     ExemptedKnownDifferences(Scene::kKnownDifferences, script.knownDifferences),
+                                                     &exempted,
+                                                     surfaceOpen ? &surfacePx : nullptr);
+            ! difference.empty())
             return std::format("step {} ({}): {}", step, step == 0u ? std::string_view("initial frame") : g_lastStep, difference);
         if (DxUi::DebugGetAccessibilityIncrementalMismatchCountForTest() != 0u)
             return std::format("step {} ({}): an incremental UI Automation publication differs from a whole build: {}",
                                step,
                                g_lastStep,
                                Narrow(DxUi::DebugGetAccessibilityFirstIncrementalMismatchForTest()));
-        if (known && known->empty() && ! exempted.empty())
-            *known = std::format("step {} ({}): {}", step, g_lastStep, exempted);
+        if (! exempted.empty() && exemptedFrames++ == 0u)
+            firstExempted = std::format("step {} ({}): {}", step, step == 0u ? std::string_view("initial frame") : g_lastStep, exempted);
     }
+    if (known && exemptedFrames != 0u)
+        *known = std::format("{} of {} frames, first at {}", exemptedFrames, script.steps + 1u, firstExempted);
     return {};
 }
 
@@ -434,9 +544,10 @@ void RunParityScript(const ParityScript<Scene>& script, const Make& make, std::s
                              difference,
                              seed,
                              replay));
-        std::cout << "  parity " << host << ' ' << script.name << std::format(" seed 0x{:016X}", seed) << ": " << script.steps << " steps, 0 differences\n";
+        std::cout << "  parity " << host << ' ' << script.name << std::format(" seed 0x{:016X}", seed) << ": " << script.steps << " steps, 0 differences"
+                  << (known.empty() ? "" : " besides the known one below") << '\n';
         if (! known.empty())
-            std::cout << "    KNOWN DIFFERENCE (exempted by name), first at " << known << '\n';
+            std::cout << "    KNOWN DIFFERENCE (exempted by name) in " << known << '\n';
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "DxUi.Internal.h"
 #include "DxUi.MarkdownLabels.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.PaintIndex.h"
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichCodeInk.h"
@@ -1860,6 +1861,18 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
     const auto validHeight  = [](float value) noexcept { return std::isfinite(value) && (value == 0.0f || (value >= 1.0f && value <= 4.0f)); };
     const auto validSpacing = [](const std::optional<float>& value, float maximum) noexcept
     { return ! value || (std::isfinite(value.value()) && value.value() >= 0.0f && value.value() <= maximum); };
+    // The heading is immutable: one that is already published, as every zoom step passes it, was checked when it arrived.
+    const auto validReferences = [&](const RichText::PaperHeading& heading) noexcept
+    {
+        if (appearance.paperHeading == _state->appearance.paperHeading || ! heading.references)
+            return true;
+        return std::ranges::all_of(*heading.references,
+                                   [](const RichText::PaperReference& reference) noexcept
+        {
+            return RichText::IsValidUtf16(reference.key) && RichText::IsValidUtf16(reference.author) && RichText::IsValidUtf16(reference.year) &&
+                   RichText::IsValidUtf16(reference.entry);
+        }) && std::ranges::is_sorted(*heading.references, {}, &RichText::PaperReference::key);
+    };
     if (! std::isfinite(appearance.diagramLabelWidthDip) || appearance.diagramLabelWidthDip < 0.f || appearance.diagramLabelWidthDip > 4096.f ||
         (appearance.diagramLabelWidthDip > 0.f && appearance.diagramLabelWidthDip < 1.f) || appearance.sourceTabSpaces > 16u ||
         ! std::isfinite(appearance.maximumTextWidthDip) || appearance.maximumTextWidthDip < 0.0f || appearance.maximumTextWidthDip > 1048576.0f ||
@@ -1877,7 +1890,12 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
           appearance.paperHeading->authorDetails.size() > 8192u || appearance.paperHeading->runningTitle.size() > 255u ||
           ! RichText::IsValidUtf16(appearance.paperHeading->title) || ! RichText::IsValidUtf16(appearance.paperHeading->authors) ||
           ! RichText::IsValidUtf16(appearance.paperHeading->authorDetails) || ! RichText::IsValidUtf16(appearance.paperHeading->runningTitle) ||
-          ! validFont(appearance.paperHeading->titleFontFamily) || ! validFont(appearance.paperHeading->runningFontFamily))) ||
+          ! validFont(appearance.paperHeading->titleFontFamily) || ! validFont(appearance.paperHeading->runningFontFamily) ||
+          (appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::None &&
+           appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::Apa &&
+           appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::Ieee &&
+           appearance.paperHeading->citationStyle != RichText::PaperCitationStyle::Vancouver) ||
+          ! validReferences(*appearance.paperHeading))) ||
         (appearance.softBreakPolicy != RichText::SoftBreakPolicy::Space && appearance.softBreakPolicy != RichText::SoftBreakPolicy::LineBreak) ||
         (appearance.enterPolicy != RichText::MarkdownEnterPolicy::RawNewline && appearance.enterPolicy != RichText::MarkdownEnterPolicy::NewParagraph) ||
         (appearance.markdownPresentation != RichText::MarkdownPresentationStyle::Default &&
@@ -1959,12 +1977,14 @@ RichText::SourceResult RichTextEditor::TrySetAppearance(const RichTextEditorAppe
     value.headingFontFamily.swap(next.headingFontFamily);
     value.paper               = next.paper;
     const auto retiredHeading = std::exchange(value.paperHeading, std::move(next.paperHeading));
-    if (retiredHeading != value.paperHeading)
+    // The semantic builder drops its document when the heading object changes: the same condition resets what depends on it.
+    const bool paperHeadingChanged = retiredHeading != value.paperHeading;
+    if (paperHeadingChanged)
         _state->semantic.SetPaperHeading(value.paperHeading);
     const auto lifetime = GetLifetimeToken();
     if (enterPolicyChanged)
         _state->preparedCommand.reset();
-    if (semanticPolicyChanged)
+    if (semanticPolicyChanged || paperHeadingChanged)
     {
         if (_state->imageSource)
             _state->images.SuspendForEdit(Snapshot(), *_state->imageSource);
@@ -3792,7 +3812,8 @@ HRESULT RichTextEditor::InvokeSemanticCodeCopy(ControlHost& host, const std::sha
             _state->codeCopyFeedback.reset();
             if (copied)
             {
-                const bool animate       = ! host.GetTheme().reducedMotion;
+                // A mark being drawn is a movement, as the Checkbox's: whole at once where the policy refuses movements.
+                const bool animate       = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Spatial);
                 _state->codeCopyFeedback = State::CodeCopyFeedback{element, host.GetAnimationTickMs(), animate ? 0.f : 1.f};
                 if (animate)
                     host.RequestAnimation(*this);
@@ -6215,6 +6236,7 @@ void RichTextEditor::Paint(ControlHost& host) const
     const std::span<const D2D1_RECT_F> rectangles =
         state.overlaySelectionDirty ? std::span<const D2D1_RECT_F>{} : std::span<const D2D1_RECT_F>(state.selectionRectangles);
     const auto origin = D2D1::Point2F(viewport.left + HorizontalTranslation(), viewport.top - state.scrollDip);
+    Detail::NoteMotionOffsetPaint(Detail::ScrollGlides(state.scrollFeel.get()));
     {
         context->PushAxisAlignedClip(viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const auto restoreClip                                        = wil::scope_exit([context]() noexcept { context->PopAxisAlignedClip(); });
@@ -6579,7 +6601,7 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
                                    static_cast<double>((std::max)(0.0f, info->contentHeightDip - info->viewportHeightDip)),
                                    static_cast<double>(info->viewportHeightDip));
             const uint64_t nowUs = nowTickMs * 1'000u;
-            state.scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+            state.scrollFeel->vertical.Advance(nowUs, Detail::ThemeMotionPolicy(host.GetTheme()));
             const auto lifetime = GetLifetimeToken();
             ApplyWheelScrollMotion(host, nowUs);
             if (lifetime.expired() || GetHost() != &host)
@@ -6615,7 +6637,8 @@ bool RichTextEditor::Tick(ControlHost& host, uint64_t nowTickMs)
     {
         constexpr uint64_t animationMs = 160u;
         const auto elapsed             = nowTickMs < feedback->started ? 0u : (std::min)(nowTickMs - feedback->started, animationMs);
-        const float progress           = host.GetTheme().reducedMotion ? 1.f : static_cast<float>(elapsed) / static_cast<float>(animationMs);
+        const bool draws               = Detail::ThemeMotionPolicy(host.GetTheme()).Allows(MotionClass::Spatial);
+        const float progress           = draws ? static_cast<float>(elapsed) / static_cast<float>(animationMs) : 1.f;
         copyChanged                    = std::exchange(feedback->progress, progress) != progress;
         copyAnimating                  = progress < 1.f;
     }
@@ -9497,7 +9520,7 @@ bool RichTextEditor::OnMouseWheel(ControlHost& host, D2D1_POINT_2F, float delta,
         if (! feel.vertical.Wheel(Detail::WheelScrollDip(delta, lines, static_cast<double>(kRichTextWheelLineDip)),
                                   Detail::IsFractionalWheelDelta(delta),
                                   nowUs,
-                                  MotionPolicy{host.GetTheme().reducedMotion}))
+                                  Detail::ThemeMotionPolicy(host.GetTheme())))
             return false;
         ApplyWheelScrollMotion(host, nowUs);
         return true;

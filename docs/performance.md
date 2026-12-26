@@ -111,7 +111,8 @@ tables under a frame-rate-first priority, which the performance contract records
 stops painting; their [six-run paired set](../Measurements/ReliabilityAndFollowUps/2026-09-30/paired-local/README.md)
 is the first judged by the rank-test verdict. Since plan item `W9.4`, a single-line cell keeps the glyph runs captured
 from its layout instead of the layout ([receipt](../Measurements/PerformanceAndMotion_2026-11-13/W9.4/README.md)): 575 B
-per visible cell on `FX9`, against 13,091 B before, with the same pixels and the same layouts created per frame.
+per visible cell on `FX9` when it landed (592 B now that each entry also counts the units it shaped), against
+13,091 B before, with the same pixels and the same layouts created per frame.
 
 ## Run and compare
 
@@ -304,7 +305,9 @@ memory per phase; it also lists every retained cache with its entries and reside
 machine, CPU, OS, WARP binary version, active power policy, native architecture and configuration make the comparison
 auditable. The fixture fingerprint covers the minimal benchmark entry (`Embedded.Tests.BenchmarkMain.h`), benchmark, shared
 sample scene and graphics helper; receipts declare `workloadOwner: DxUi`. Functional tests run in a separate
-non-inlined function so their stack frame is not part of benchmark entry. Changes to those inputs invalidate earlier fixture comparisons, so measure a fresh baseline with the final harness on the previous implementation before comparing a candidate. `-SkipBuild` is recorded; the caller is responsible for matching existing binaries to the recorded sources.
+non-inlined function so their stack frame is not part of benchmark entry. A Debug run of the paired benchmark executable draws
+the [marks of controls outside their bounds](layout.md#a-control-smaller-than-what-it-draws); the test program turns them off.
+Changes to those inputs invalidate earlier fixture comparisons, so measure a fresh baseline with the final harness on the previous implementation before comparing a candidate. `-SkipBuild` is recorded; the caller is responsible for matching existing binaries to the recorded sources.
 
 FPS includes target clear and a blocking readback of one pixel into a reusable staging texture, ensuring submitted
 work has completed. It excludes PNG encoding, statistics serialization and process-memory sampling. This readback

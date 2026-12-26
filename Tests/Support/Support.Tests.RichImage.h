@@ -371,8 +371,52 @@ template <typename Check> inline void Files(IWICImagingFactory* factory, std::sp
     check(RichImage::LoadFile(factory, path, image) == HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW) && image == held && ! transport.reads,
           "oversized image file is rejected before reading or decoding");
 }
+// The size DecodeSvg gives an image from its root element. A zero size means that the document is refused.
+template <typename Check> inline void SvgRootSizes(Check&& check)
+{
+    struct Root
+    {
+        std::string attributes;
+        unsigned width{}, height{};
+    };
+    const Root roots[] = {{"width='30' height='15'", 30u, 15u},
+                          {"width='1in' height='72pt' viewBox='0 0 20 10'", 96u, 96u},
+                          {"viewBox='0 0 20 10'", 20u, 10u},
+                          {"width='4096' height='1024'", 2048u, 512u},
+                          {"width='10%' height='10' viewBox='0 0 20 10'", 20u, 10u},
+                          // Too large for a float as written, and too large only once its unit scales it.
+                          {"width='1e39' height='10' viewBox='0 0 20 10'", 20u, 10u},
+                          {"width='1e37in' height='10' viewBox='0 0 20 10'", 20u, 10u},
+                          {"width='10' height='3e38pt' viewBox='0 0 20 10'", 20u, 10u},
+                          {"width='1e38mm' height='1e38cm' viewBox='0 0 20 10'", 20u, 10u},
+                          {"width='1e37in' height='10'", 0u, 0u},
+                          // The four XML spaces around a length, longer padding than a length itself may be included.
+                          {"width=' 100px ' height='50' viewBox='0 0 20 10'", 100u, 50u},
+                          {"width=' 100px ' height='50'", 100u, 50u},
+                          {"width='\t100px\r\n' height='\n 50 \t'", 100u, 50u},
+                          {"width='" + std::string(60u, ' ') + "100px' height='50'", 100u, 50u},
+                          {"width='   ' height='50' viewBox='0 0 20 10'", 20u, 10u},
+                          {"width='100 px' height='50' viewBox='0 0 20 10'", 20u, 10u},
+                          // A guard, not a corrected fault: the ASCII profile refuses U+0130 before any length is read.
+                          {"width='10\xc4\xb0' height='50' viewBox='0 0 20 10'", 0u, 0u}};
+    std::string failures;
+    for (const auto& root : roots)
+    {
+        const auto svg = "<svg xmlns='http://www.w3.org/2000/svg' " + root.attributes + "/>";
+        std::shared_ptr<const RichImage> image;
+        const auto result = RichImage::DecodeSvg(std::as_bytes(std::span(svg)), image);
+        const auto width  = image ? image->Width() : 0u;
+        const auto height = image ? image->Height() : 0u;
+        if (SUCCEEDED(result) == (root.width != 0u) && width == root.width && height == root.height)
+            continue;
+        failures += "\n  <svg " + root.attributes + "> gives " + std::to_string(width) + "x" + std::to_string(height) + ", expected " +
+                    std::to_string(root.width) + "x" + std::to_string(root.height);
+    }
+    check(failures.empty(), ("an SVG image takes its size from its root lengths, or from its viewBox where one gives none" + failures).c_str());
+}
 template <typename Check> inline void Core(Check&& check)
 {
+    SvgRootSizes(check);
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     check(SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE, "image decoder initializes or borrows its caller COM apartment");
     const auto apartment = wil::scope_exit([&] noexcept

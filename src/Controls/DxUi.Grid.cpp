@@ -4,8 +4,10 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.GridGlyphRuns.h"
 #include "DxUi.Internal.h"
+#include "DxUi.LayoutTransition.h"
 #include "DxUi.ScrollMotion.h"
 #include "Support/Diagnostics.h"
 #include "Support/ListExtents.h"
@@ -45,10 +47,14 @@ constexpr size_t kCellGlyphRunSpareLimit = 64u;
 constexpr float kHeaderResizeHitDip          = 4.0f;
 constexpr float kHeaderReorderStartDip       = 6.0f;
 constexpr double kVisibleBoundaryEpsilonDip  = 0.001;
-constexpr uint64_t kSpinnerFrameDurationMs   = 120u;
-constexpr uint64_t kMarqueeCycleDurationMs   = 1400u;
 constexpr float kMarqueeBandFraction         = 0.32f;
 constexpr std::wstring_view kSpinnerFrames[] = {L"|", L"/", L"-", L"\\"};
+// W5.4: the spinners and the indeterminate marquees loop on curve.loop (2,000 ms). A spinner steps through it in 16 steps of
+// 125 ms (four turns of its four glyphs); a still loop (reduced motion, a disabled Grid) shows the first glyph and the marquee's
+// band centred, as the ProgressBar's indeterminate segment rests.
+constexpr uint64_t kSpinnerStepsPerLoop  = 16u;
+constexpr float kStillMarqueePhase       = 0.5f;
+constexpr float kSpinnerStepPhaseEpsilon = 1e-4f; // a phase sampled on a step boundary belongs to the step it starts
 // A measured line counts as complete when it fits the text rectangle within this tolerance.
 constexpr float kCellTextLineFitToleranceDip = 0.01f;
 
@@ -273,21 +279,9 @@ private:
     return rect.right > rect.left && rect.bottom > rect.top;
 }
 
-// W10.3: pending cells draw nothing until the pending episode is this old, then their placeholders; a want held while the
-// list moves fast is sent once it has rested this long.
-constexpr uint64_t kPlaceholderGraceMs = 150u;
-constexpr uint64_t kRowWantRestMs      = 50u;
-// W10.3 slice 1b: a pending row's bars pulse over the curve.loop period: their opacity dips by this much at mid-period (full,
-// half, full: 1 - depth * (1 - cos(2 pi phase)) / 2), in steps this long from the instant the episode was shown. A step changes
-// a bar by about a dozen 8-bit levels a second, so one repaint of the bars' rows per step, not per frame.
-constexpr float kPlaceholderPulseDepth     = 0.5f;
-constexpr uint64_t kPlaceholderPulseStepMs = 50u;
-
-// The pulse step `nowMs` falls in, counted from the origin (0 at or before it).
-[[nodiscard]] uint64_t PlaceholderPulseStep(uint64_t originMs, uint64_t nowMs) noexcept
-{
-    return nowMs > originMs ? (nowMs - originMs) / kPlaceholderPulseStepMs : 0u;
-}
+// W10.3: a want held while the list moves fast is sent once it has rested this long. The placeholders' grace and pulse are
+// shared with the Tree (DxUi.Internal.h, kPlaceholderGraceMs and PlaceholderPulseOpacity).
+constexpr uint64_t kRowWantRestMs = 50u;
 
 // What one paint learns of an availability model's rows: the run it was last told, the view, and the pending rows painted.
 struct RowAvailabilityPaint final
@@ -295,6 +289,7 @@ struct RowAvailabilityPaint final
     uint64_t nowMs      = 0u;
     bool showBars       = false;
     bool paintedPending = false;
+    bool paintedWaiting = false; // a Pending row was painted: the episode's concern (a Failed row waits for nothing)
     size_t firstViewRow = SIZE_MAX;
     size_t lastViewRow  = 0u;
     size_t runFirst     = 0u;
@@ -353,6 +348,13 @@ void ResolveGridRowFocus(const ThemePalette& theme, bool selected, bool current,
     const RowFocusVisuals focus = ResolveRowFocusVisuals(theme, visuals.fill, selected, current, focused, keyboardFocused);
     visuals.focus               = focus.color;
     visuals.showFocus           = focus.shown;
+}
+
+// W5.4: a Grid's selection looks land at once (no fade) where color changes land (Detail::ColorChangesLand) and in
+// rainbow mode (a rainbow row's text follows its fill), as the Tree's.
+[[nodiscard]] bool SelectionLooksLand(const ThemePalette& theme) noexcept
+{
+    return Detail::ColorChangesLand(theme) || theme.rainbowMode;
 }
 
 struct GridResolvedCellVisuals final
@@ -645,10 +647,16 @@ enum class CellTextDirection : uint8_t
     return visuals;
 }
 
-[[nodiscard]] std::wstring_view SpinnerFrameForTick(uint64_t tickMs) noexcept
+// The spinner's step at a loop phase in [0, 1), and its glyph.
+[[nodiscard]] uint64_t SpinnerStepForPhase(float phase) noexcept
 {
-    const size_t frameIndex = static_cast<size_t>((tickMs / kSpinnerFrameDurationMs) % std::size(kSpinnerFrames));
-    return kSpinnerFrames[frameIndex];
+    const float steps = std::floor(std::clamp(phase, 0.0f, 1.0f) * static_cast<float>(kSpinnerStepsPerLoop) + kSpinnerStepPhaseEpsilon);
+    return static_cast<uint64_t>(steps) % kSpinnerStepsPerLoop;
+}
+
+[[nodiscard]] std::wstring_view SpinnerFrameForPhase(float phase) noexcept
+{
+    return kSpinnerFrames[SpinnerStepForPhase(phase) % std::size(kSpinnerFrames)];
 }
 
 [[nodiscard]] D2D1_RECT_F ComputeProgressFillRect(const D2D1_RECT_F& trackRect, float progress) noexcept
@@ -657,11 +665,11 @@ enum class CellTextDirection : uint8_t
     return D2D1::RectF(trackRect.left, trackRect.top, trackRect.left + ((trackRect.right - trackRect.left) * clampedProgress), trackRect.bottom);
 }
 
-[[nodiscard]] D2D1_RECT_F ComputeMarqueeFillRect(const D2D1_RECT_F& trackRect, uint64_t tickMs) noexcept
+[[nodiscard]] D2D1_RECT_F ComputeMarqueeFillRect(const D2D1_RECT_F& trackRect, float phase) noexcept
 {
     const float widthDip      = std::max(0.0f, trackRect.right - trackRect.left);
     const float bandWidthDip  = std::max(12.0f, widthDip * kMarqueeBandFraction);
-    const float cyclePosition = static_cast<float>(tickMs % kMarqueeCycleDurationMs) / static_cast<float>(kMarqueeCycleDurationMs);
+    const float cyclePosition = std::clamp(phase, 0.0f, 1.0f);
     const float travelDip     = widthDip + bandWidthDip;
     const float left          = trackRect.left - bandWidthDip + (travelDip * cyclePosition);
     return D2D1::RectF(left, trackRect.top, std::min(trackRect.right, left + bandWidthDip), trackRect.bottom);
@@ -1006,8 +1014,6 @@ struct GroupLayoutView
 {
     return lhs.size() == rhs.size() && std::equal(lhs.begin(), lhs.end(), rhs.begin());
 }
-
-constexpr uint64_t kSortGlyphTransitionDurationMs = 140u;
 
 [[nodiscard]] D2D1_COLOR_F WithOpacity(const D2D1_COLOR_F& color, float opacity) noexcept
 {
@@ -1758,6 +1764,14 @@ void Grid::SetModel(IGridModel* model) noexcept
     _columnDisplayIndexByModel.clear();
     _hoveredRow.reset();
     _hoveredColumn.reset();
+    // A landing asks the host for the tick that frees the motion block, and the application may destroy the Grid there.
+    LandHoverFills(nullptr, false); // W5.4: the old model's rows' hover fills land (the whole Grid repaints)
+    if (lifetime.expired())
+        return;
+    LandSelectionLooks(); // and their selection looks
+    if (lifetime.expired())
+        return;
+    LandRowGlide(true); // W5.5: and their glide; the old model's rows are no "before" for the new one
     _activeColumn.reset();
     _showCurrentCell = false;
     CancelPointerGesture();
@@ -1976,6 +1990,7 @@ bool Grid::IsCachedGroupLayout(std::span<const GridGroupDesc> groups) const noex
 void Grid::InvalidateGroupLayout() noexcept
 {
     _groupLayoutCache.valid = false;
+    LandRowGlide(false); // W5.5: a group toggled or laid out again moves rows without a data change: no glide shows it
 }
 
 void Grid::ReleaseDataCaches() noexcept
@@ -2001,6 +2016,349 @@ void Grid::ReleaseCellTextResources() noexcept
     ++_cellDataReleases; // a use in progress (GridCellDataLoan) then ends without giving its buffers back
 }
 
+// The Grid's motion (W5.4): the sort glyph's cross-fade progress from `sortFrom` (0) to `sortTo` (1) under spring.micro, a
+// critically damped spring that never passes 1, and each scrollbar's track and thumb hot strengths under spring.micro (a
+// field at rest shows the Grid's _...ScrollbarHotRest instead), and the loop of the spinners, the busy header and the
+// indeterminate marquees: 0 to 1 repeated under curve.loop, running while one of them shows and at rest (phase 0) otherwise.
+// The rows' hover fills move each a progress from no hover (0) to the hover look (1) under spring.micro in one of kHoverSlots
+// slots with the row's stable id (GetStableRowId); only a moving fill holds a slot, and a change that finds every slot busy
+// lands the fill nearest its landing and takes its slot, so the block never grows and a frame allocates nothing. The rows'
+// selection looks move the same way in kSelectionSlots slots, each a progress from unselected (0) to selected (1) under
+// spring.micro (every colour the selection changes moves with it). The block is released once every field rests.
+struct Grid::Motion final
+{
+    // Four hover fills: a fill fades for about 220 ms, so a pointer that enters a new row every few frames leaves the row it
+    // entered and about three rows still fading out; a faster sweep lands the fill nearest its landing (the faintest) first.
+    static constexpr size_t kHoverSlots = 4u;
+    // Four selection looks, as the Tree's: a change moves the rows whose selection changed (two for a click or an arrow key),
+    // and a change of more rows in view than slots lands every look at once.
+    static constexpr size_t kSelectionSlots = 4u;
+
+    Detail::AnimatedFloat sortGlyph{1.0f, Detail::MotionToken::SpringMicro};
+    GridSortSpec sortFrom{};
+    GridSortSpec sortTo{};
+    Detail::AnimatedFloat verticalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat verticalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat horizontalTrackHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat horizontalThumbHot{0.0f, Detail::MotionToken::SpringMicro};
+    Detail::AnimatedFloat loop{0.0f, Detail::MotionToken::CurveLoop};
+    uint64_t loopStep = 0u; // the spinner step the last tick of the loop saw (a step that changes repaints)
+    std::array<Detail::AnimatedFloat, kHoverSlots> hover{};
+    std::array<uint64_t, kHoverSlots> hoverRowId{};
+    // The row index a fill was last laid on (at its start, then by each paint that draws it), which its frames repaint, and
+    // whether the last paint drew it (W3.4: a fill the last paint did not draw asks for no frames).
+    std::array<size_t, kHoverSlots> hoverRow{};
+    std::array<bool, kHoverSlots> hoverPainted{};
+    // The selection looks: each with its row's stable id, the row index it was last laid on and whether the last paint drew it.
+    std::array<Detail::AnimatedFloat, kSelectionSlots> selection{};
+    std::array<uint64_t, kSelectionSlots> selectionRowId{};
+    std::array<size_t, kSelectionSlots> selectionRow{};
+    std::array<bool, kSelectionSlots> selectionPainted{};
+
+    // Every field: landing and release.
+    template <typename Function> decltype(auto) Apply(Function&& function)
+    {
+        return function(sortGlyph,
+                        verticalTrackHot,
+                        verticalThumbHot,
+                        horizontalTrackHot,
+                        horizontalThumbHot,
+                        loop,
+                        hover[0],
+                        hover[1],
+                        hover[2],
+                        hover[3],
+                        selection[0],
+                        selection[1],
+                        selection[2],
+                        selection[3]);
+    }
+    template <typename Function> decltype(auto) Apply(Function&& function) const
+    {
+        return function(sortGlyph,
+                        verticalTrackHot,
+                        verticalThumbHot,
+                        horizontalTrackHot,
+                        horizontalThumbHot,
+                        loop,
+                        hover[0],
+                        hover[1],
+                        hover[2],
+                        hover[3],
+                        selection[0],
+                        selection[1],
+                        selection[2],
+                        selection[3]);
+    }
+    static_assert(kHoverSlots == 4u && kSelectionSlots == 4u, "Apply passes four hover slots and four selection slots");
+    // The fields StateMotion folds as they are: every field but the hover fills and the selection looks, which ask frames only
+    // while the last paint drew them (W3.4, Grid::StateMotion).
+    template <typename Function> decltype(auto) ApplyShared(Function&& function) const
+    {
+        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot, loop);
+    }
+    // The fields that land (AdvanceAnimated asks their frames); the loop asks its own wakes (Grid::AdvanceLoop).
+    template <typename Function> decltype(auto) ApplyTransitions(Function&& function)
+    {
+        return function(sortGlyph, verticalTrackHot, verticalThumbHot, horizontalTrackHot, horizontalThumbHot);
+    }
+};
+
+void Grid::MotionDeleter::operator()(Motion* motion) const noexcept
+{
+    delete motion;
+}
+
+Grid::Motion& Grid::EnsureMotion() noexcept
+{
+    // The first motion allocates the block, the glyph at rest on the sort column (allocation failure is fatal).
+    static_cast<void>(Detail::EnsureMotionBlock(_motion));
+    return *_motion;
+}
+
+// W5.5: the rows' glide after a data change (Grid::SetLayoutTransitionEnabled). Every whole paint with the transition on records
+// the Ready rows it drew (stable id, drawn top: the place at rest plus the glide's offset then), sorted by id, at most kRows; the
+// record is what "before" means at the next data change, read from the paint and never from the model (at NotifyDataChanged the
+// model has already changed). The first whole paint after the change looks each Ready row it draws up in that record: a row drawn
+// elsewhere before starts at its drawn place, and all of them move to their places on one progress from 0 to 1 under
+// spring.spatial (the panels' glide token): a row's offset is its start times one minus the progress, on whole device pixels.
+// The record is valid only for the geometry it was drawn under (the key); any other geometry draws the change at once.
+struct Grid::RowGlide final
+{
+    static constexpr size_t kRows = 128u; // as the selection's record (SelectionLooksBefore::kRows)
+
+    struct Place final
+    {
+        uint64_t id = 0u;
+        float top   = 0.0f; // a row's top at rest (Place in `drawn` and `next`), or its start offset (in `moving`)
+    };
+    // What a row's place depends on besides the data. The Tick compares it without the group headers in view (which only a paint
+    // knows): a group toggle and ApplyGroupLayout land the glide themselves.
+    struct Key final
+    {
+        D2D1_RECT_F bounds{};
+        double verticalScrollDip  = 0.0;
+        float horizontalScrollDip = 0.0f;
+        float rowHeightDip        = 0.0f;
+        float groupHeaderDip      = 0.0f;
+        float headerHeightDip     = 0.0f;
+        float pixelScale          = 0.0f;
+        uint64_t modelAssignment  = 0u;
+        uint64_t columns          = 0u; // the columns' widths and display order, hashed
+        uint64_t groupHeaders     = 0u; // the group headers in view (index and top), hashed; a paint's only
+        Density density           = Density::Standard;
+        bool rightToLeft          = false;
+
+        [[nodiscard]] bool SamePlaces(const Key& other, bool withGroupHeaders) const noexcept
+        {
+            return bounds.left == other.bounds.left && bounds.top == other.bounds.top && bounds.right == other.bounds.right &&
+                   bounds.bottom == other.bounds.bottom && verticalScrollDip == other.verticalScrollDip && horizontalScrollDip == other.horizontalScrollDip &&
+                   rowHeightDip == other.rowHeightDip && groupHeaderDip == other.groupHeaderDip && headerHeightDip == other.headerHeightDip &&
+                   pixelScale == other.pixelScale && modelAssignment == other.modelAssignment && columns == other.columns &&
+                   (! withGroupHeaders || groupHeaders == other.groupHeaders) && density == other.density && rightToLeft == other.rightToLeft;
+        }
+    };
+
+    // The last whole paint's rows at rest, sorted by id, and the geometry they were drawn under. Rest tops, not drawn ones: a
+    // glide's frames may be region paints, which record nothing, so a change's "before" adds the glide in flight to them.
+    std::array<Place, kRows> drawn{};
+    size_t drawnCount = 0u;
+    bool drawnValid   = false;
+    Key drawnKey{};
+    // The rows a whole paint records (swapped into `drawn` at its end) and whether it met more than kRows of them.
+    std::array<Place, kRows> next{};
+    size_t nextCount  = 0u;
+    bool nextOverflow = false;
+    // The rows that glide, sorted by id, with their start offsets; the progress; the geometry the glide was started under; the
+    // body rectangle its frames repaint (the last paint's).
+    std::array<Place, kRows> moving{};
+    size_t movingCount = 0u;
+    Detail::AnimatedFloat progress{1.0f, Detail::MotionToken::SpringSpatial};
+    Key glideKey{};
+    D2D1_RECT_F bodyRect{};
+    // A data change waits for its first whole paint.
+    bool changePending = false;
+
+    [[nodiscard]] bool IsGliding() const noexcept
+    {
+        return movingCount != 0u;
+    }
+    void Land() noexcept
+    {
+        movingCount = 0u;
+        progress.Land();
+    }
+    // The start offset of row `id` while it glides, else nothing.
+    [[nodiscard]] std::optional<float> MovingStart(uint64_t id) const noexcept
+    {
+        const auto end = moving.begin() + static_cast<std::ptrdiff_t>(movingCount);
+        const auto at  = std::lower_bound(moving.begin(), end, id, [](const Place& place, uint64_t key) noexcept { return place.id < key; });
+        if (at == end || at->id != id)
+            return std::nullopt;
+        return at->top;
+    }
+    // Row `id`'s recorded top (AddShownOffsets makes it the drawn one), else nothing.
+    [[nodiscard]] std::optional<float> DrawnTop(uint64_t id) const noexcept
+    {
+        const auto end = drawn.begin() + static_cast<std::ptrdiff_t>(drawnCount);
+        const auto at  = std::lower_bound(drawn.begin(), end, id, [](const Place& place, uint64_t key) noexcept { return place.id < key; });
+        if (at == end || at->id != id)
+            return std::nullopt;
+        return at->top;
+    }
+    // A change's first whole paint, before the glide in flight lands: each recorded row that glide moves becomes the top it is
+    // drawn at, its rest top plus its offset at `shownProgress`, found as Paint finds it (nothing allocated).
+    void AddShownOffsets(float shownProgress, float pixelScale) noexcept
+    {
+        for (size_t row = 0u; row < drawnCount; ++row)
+            if (const std::optional<float> start = MovingStart(drawn[row].id))
+                drawn[row].top += Offset(*start, shownProgress, pixelScale);
+    }
+    // The progress Paint draws: the panels' frozen test seam when set, else the host's clock.
+    [[nodiscard]] float ShownProgress(const ControlHost& host) const noexcept
+    {
+        const float frozen = Detail::LayoutGlideFrozenProgress();
+        if (frozen >= 0.0f && IsGliding())
+            return frozen;
+        return Detail::ShownValue(&host, progress);
+    }
+    // A start offset at `shownProgress`, on whole device pixels.
+    [[nodiscard]] static float Offset(float start, float shownProgress, float pixelScale) noexcept
+    {
+        const float dip = start * (1.0f - shownProgress);
+        return pixelScale > 0.0f ? std::round(dip * pixelScale) / pixelScale : std::round(dip);
+    }
+    [[nodiscard]] static Key MakeKey(const Grid& grid, const ControlHost& host) noexcept
+    {
+        Key key;
+        key.bounds              = grid.GetBounds();
+        key.verticalScrollDip   = grid._verticalScrollDip;
+        key.horizontalScrollDip = grid._horizontalScrollDip;
+        key.rowHeightDip        = grid._rowHeightDip;
+        key.groupHeaderDip      = grid._groupHeaderHeightDip;
+        key.headerHeightDip     = grid._headerHeightDip;
+        key.pixelScale          = PaintExtentAccess::PixelScale(host);
+        key.modelAssignment     = grid._modelAssignment;
+        key.density             = grid.GetDensity();
+        key.rightToLeft         = grid.IsRightToLeft();
+        uint64_t hash           = 1469598103934665603ull;
+        const auto mix          = [&hash](uint64_t value) noexcept
+        {
+            hash ^= value;
+            hash *= 1099511628211ull;
+        };
+        for (const float width : grid._columnWidths)
+            mix(std::bit_cast<uint32_t>(width));
+        for (const size_t index : grid._columnDisplayOrder)
+            mix(static_cast<uint64_t>(index) + 0x9E3779B97F4A7C15ull);
+        key.columns = hash;
+        return key;
+    }
+};
+
+void Grid::RowGlideDeleter::operator()(RowGlide* glide) const noexcept
+{
+    delete glide;
+}
+
+void Grid::SetLayoutTransitionEnabled(bool enabled) noexcept
+{
+    // Read by the paints, never painted itself: Affects::None. Turned off, the block goes (a glide in flight lands: its rows are
+    // repainted at rest).
+    Assign(_layoutTransitionEnabled,
+           enabled,
+           Affects::None,
+           [this, enabled]() noexcept
+    {
+        if (enabled || ! _rowGlide)
+            return;
+        const bool gliding     = _rowGlide->IsGliding();
+        const D2D1_RECT_F body = _rowGlide->bodyRect;
+        _rowGlide.reset();
+        if (ControlHost* const host = GetHost(); gliding && host)
+        {
+            // Drawn only: UI Automation reads the rows at rest already.
+            const AttestedInvalidation reported(host, typeid(*this) == typeid(Grid));
+            PaintExtentAccess::InvalidateInk(*host, *this, body);
+        }
+    });
+}
+
+bool Grid::IsLayoutTransitionEnabled() const noexcept
+{
+    return _layoutTransitionEnabled;
+}
+
+void Grid::LandRowGlide(bool forgetDrawn) const noexcept
+{
+    // No repaint here: an embedded host's invalidation calls the application at once, which may retire the Grid, and every
+    // caller goes on with it. Each caller's cause repaints the whole Grid after it: SetEnabled, the geometry scope of SetModel
+    // and NotifyDataChanged, the host's ResetInteractionState, and the closing Invalidate of a group toggle.
+    if (! _rowGlide)
+        return;
+    _rowGlide->Land();
+    _rowGlide->changePending = false;
+    if (forgetDrawn)
+        _rowGlide->drawnValid = false;
+}
+
+bool Grid::AdvanceRowGlide(ControlHost& host, uint64_t nowTickMs) noexcept
+{
+    if (! _rowGlide || ! _rowGlide->IsGliding())
+        return false;
+    RowGlide& glide = *_rowGlide;
+    // The panels' frozen test seam: the glide neither advances, lands nor asks for frames.
+    if (Detail::LayoutGlideFrozenProgress() >= 0.0f)
+        return false;
+    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+    const bool lands     = Detail::MotionLandsAtOnce(&host, *this, MotionClass::Spatial) || ! MotionScheduleAccess::IsSeen(host, *this) ||
+                           ! glide.glideKey.SamePlaces(RowGlide::MakeKey(*this, host), false) || glide.progress.StartsAfter(nowUs);
+    if (lands)
+        glide.progress.Land();
+    else
+        static_cast<void>(glide.progress.Advance(nowUs, Detail::HostMotionPolicy(host)));
+    // Each frame, and the landing's, repaints the body alone: the rows' area, never the header.
+    // Drawn only: UI Automation reads the rows at rest from the change on, so the repaint is declared. An exact Grid only:
+    // a derived class may draw what UI Automation reads in its own paint (ReportsOwnAccessibilityChanges does not list the Grid).
+    if (glide.progress.IsAtRest())
+        glide.movingCount = 0u;
+    const bool gliding     = glide.IsGliding();
+    const D2D1_RECT_F body = glide.bodyRect;
+    const AttestedInvalidation reported(&host, typeid(*this) == typeid(Grid));
+    // The repaint last: an embedded host's invalidation can run the application's code (which may turn the transition off or
+    // hide the Grid, freeing the block).
+    PaintExtentAccess::InvalidateInk(host, *this, body);
+    return gliding;
+}
+
+bool GridRowGlideAccess::IsGliding(const Grid& grid) noexcept
+{
+    return grid._rowGlide && grid._rowGlide->IsGliding();
+}
+
+size_t GridRowGlideAccess::MovingRows(const Grid& grid) noexcept
+{
+    return grid._rowGlide ? grid._rowGlide->movingCount : 0u;
+}
+
+float GridRowGlideAccess::RowOffset(const Grid& grid, const ControlHost& host, uint64_t rowId) noexcept
+{
+    if (! grid._rowGlide || ! grid._rowGlide->IsGliding())
+        return 0.0f;
+    const std::optional<float> start = grid._rowGlide->MovingStart(rowId);
+    return start ? Grid::RowGlide::Offset(*start, grid._rowGlide->ShownProgress(host), PaintExtentAccess::PixelScale(host)) : 0.0f;
+}
+
+size_t GridRowGlideAccess::HeldBytes(const Grid& grid) noexcept
+{
+    return grid._rowGlide ? sizeof(Grid::RowGlide) : 0u;
+}
+
+size_t GridRowGlideAccess::RecordedRows(const Grid& grid) noexcept
+{
+    return grid._rowGlide && grid._rowGlide->drawnValid ? grid._rowGlide->drawnCount : 0u;
+}
+
 void Grid::PropagateHost(ControlHost* host) noexcept
 {
     // The layouts and the ellipsis belong to the host whose text formats built them: a grid removed from it, or moved to
@@ -2008,9 +2366,30 @@ void Grid::PropagateHost(ControlHost* host) noexcept
     if (GetHost() != host)
     {
         ReleaseCellTextResources();
-        CancelRowWant(); // W10.3: removed from its host (or moved), the Grid wants no rows until it paints again
+        // W10.3: removed from its host, moved, or torn down with it, the Grid forgets its request locally and calls nothing on its
+        // model (the application may have destroyed it already; only a hidden Grid sends the empty request). Put in a host and
+        // painted, it asks again for the rows in view.
+        if (_rowState)
+        {
+            _rowState->want         = {};
+            _rowState->deferredWant = {};
+            _rowState->episode      = PendingEpisode::None;
+            _rowState->pulseDueMs   = 0u;
+            _rowState->placeholderRowRects.clear();
+        }
+        // W5.4: a motion in flight lands where it goes (no host ticks it there); its block goes at the next tick.
+        if (_motion)
+            _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+        // W5.5: the rows' glide lands, and the rows drawn on the old host are no "before" on the new one.
+        if (_rowGlide)
+        {
+            _rowGlide->Land();
+            _rowGlide->changePending = false;
+            _rowGlide->drawnValid    = false;
+        }
     }
     Control::PropagateHost(host);
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Grid::OnHidden() noexcept
@@ -2019,7 +2398,27 @@ void Grid::OnHidden() noexcept
     // not painted has no next paint to release the ones it used last, so it returns them all until it is shown again.
     ReleaseCellTextResources();
     CancelRowWant(); // W10.3: a hidden Grid wants no rows; shown again, its next paint asks for them
+    // W5.4: a hidden Grid is not ticked; its motion (the sort glyph, the scrollbars' hot colour) lands and its loop stops, its
+    // block goes at the next tick.
+    if (_motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    // W5.5: its rows' glide goes with its block, a change made while hidden being drawn at once (the next whole paint makes the
+    // block again); a hidden Grid needs no repaint, so nothing here can run the application's code.
+    _rowGlide.reset();
     Control::OnHidden();
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+void Grid::OnEnabledChanged(bool enabled) noexcept
+{
+    Control::OnEnabledChanged(enabled);
+    // Nothing keeps moving on a disabled Grid (W5.4): the sort glyph and the scrollbars' hot colour land, the loop stops (its
+    // spinners and marquees show their still picture), and the block goes at the next tick.
+    if (! enabled && _motion)
+        _motion->Apply([](auto&... fields) noexcept { Detail::LandAnimated(fields...); });
+    if (! enabled)
+        LandRowGlide(false); // W5.5: the rows' glide too
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Grid::CancelRowWant() const noexcept
@@ -2090,6 +2489,22 @@ bool Grid::NotifyRowStatesChanged(size_t firstRow, size_t count, uint64_t genera
     try
     {
         Failure::Scope failureScope;
+        // A tooltip does not outlive its row's content: the hovered row's tooltip begins its hide, and a keyboard inspection
+        // of the focused cell ends, when that row is in the notified range. No row state or content is read; a row that is
+        // ready again shows its tooltip at the next pointer move.
+        const auto inRange = [&](size_t row) noexcept { return row >= firstRow && row - firstRow < count; };
+        if (_hoveredRow && inRange(*_hoveredRow))
+            static_cast<void>(host->BeginTooltipHideDelay());
+        if (host->IsTooltipInspectionActive() && host->GetFocusControl() == this && _currentRowId && _model)
+        {
+            // Only while an inspection is open: the focused row's index from its id (an identity lookup, no content).
+            const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+            const std::optional<size_t> focusedRow = _model->FindRowByStableId(*_currentRowId);
+            if (! guard.IsCurrent())
+                return true;
+            if (focusedRow && inRange(*focusedRow))
+                static_cast<void>(host->ClearTooltip());
+        }
         InvalidateArrivedRows(*host, firstRow, count);
     }
     catch (const std::bad_alloc&)
@@ -2153,6 +2568,9 @@ void Grid::SetSelectionMode(GridSelectionMode mode) noexcept
     }
     const std::optional<uint64_t> previousFocus = _currentRowId;
     _selectionMode                              = mode;
+    LandSelectionLooks(); // W5.4: a change of mode lands every selection look (the whole Grid repaints)
+    if (lifetime.expired())
+        return; // destroyed by the application inside the landing's request
     if (_selectionMode == GridSelectionMode::Single && _selectionModel.GetCount() > 1u)
     {
         const auto selection = _selectionModel.GetOrderedSelection();
@@ -2267,22 +2685,34 @@ void Grid::SetHeaderBusyColumn(std::optional<size_t> columnIndex) noexcept
 void Grid::SetSortSpec(const GridSortSpec& sortSpec) noexcept
 {
     const GridSortSpec previousSortSpec = _sortSpec;
-    // The glyph cross-fades on its host's animation clock; with no host nothing ticks it, so it moves at once.
+    // The glyph cross-fades from the old sort state to the new one under spring.micro (W5.4): one progress from 0 to 1 in the
+    // motion block, started again from 0 by each change. With no host, before the first paint, disabled, hidden or under
+    // reduced motion it lands at once (one landing, no tick).
     Assign(_sortSpec,
            sortSpec,
            Affects::Paint,
            [this, previousSortSpec, sortSpec]() noexcept
     {
-        const ControlHost* const host = GetHost();
-        if ((previousSortSpec.direction == SortDirection::None && sortSpec.direction == SortDirection::None) || ! host)
+        if (previousSortSpec.direction == SortDirection::None && sortSpec.direction == SortDirection::None)
         {
-            _sortGlyphTransition = {};
+            if (_motion)
+                _motion->sortGlyph.Snap(1.0f);
+            Detail::ReleaseMotionAtNextTick(*this, _motion);
             return;
         }
-        _sortGlyphTransition.from        = previousSortSpec;
-        _sortGlyphTransition.to          = sortSpec;
-        _sortGlyphTransition.startTickMs = host->GetAnimationTickMs();
-        _sortGlyphTransition.active      = true;
+        const bool land = Detail::StateChangeLandsAtOnce(GetHost(), *this, MotionClass::Fade);
+        if (land && ! _motion)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            return;
+        }
+        Motion& motion  = EnsureMotion();
+        motion.sortFrom = previousSortSpec;
+        motion.sortTo   = sortSpec;
+        motion.sortGlyph.Snap(0.0f);
+        const std::weak_ptr<int> lifetime = GetLifetimeToken();
+        static_cast<void>(Detail::MoveAnimated(*this, motion.sortGlyph, 1.0f, Detail::MotionToken::SpringMicro, land, Affects::None));
+        Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
     });
 }
 
@@ -2550,6 +2980,9 @@ void Grid::ApplyGroupLayout(std::span<const GridGroupLayoutEntry> layout) noexce
             return;
         }
         _hoveredRow.reset();
+        LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+        if (lifetime.expired())
+            return;
         _hoveredColumn.reset();
         ClampScrollOffsets();
         if (! guard.IsCurrent())
@@ -2611,8 +3044,28 @@ void Grid::NotifyDataChanged()
     {
         Failure::Scope failureScope;
         ++_modelRevision;
-        const std::weak_ptr<int> lifetime = GetLifetimeToken();
-        IGridModel* const model           = _model;
+        // W5.4: the hovered row is kept by its index, which may now show another row: the fill fading in lands. The fills fading
+        // out go on with their rows' stable ids, at the rows the next paint finds them on (the whole Grid repaints). Every
+        // selection look lands (the selection is reconciled with the new rows, as the Tree's looks land at a model change).
+        const std::weak_ptr<int> lifetime = GetLifetimeToken(); // a landing's request may let the application destroy the Grid
+        LandHoverFills(nullptr, true);
+        if (lifetime.expired())
+            return;
+        LandSelectionLooks();
+        if (lifetime.expired())
+            return;
+        // W5.5: with the layout transition on, the first whole paint after the change glides the rows the last paint drew from
+        // their drawn places (it asks the model nothing here). A Grid that moves nothing now (reduced motion, before its first
+        // paint, no host, disabled, hidden, out of view) draws the change at once and lands a glide in flight.
+        if (_rowGlide)
+        {
+            const ControlHost* const host = GetHost();
+            if (Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Spatial) || ! MotionScheduleAccess::IsSeen(*host, *this))
+                LandRowGlide(false);
+            else
+                _rowGlide->changePending = true;
+        }
+        IGridModel* const model = _model;
         GridModelQueryGuard guard(*this, lifetime, model);
         _animatedVisibleCells.reset();
         const bool hasGroups = model && model->GetGroupCount() > 0u;
@@ -3828,7 +4281,9 @@ bool Grid::DebugGetCellVisualState(const ThemePalette& theme, size_t rowIndex, s
 
 GridSortGlyphVisualState Grid::DebugGetSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, uint64_t nowTickMs) const noexcept
 {
-    return ResolveSortGlyphVisualState(theme, columnIndex, nowTickMs);
+    // The glyph's progress on the animation clock at nowTickMs (W5.4: the motion block's field; 1 at rest).
+    const float progress = (! _motion || _motion->sortGlyph.IsAtRest()) ? 1.0f : _motion->sortGlyph.Sample(Detail::AnimationClockUs(nowTickMs)).value;
+    return ResolveSortGlyphVisualState(theme, columnIndex, progress);
 }
 
 GridScrollbarVisualState Grid::DebugGetScrollbarVisualState(const ThemePalette& theme) const noexcept
@@ -3850,10 +4305,15 @@ GridScrollbarVisualState Grid::DebugGetScrollbarVisualState(const ThemePalette& 
         ResolveScrollbarAnimationTargets(state.verticalTrackHovered, state.verticalThumbHovered, state.verticalThumbDragging);
     const ScrollbarAnimationTargets horizontalTargets =
         ResolveScrollbarAnimationTargets(state.horizontalTrackHovered, state.horizontalThumbHovered, state.horizontalThumbDragging);
-    state.verticalTrackHotProgress   = theme.reducedMotion ? verticalTargets.track : _verticalScrollbarAnimation.trackProgress;
-    state.verticalThumbHotProgress   = theme.reducedMotion ? verticalTargets.thumb : _verticalScrollbarAnimation.thumbProgress;
-    state.horizontalTrackHotProgress = theme.reducedMotion ? horizontalTargets.track : _horizontalScrollbarAnimation.trackProgress;
-    state.horizontalThumbHotProgress = theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress;
+    // W5.4: the motion block's fields on the host's animation clock while they move.
+    const ControlHost* const host = GetHost();
+    const MotionPolicy policy     = Detail::ThemeMotionPolicy(theme);
+    const auto shown              = [&](Detail::AnimatedFloat Motion::* field, float target) noexcept
+    { return ! policy.Allows(MotionClass::Fade) ? target : ShownScrollbarHot(host, _motion ? &((*_motion).*field) : nullptr, target); };
+    state.verticalTrackHotProgress   = shown(&Motion::verticalTrackHot, verticalTargets.track);
+    state.verticalThumbHotProgress   = shown(&Motion::verticalThumbHot, verticalTargets.thumb);
+    state.horizontalTrackHotProgress = shown(&Motion::horizontalTrackHot, horizontalTargets.track);
+    state.horizontalThumbHotProgress = shown(&Motion::horizontalThumbHot, horizontalTargets.thumb);
 
     const ResolvedScrollbarVisuals verticalVisuals =
         ResolveScrollbarVisuals(theme, verticalTargets, state.verticalTrackHotProgress, state.verticalThumbHotProgress);
@@ -3923,6 +4383,11 @@ bool Grid::RequestAddRowSelection(size_t rowIndex)
         return false;
     }
     const SelectionSnapshot previousSelection = CaptureSelection();
+    const SelectionLooksBefore looksBefore    = CaptureSelectionLooks(); // W5.4: the rows around the view before the change
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
     if (_selectionMode == GridSelectionMode::Single)
     {
         if (_selectionModel.GetCount() != 0u && ! _selectionModel.IsSelected(rowId))
@@ -3949,6 +4414,13 @@ bool Grid::RequestAddRowSelection(size_t rowIndex)
     if (! guard.IsBindingCurrent())
     {
         return false;
+    }
+    // W5.4: the row that joined moves its look in, at the scroll that revealed it.
+    if (previousSelection.epoch != _selectionModel.GetEpoch())
+    {
+        MoveSelectionLooks(looksBefore);
+        if (! guard.ResumeAfterCallback())
+            return false;
     }
     if (! NotifySelectionAndFocusChanges(previousSelection, previousFocus) || ! guard.ResumeAfterCallback())
     {
@@ -3996,7 +4468,12 @@ bool Grid::RequestRemoveRowSelection(size_t rowIndex)
     }
 
     const SelectionSnapshot previousSelection = CaptureSelection();
-    const auto previousAnchor                 = _selectionModel.GetAnchor();
+    const SelectionLooksBefore looksBefore    = CaptureSelectionLooks(); // W5.4: the rows around the view before the change
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
+    const auto previousAnchor = _selectionModel.GetAnchor();
     if (_selectionMode == GridSelectionMode::Single || _selectionModel.GetCount() <= 1u)
     {
         _selectionModel.Clear();
@@ -4006,6 +4483,9 @@ bool Grid::RequestRemoveRowSelection(size_t rowIndex)
         _selectionModel.Toggle(rowId);
     }
     _selectionModel.SetAnchor(previousAnchor);
+    MoveSelectionLooks(looksBefore); // the row's look moves out
+    if (! guard.IsCurrent())
+        return false;
     RequestInvalidate(); // the row's highlight goes (see SelectRow)
     if (! guard.ResumeAfterCallback())
         return false;
@@ -5022,10 +5502,15 @@ void Grid::DrawCellText(ControlHost& host, const GridCellData& cellData, const D
 float Grid::PlaceholderOpacity(const ControlHost& host, bool failed) const noexcept
 {
     // A failed row's bars wait for nothing, and a bar shown before its episode is (a region paint past the grace) is at the origin.
-    if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || host.GetTheme().reducedMotion)
+    if (failed || ! _rowState || _rowState->episode != PendingEpisode::Shown || ! Detail::HostMotionPolicy(host).Allows(MotionClass::Loop))
         return 1.0f;
+    return PlaceholderPulseOpacity(_rowState->episodeStartMs, host.GetAnimationTickMs());
+}
+
+float PlaceholderPulseOpacity(uint64_t originMs, uint64_t nowMs) noexcept
+{
     const uint64_t periodMs = (std::max)(uint64_t{1u}, uint64_t{Detail::GetMotionSpec(Detail::MotionToken::CurveLoop).durationUs} / 1'000u);
-    const uint64_t stepMs   = PlaceholderPulseStep(_rowState->episodeStartMs, host.GetAnimationTickMs()) * kPlaceholderPulseStepMs;
+    const uint64_t stepMs   = PlaceholderPulseStep(originMs, nowMs) * kPlaceholderPulseStepMs;
     const double phase      = static_cast<double>(stepMs % periodMs) / static_cast<double>(periodMs);
     return 1.0f - kPlaceholderPulseDepth * static_cast<float>((1.0 - std::cos(2.0 * std::numbers::pi * phase)) * 0.5);
 }
@@ -5039,6 +5524,36 @@ void Grid::PaintPlaceholderCells(ControlHost& host, const PlaceholderRow& row) c
     auto* const dc = host.GetDeviceContext();
     if (! dc)
     {
+        return;
+    }
+    if (row.failed)
+    {
+        // A failed row: its failed-state text, one for the row, across the visible columns' extent clipped to the body and inset
+        // as a cell's content (8 DIP sides, 3 DIP top and bottom), from the flow's leading edge, ended by an ellipsis. No bar, no
+        // column separator (the text crosses the cells), no grace and no pulse; nothing of the model is read.
+        float extentLeft  = (std::numeric_limits<float>::max)();
+        float extentRight = std::numeric_limits<float>::lowest();
+        for (size_t displayIndex = row.beginDisplay; displayIndex < row.endDisplay; ++displayIndex)
+        {
+            const size_t columnIndex = GetModelColumnIndexForDisplayIndex(displayIndex);
+            const float cellLeft     = GetColumnLeftDip(columnIndex);
+            extentLeft               = (std::min)(extentLeft, cellLeft);
+            extentRight              = (std::max)(extentRight, cellLeft + _columnWidths[columnIndex]);
+        }
+        const D2D1_RECT_F box = D2D1::RectF((std::max)(extentLeft, row.bodyRect.left) + 8.0f,
+                                            row.rowRect.top + 3.0f,
+                                            (std::min)(extentRight, row.bodyRect.right) - 8.0f,
+                                            row.rowRect.bottom - 3.0f);
+        if (! _rowState || ! IsNonEmptyRect(box))
+            return;
+        const std::wstring_view text = _rowState->failedStateText.empty() ? kDefaultFailedStateText : std::wstring_view(_rowState->failedStateText);
+        DrawFailedRowText(host,
+                          _rowState->failedText,
+                          text,
+                          _cellTextFontRole,
+                          box,
+                          ResolveFailedRowTextColor(host.GetTheme(), row.opaqueFill, row.text, row.selected),
+                          IsRightToLeft() ? FlowDirection::RightToLeft : FlowDirection::LeftToRight);
         return;
     }
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
@@ -5173,6 +5688,7 @@ void Grid::Paint(ControlHost& host) const
         if (wholePaint)
         {
             _animatedVisibleCells = false;
+            _marqueeShown         = false;
         }
         auto* dc = host.GetDeviceContext();
         if (! dc)
@@ -5283,13 +5799,11 @@ void Grid::Paint(ControlHost& host) const
         {
             dc->FillRectangle(headerRect, brush);
         }
-        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerBorder))
-        {
-            const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
-            dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
-        }
-        const bool reducedMotion                     = theme.reducedMotion;
-        const uint64_t animationTickMs               = reducedMotion ? 0u : host.GetAnimationTickMs();
+        // W5.4: the spinners and marquees move with the loop (curve.loop) while motion is allowed (not reduced, the Grid
+        // enabled); otherwise they show their still picture.
+        const bool loopsMove                         = ! Detail::MotionLandsAtOnce(&host, *this, MotionClass::Loop);
+        const float loopPhase                        = GetShownLoopPhase(host);
+        const float sortGlyphProgress                = GetShownSortGlyphProgress(host); // W5.4: its own wake, no frame request
         bool needsAnimation                          = false;
         const std::optional<size_t> busyHeaderColumn = ResolveHeaderBusyColumn();
         const VisibleColumnSpan visibleColumns       = ComputeVisibleColumnSpan(bodyRect.right);
@@ -5352,12 +5866,11 @@ void Grid::Paint(ControlHost& host) const
             {
                 continue;
             }
-            const GridColumnDesc& column = *columnDesc;
-            const GridSortGlyphVisualState sortGlyphState =
-                ResolveSortGlyphVisualState(theme, columnIndex, reducedMotion ? _sortGlyphTransition.startTickMs : animationTickMs);
-            const bool drawBusyGlyph = busyHeaderColumn && busyHeaderColumn.value() == columnIndex;
-            float titleLeft          = visibleCellRect.left + 8.0f;
-            float titleRight         = visibleCellRect.right - 8.0f;
+            const GridColumnDesc& column                  = *columnDesc;
+            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(theme, columnIndex, sortGlyphProgress);
+            const bool drawBusyGlyph                      = busyHeaderColumn && busyHeaderColumn.value() == columnIndex;
+            float titleLeft                               = visibleCellRect.left + 8.0f;
+            float titleRight                              = visibleCellRect.right - 8.0f;
             if (sortGlyphState.reservesSpace)
             {
                 if (IsRightToLeft())
@@ -5383,7 +5896,7 @@ void Grid::Paint(ControlHost& host) const
                              GetFlowDirection());
             if (drawBusyGlyph)
             {
-                needsAnimation  = ! reducedMotion;
+                needsAnimation  = loopsMove;
                 float busyLeft  = visibleCellRect.left + 8.0f;
                 float busyRight = visibleCellRect.right - 8.0f;
                 if (IsRightToLeft())
@@ -5394,7 +5907,7 @@ void Grid::Paint(ControlHost& host) const
                                                  ? D2D1::RectF(busyLeft, visibleCellRect.top + 2.0f, busyLeft + 14.0f, visibleCellRect.bottom - 2.0f)
                                                  : D2D1::RectF(busyRight - 14.0f, visibleCellRect.top + 2.0f, busyRight, visibleCellRect.bottom - 2.0f);
                 DrawCenteredText(host,
-                                 SpinnerFrameForTick(animationTickMs),
+                                 SpinnerFrameForPhase(loopsMove ? loopPhase : 0.0f),
                                  busyRect,
                                  FontRole::Header,
                                  headerStyle.busyGlyph,
@@ -5402,23 +5915,31 @@ void Grid::Paint(ControlHost& host) const
                                  DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                                  false);
             }
+            // A glyph fading in or out draws an in-between colour: one of the paint's transition brushes (W5.4), never a
+            // keyed brush per frame.
+            const TransitionBrushScope transition(host, sortGlyphState.animating, TransitionBrushScope::NotedColors{});
             if (sortGlyphState.previousAlpha > 0.0f)
             {
-                DrawSortGlyph(
-                    host, visibleCellRect, sortGlyphState.previousDirection, WithOpacity(headerStyle.sortGlyph, sortGlyphState.previousAlpha), IsRightToLeft());
+                const D2D1_COLOR_F shown = WithOpacity(headerStyle.sortGlyph, sortGlyphState.previousAlpha);
+                Detail::NoteMovingColor(shown, headerStyle.sortGlyph);
+                DrawSortGlyph(host, visibleCellRect, sortGlyphState.previousDirection, shown, IsRightToLeft());
             }
             if (sortGlyphState.currentAlpha > 0.0f)
             {
-                DrawSortGlyph(
-                    host, visibleCellRect, sortGlyphState.currentDirection, WithOpacity(headerStyle.sortGlyph, sortGlyphState.currentAlpha), IsRightToLeft());
-            }
-            if (sortGlyphState.animating)
-            {
-                needsAnimation = true;
+                const D2D1_COLOR_F shown = WithOpacity(headerStyle.sortGlyph, sortGlyphState.currentAlpha);
+                Detail::NoteMovingColor(shown, headerStyle.sortGlyph);
+                DrawSortGlyph(host, visibleCellRect, sortGlyphState.currentDirection, shown, IsRightToLeft());
             }
         }
         dc->PopAxisAlignedClip();
         popHeaderClip.release();
+        // The line along the header's bottom is drawn after the column headers, so that no column header's fill (plain, hovered,
+        // pressed, being dragged or resized) covers it: it shows under every column header and beyond the last one.
+        if (auto* brush = headerMissed ? nullptr : host.GetSolidBrush(surfaceStyle.headerBorder))
+        {
+            const float lineY = HairlineEdgeCenterDip(host, headerRect.bottom, -1.0f);
+            dc->DrawLine(D2D1::Point2F(headerRect.left, lineY), D2D1::Point2F(headerRect.right, lineY), brush, HairlineWidthDip(host));
+        }
 
         GridCellDataLoan cellDataLoan(_scratchCellData, _cellDataReleases, lifetime); // W10.1
         GridCellData& cellData = *cellDataLoan;
@@ -5442,18 +5963,140 @@ void Grid::Paint(ControlHost& host) const
             if (wholePaint)
                 _rowState->placeholderRowRects.clear();
         }
+        // W5.4: a row's hover fill (0 no hover, 1 the hover look): the fill moving for its stable id while it moves toward the
+        // row's own hover state, that state otherwise (and always under reduced motion, in rainbow mode, where the hover lands at
+        // once, and on a row that is not Ready). A fill in flight is drawn through the paint's transition brushes. This paint
+        // records the row it lays each moving fill on (its frames repaint that row) and whether it drew it (a selected row draws
+        // its selection), and asks the ticks of a fill it shows again (W3.4).
+        const MotionPolicy policy = Detail::ThemeMotionPolicy(theme);
+        const bool hoverFillsMove = ! Detail::ColorChangesLand(theme) && ! (theme.rainbowMode && ! theme.highContrast) && _motion &&
+                                    std::ranges::any_of(_motion->hover, [](const Detail::AnimatedFloat& fill) noexcept { return ! fill.IsAtRest(); });
+        // A whole paint says afresh which fills it drew; a region paint (a hover change, a fade frame) only adds the rows it drew.
+        bool hoverFillPaintedBefore = false;
+        if (_motion && ! verifierPaint)
+            for (bool& painted : _motion->hoverPainted)
+            {
+                hoverFillPaintedBefore = painted || hoverFillPaintedBefore;
+                if (wholePaint)
+                    painted = false;
+            }
+        const TransitionBrushScope hoverTransition(host, hoverFillsMove, TransitionBrushScope::NotedColors{});
+        const auto hoverFillOf = [&](uint64_t rowId, size_t rowIndex, bool hovered, bool selected) noexcept
+        {
+            const float rest = hovered ? 1.0f : 0.0f;
+            if (! hoverFillsMove)
+                return rest;
+            for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+            {
+                const Detail::AnimatedFloat& fill = _motion->hover[slot];
+                if (fill.IsAtRest() || _motion->hoverRowId[slot] != rowId || fill.Target() != rest)
+                    continue;
+                if (! verifierPaint)
+                {
+                    _motion->hoverRow[slot]     = rowIndex;
+                    _motion->hoverPainted[slot] = ! selected;
+                }
+                return Detail::ShownValue(&host, fill);
+            }
+            return rest;
+        };
+        // W5.4: a row's selection look (0 unselected, 1 selected), as its hover fill: the look moving for its stable id while it
+        // moves toward the row's own selection, that selection otherwise (and always in High Contrast, in rainbow mode, under
+        // reduced motion and on a row that is not Ready). Each row whose look moves notes its colours in a transition brush scope
+        // of its own (TransitionBrushScope's limit is per scope).
+        const bool selectionLooksMove = ! SelectionLooksLand(theme) && _motion &&
+                                        std::ranges::any_of(_motion->selection, [](const Detail::AnimatedFloat& look) noexcept { return ! look.IsAtRest(); });
+        bool selectionPaintedBefore   = false;
+        if (_motion && ! verifierPaint)
+            for (bool& painted : _motion->selectionPainted)
+            {
+                selectionPaintedBefore = painted || selectionPaintedBefore;
+                if (wholePaint)
+                    painted = false;
+            }
+        const auto selectionOf = [&](uint64_t rowId, size_t rowIndex, bool selected) noexcept
+        {
+            const float rest = selected ? 1.0f : 0.0f;
+            if (! selectionLooksMove)
+                return rest;
+            for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
+            {
+                const Detail::AnimatedFloat& look = _motion->selection[slot];
+                if (look.IsAtRest() || _motion->selectionRowId[slot] != rowId || look.Target() != rest)
+                    continue;
+                if (! verifierPaint)
+                {
+                    _motion->selectionRow[slot]     = rowIndex;
+                    _motion->selectionPainted[slot] = true;
+                }
+                return Detail::ShownValue(&host, look);
+            }
+            return rest;
+        };
+        // W5.5: the rows' glide, only with the layout transition on (a Grid with it off reads nothing here). The paint draws each
+        // gliding row at its offset; a whole paint records the Ready rows it draws (the next change's "before") and, the first
+        // after a data change, starts the glide: each row it draws that the record holds at another place starts there. The
+        // frame verifier's paints draw the same and change nothing.
+        if (_layoutTransitionEnabled && wholePaint && ! _rowGlide)
+            static_cast<void>(Detail::EnsureMotionBlock(_rowGlide));
+        Detail::NoteMotionOffsetPaint(Detail::ScrollGlides(_scrollFeel.get()));
+        RowGlide* const rowGlide  = _layoutTransitionEnabled ? _rowGlide.get() : nullptr;
+        bool rowGlideStarts       = false;
+        size_t rowGlideStarted    = 0u;
+        float rowGlideShown       = 1.0f;
+        float rowGlidePixelScale  = 1.0f;
+        const bool rowGlideRecord = rowGlide && wholePaint;
+        if (rowGlide)
+        {
+            RowGlide::Key key = RowGlide::MakeKey(*this, host);
+            uint64_t headers  = 1469598103934665603ull;
+            for (const VisibleBodyItem& item : visibleBodyItems)
+                if (item.kind == VisibleBodyItem::Kind::GroupHeader)
+                    headers = (headers ^ ((static_cast<uint64_t>(item.groupIndex) << 32u) | std::bit_cast<uint32_t>(item.rectDip.top))) * 1099511628211ull;
+            key.groupHeaders   = headers;
+            rowGlidePixelScale = key.pixelScale;
+            if (! verifierPaint)
+            {
+                rowGlide->bodyRect = bodyRect;
+                // A glide drawn under another geometry than its start's lands (a scroll, a resize, a DPI or column change).
+                if (rowGlide->IsGliding() && ! rowGlide->glideKey.SamePlaces(key, true))
+                    rowGlide->Land();
+                if (wholePaint && rowGlide->changePending)
+                {
+                    rowGlide->changePending = false;
+                    rowGlideStarts          = rowGlide->drawnValid && rowGlide->drawnKey.SamePlaces(key, true) &&
+                                              ! Detail::StateChangeLandsAtOnce(&host, *this, MotionClass::Spatial);
+                    // A glide in flight goes on from where its rows are drawn: the record's rest tops plus its offsets now (the
+                    // frame before drew them so, region frames included), read before it lands.
+                    if (rowGlideStarts && rowGlide->IsGliding())
+                        rowGlide->AddShownOffsets(rowGlide->ShownProgress(host), key.pixelScale);
+                    rowGlide->Land();
+                    rowGlide->glideKey = key;
+                }
+                if (wholePaint)
+                {
+                    rowGlide->drawnValid   = false; // until this paint ends: one cut short leaves no record
+                    rowGlide->drawnKey     = key;
+                    rowGlide->nextCount    = 0u;
+                    rowGlide->nextOverflow = false;
+                }
+            }
+            const float frozen = Detail::LayoutGlideFrozenProgress();
+            rowGlideShown      = rowGlideStarts ? (frozen >= 0.0f ? frozen : 0.0f) : rowGlide->ShownProgress(host);
+        }
         dc->PushAxisAlignedClip(bodyRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         auto popBodyClip = wil::scope_exit([dc]() noexcept { dc->PopAxisAlignedClip(); });
         for (const VisibleBodyItem& item : visibleBodyItems)
         {
-            const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
+            D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
             if (! IsNonEmptyRect(visibleItemRect))
             {
                 continue;
             }
             // W10.1 slice E: everything an item draws lies inside visibleItemRect (InvalidateHoverRows), so an item the region
-            // paint's clip misses is skipped before any model call for it.
-            if (regionPaint && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
+            // paint's clip misses is skipped before any model call for it. While rows glide a row may be drawn away from that
+            // rectangle (W5.5): none is skipped.
+            if (regionPaint && ! (rowGlide && rowGlide->IsGliding()) && PaintExtentAccess::MissesClip(host, paintTransform, visibleItemRect))
             {
                 continue;
             }
@@ -5519,6 +6162,7 @@ void Grid::Paint(ControlHost& host) const
                 if (rowState != ModelRowState::Ready)
                 {
                     rows.paintedPending = true;
+                    rows.paintedWaiting = rows.paintedWaiting || rowState == ModelRowState::Pending;
                     rows.pendingLow     = (std::min)(rows.pendingLow, rowIndex);
                     rows.pendingHigh    = (std::max)(rows.pendingHigh, rowIndex);
                 }
@@ -5531,10 +6175,109 @@ void Grid::Paint(ControlHost& host) const
             {
                 return;
             }
-            const D2D1_RECT_F rowRect         = item.rectDip;
-            GridResolvedRowVisuals rowVisuals = ResolveGridRowVisuals(theme, rowStyle, rowIndex, rowSelected, HasFocus(), rowHovered, _visualMode);
-            const bool rowCurrent             = _currentRowId && *_currentRowId == rowId;
-            ResolveGridRowFocus(theme, rowSelected, rowCurrent, HasFocus(), rowCurrent && HasFocus() && host.IsKeyboardFocusVisible(), rowVisuals);
+            D2D1_RECT_F rowRect = item.rectDip;
+            // W5.5: a Ready row's glide offset (a row that is not Ready takes its place at once), and its record.
+            if (rowGlide && rowReady)
+            {
+                float offset = 0.0f;
+                if (rowGlideStarts)
+                {
+                    const std::optional<float> drawnTop = rowGlide->DrawnTop(rowId);
+                    if (drawnTop && *drawnTop != rowRect.top && rowGlideStarted < RowGlide::kRows)
+                    {
+                        rowGlide->moving[rowGlideStarted++] = RowGlide::Place{rowId, *drawnTop - rowRect.top};
+                        offset                              = RowGlide::Offset(*drawnTop - rowRect.top, rowGlideShown, rowGlidePixelScale);
+                    }
+                }
+                else if (rowGlide->IsGliding())
+                {
+                    if (const std::optional<float> start = rowGlide->MovingStart(rowId))
+                        offset = RowGlide::Offset(*start, rowGlideShown, rowGlidePixelScale);
+                }
+                if (rowGlideRecord && ! verifierPaint)
+                {
+                    if (rowGlide->nextCount < RowGlide::kRows)
+                        rowGlide->next[rowGlide->nextCount++] = RowGlide::Place{rowId, rowRect.top};
+                    else
+                        rowGlide->nextOverflow = true;
+                }
+                Detail::NoteMotionOffsetPaint(offset != 0.0f);
+                if (offset != 0.0f)
+                {
+                    rowRect.top += offset;
+                    rowRect.bottom += offset;
+                    visibleItemRect = ClipRectToRect(rowRect, bodyRect);
+                    if (! IsNonEmptyRect(visibleItemRect))
+                        continue;
+                }
+            }
+            // W5.4: the row's selection look in flight (a Ready row only): every colour the selection changes moves from the
+            // row's unselected look to its selected look with the same progress, noted in the row's own transition brush scope.
+            const float rowSelection  = rowReady ? selectionOf(rowId, rowIndex, rowSelected) : (rowSelected ? 1.0f : 0.0f);
+            const bool selectionMoves = rowSelection != (rowSelected ? 1.0f : 0.0f);
+            const TransitionBrushScope selectionTransition(host, selectionMoves, TransitionBrushScope::NotedColors{});
+            // W5.4: only the fill moves with the hover (a selected row shows its selection; the text depends on the hover only
+            // in rainbow mode, where the hover lands at once): the fill between the row's look without and with the hover. The
+            // colours drawn from the fill (a marquee's track, a swatch's border and translucent fill) move with it. While the
+            // selection look moves, the hover fill moves on its unselected end.
+            const float rowHoverFill = rowReady ? hoverFillOf(rowId, rowIndex, rowHovered, rowSelected && ! selectionMoves) : (rowHovered ? 1.0f : 0.0f);
+            const bool rowCurrent    = _currentRowId && *_currentRowId == rowId;
+            // The row's look with the selection `selected`, its fill under the hover fill in flight; `fillMoves` tells whether the
+            // hover moves it and `restFill` is its fill at rest, for the colours drawn from it.
+            const auto lookOf = [&](bool selected, bool& fillMoves, D2D1_COLOR_F& restFill) noexcept
+            {
+                GridResolvedRowVisuals look = ResolveGridRowVisuals(theme, rowStyle, rowIndex, selected, HasFocus(), rowHovered, _visualMode);
+                restFill                    = look.fill;
+                fillMoves                   = ! selected && rowHoverFill != (rowHovered ? 1.0f : 0.0f);
+                if (fillMoves)
+                {
+                    const GridResolvedRowVisuals other = ResolveGridRowVisuals(theme, rowStyle, rowIndex, selected, HasFocus(), ! rowHovered, _visualMode);
+                    const D2D1_COLOR_F& unhovered      = rowHovered ? other.fill : look.fill;
+                    const D2D1_COLOR_F& hovered        = rowHovered ? look.fill : other.fill;
+                    look.fill                          = Detail::MixMotionColor(unhovered, hovered, rowHoverFill);
+                }
+                ResolveGridRowFocus(theme, selected, rowCurrent, HasFocus(), rowCurrent && HasFocus() && host.IsKeyboardFocusVisible(), look);
+                return look;
+            };
+            bool rowFillMoves                 = false;
+            D2D1_COLOR_F restFill             = {}; // the fill at rest, for the colours drawn from it
+            GridResolvedRowVisuals rowVisuals = lookOf(rowSelected, rowFillMoves, restFill);
+            // The row's two looks while its selection look moves (unselected, selected), and whether the hover moves the first.
+            GridResolvedRowVisuals unselectedLook{};
+            GridResolvedRowVisuals selectedLook{};
+            bool unselectedFillMoves = false;
+            if (selectionMoves)
+            {
+                bool otherFillMoves = false;
+                D2D1_COLOR_F otherRestFill{};
+                const GridResolvedRowVisuals other = lookOf(! rowSelected, otherFillMoves, otherRestFill);
+                unselectedLook                     = rowSelected ? other : rowVisuals;
+                selectedLook                       = rowSelected ? rowVisuals : other;
+                unselectedFillMoves                = rowSelected ? otherFillMoves : rowFillMoves;
+                const D2D1_COLOR_F unselectedRest  = rowSelected ? otherRestFill : restFill;
+                rowVisuals.fill        = Detail::MixMotionColor(unselectedLook.fill, selectedLook.fill, rowSelection, unselectedRest, selectedLook.fill);
+                rowVisuals.text        = Detail::MixMotionColor(unselectedLook.text, selectedLook.text, rowSelection);
+                rowVisuals.focus       = Detail::MixMotionColor(Detail::ShownColor(unselectedLook.focus, unselectedLook.showFocus),
+                                                                Detail::ShownColor(selectedLook.focus, selectedLook.showFocus),
+                                                                rowSelection);
+                rowVisuals.showFocus   = unselectedLook.showFocus || selectedLook.showFocus;
+                rowVisuals.usesRainbow = false;
+                rowFillMoves           = false; // the colours drawn from the fill move by the selection's ends (mixLooks)
+            }
+            // A colour drawn from the row's look, between its value on each end: noted when the hover moves the unselected end
+            // (an end in between is no rest colour).
+            const auto mixLooks = [&](const D2D1_COLOR_F& unselected, const D2D1_COLOR_F& selected) noexcept
+            {
+                const D2D1_COLOR_F shown = Detail::MixMotionColor(unselected, selected, rowSelection);
+                if (unselectedFillMoves)
+                    TransitionBrushScope::Note(shown);
+                return shown;
+            };
+            const auto noteFromFill = [&](const D2D1_COLOR_F& shown, const D2D1_COLOR_F& rest) noexcept
+            {
+                if (rowFillMoves)
+                    Detail::NoteMovingColor(shown, rest);
+            };
             const D2D1_COLOR_F rowFill = rowVisuals.fill;
             const D2D1_COLOR_F rowText = rowVisuals.text;
 
@@ -5643,12 +6386,12 @@ void Grid::Paint(ControlHost& host) const
                                 cellRect.bottom - 3.0f);
                 if (cellData.kind == GridCellKind::Spinner)
                 {
-                    const bool cellAnimates = ! reducedMotion;
+                    const bool cellAnimates = loopsMove;
                     if (! verifierPaint)
                         _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
                     needsAnimation = needsAnimation || cellAnimates;
                     std::wstring displayText;
-                    const std::wstring_view frame = SpinnerFrameForTick(animationTickMs);
+                    const std::wstring_view frame = SpinnerFrameForPhase(loopsMove ? loopPhase : 0.0f);
                     if (cellData.text.empty())
                     {
                         displayText.assign(frame);
@@ -5660,34 +6403,48 @@ void Grid::Paint(ControlHost& host) const
                         displayText.append(cellData.text);
                     }
 
-                    DrawCenteredText(host,
-                                     displayText,
-                                     contentRect,
-                                     FontRole::Body,
-                                     ResolveGridBusyColor(theme, rowText, rowSelected),
-                                     cellData.textAlignment,
-                                     DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-                                     false,
-                                     GetFlowDirection());
+                    DrawCenteredText(
+                        host,
+                        displayText,
+                        contentRect,
+                        FontRole::Body,
+                        selectionMoves ? mixLooks(ResolveGridBusyColor(theme, unselectedLook.text, false), ResolveGridBusyColor(theme, selectedLook.text, true))
+                                       : ResolveGridBusyColor(theme, rowText, rowSelected),
+                        cellData.textAlignment,
+                        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                        false,
+                        GetFlowDirection());
                 }
                 else if (cellData.kind == GridCellKind::Marquee)
                 {
-                    const bool cellAnimates = ! reducedMotion && cellData.progress <= 0.0f;
+                    const bool cellAnimates = loopsMove && cellData.progress <= 0.0f;
                     if (! verifierPaint)
+                    {
                         _animatedVisibleCells = _animatedVisibleCells.value_or(false) || cellAnimates;
+                        _marqueeShown         = _marqueeShown || cellAnimates; // a marquee moves every frame (AdvanceLoop)
+                    }
                     needsAnimation              = needsAnimation || cellAnimates;
                     const D2D1_RECT_F trackRect = D2D1::RectF(contentRect.left, contentRect.top + 6.0f, contentRect.right, contentRect.bottom - 6.0f);
                     if (trackRect.right > trackRect.left && trackRect.bottom > trackRect.top)
                     {
-                        const GridProgressVisualStyle progressStyle = ResolveGridProgressVisualStyle(theme, rowFill, rowText, rowSelected);
-                        const D2D1_ROUNDED_RECT trackRounded        = D2D1::RoundedRect(trackRect, 4.0f, 4.0f);
+                        GridProgressVisualStyle progressStyle = ResolveGridProgressVisualStyle(theme, rowFill, rowText, rowSelected);
+                        if (selectionMoves)
+                        {
+                            const GridProgressVisualStyle unselected = ResolveGridProgressVisualStyle(theme, unselectedLook.fill, unselectedLook.text, false);
+                            const GridProgressVisualStyle selected   = ResolveGridProgressVisualStyle(theme, selectedLook.fill, selectedLook.text, true);
+                            progressStyle.track                      = mixLooks(unselected.track, selected.track);
+                            progressStyle.fill                       = mixLooks(unselected.fill, selected.fill);
+                        }
+                        if (rowFillMoves)
+                            noteFromFill(progressStyle.track, ResolveGridProgressVisualStyle(theme, restFill, rowText, rowSelected).track);
+                        const D2D1_ROUNDED_RECT trackRounded = D2D1::RoundedRect(trackRect, 4.0f, 4.0f);
                         if (auto* brush = host.GetSolidBrush(progressStyle.track))
                         {
                             dc->FillRoundedRectangle(&trackRounded, brush);
                         }
 
                         D2D1_RECT_F fillRect = (cellData.progress > 0.0f) ? ComputeProgressFillRect(trackRect, cellData.progress)
-                                                                          : ComputeMarqueeFillRect(trackRect, animationTickMs);
+                                                                          : ComputeMarqueeFillRect(trackRect, loopsMove ? loopPhase : kStillMarqueePhase);
                         if (IsRightToLeft())
                         {
                             const float fillWidth = fillRect.right - fillRect.left;
@@ -5696,6 +6453,7 @@ void Grid::Paint(ControlHost& host) const
                         }
                         if (fillRect.right > fillRect.left)
                         {
+                            Detail::NoteMotionOffsetPaint(cellAnimates && loopPhase != kStillMarqueePhase);
                             const D2D1_ROUNDED_RECT fillRounded = D2D1::RoundedRect(fillRect, 4.0f, 4.0f);
                             if (auto* brush = host.GetSolidBrush(progressStyle.fill))
                             {
@@ -5733,6 +6491,29 @@ void Grid::Paint(ControlHost& host) const
                     if (layout.hasCheckbox || layout.hasSwatch || layout.hasBadge)
                     {
                         cellVisuals = ResolveGridCellVisuals(theme, rowVisuals, rowSelected, rowHovered, cellData);
+                        if (selectionMoves)
+                        {
+                            // W5.4: the checkbox, the swatch and the badge move with the selection look, each colour between
+                            // its look on the unselected row and on the selected one.
+                            const GridResolvedCellVisuals unselected = ResolveGridCellVisuals(theme, unselectedLook, false, rowHovered, cellData);
+                            const GridResolvedCellVisuals selected   = ResolveGridCellVisuals(theme, selectedLook, true, rowHovered, cellData);
+                            if (cellVisuals.checkbox && unselected.checkbox && selected.checkbox)
+                            {
+                                cellVisuals.checkbox->indicatorFill   = mixLooks(unselected.checkbox->indicatorFill, selected.checkbox->indicatorFill);
+                                cellVisuals.checkbox->indicatorBorder = mixLooks(unselected.checkbox->indicatorBorder, selected.checkbox->indicatorBorder);
+                                cellVisuals.checkbox->check           = mixLooks(unselected.checkbox->check, selected.checkbox->check);
+                            }
+                            if (cellVisuals.swatch && unselected.swatch && selected.swatch)
+                            {
+                                cellVisuals.swatch->fill   = mixLooks(unselected.swatch->fill, selected.swatch->fill);
+                                cellVisuals.swatch->border = mixLooks(unselected.swatch->border, selected.swatch->border);
+                            }
+                            if (cellVisuals.badge && unselected.badge && selected.badge)
+                            {
+                                cellVisuals.badge->fill = mixLooks(unselected.badge->fill, selected.badge->fill);
+                                cellVisuals.badge->text = mixLooks(unselected.badge->text, selected.badge->text);
+                            }
+                        }
                     }
                     if (layout.hasCheckbox)
                     {
@@ -5791,7 +6572,9 @@ void Grid::Paint(ControlHost& host) const
                                              cellData.iconText,
                                              layout.iconRect,
                                              ResolveIconTextFontRole(cellData.iconText),
-                                             ResolveListIconColor(theme, rowText, rowSelected),
+                                             selectionMoves ? mixLooks(ResolveListIconColor(theme, unselectedLook.text, false),
+                                                                       ResolveListIconColor(theme, selectedLook.text, true))
+                                                            : ResolveListIconColor(theme, rowText, rowSelected),
                                              DWRITE_TEXT_ALIGNMENT_CENTER,
                                              DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                                              false);
@@ -5803,6 +6586,12 @@ void Grid::Paint(ControlHost& host) const
                         if (cellVisuals.swatch.has_value())
                         {
                             const GridSwatchVisualStyle swatchStyle = cellVisuals.swatch.value();
+                            if (rowFillMoves)
+                            {
+                                const GridSwatchVisualStyle restSwatch = ResolveGridSwatchVisualStyle(theme, restFill, rowText, rowSelected, cellData);
+                                noteFromFill(swatchStyle.fill, restSwatch.fill);
+                                noteFromFill(swatchStyle.border, restSwatch.border);
+                            }
                             DrawRoundedRect(host, layout.swatchRect, swatchStyle.fill, swatchStyle.border, 4.0f);
                         }
                     }
@@ -5881,18 +6670,61 @@ void Grid::Paint(ControlHost& host) const
         }
         dc->PopAxisAlignedClip();
         popBodyClip.release();
+        // W5.5: the record becomes the last paint's rows (more than it holds: none, so the next change lands at once), and the
+        // glide this paint started moves its rows to their places from the paint's instant.
+        if (rowGlide && ! verifierPaint)
+        {
+            const auto byId = [](const RowGlide::Place& a, const RowGlide::Place& b) noexcept { return a.id < b.id; };
+            if (rowGlideRecord)
+            {
+                std::sort(rowGlide->next.begin(), rowGlide->next.begin() + static_cast<std::ptrdiff_t>(rowGlide->nextCount), byId);
+                std::copy_n(rowGlide->next.begin(), rowGlide->nextCount, rowGlide->drawn.begin());
+                rowGlide->drawnCount = rowGlide->nextCount;
+                rowGlide->drawnValid = ! rowGlide->nextOverflow;
+            }
+            if (rowGlideStarted != 0u)
+            {
+                std::sort(rowGlide->moving.begin(), rowGlide->moving.begin() + static_cast<std::ptrdiff_t>(rowGlideStarted), byId);
+                rowGlide->movingCount = rowGlideStarted;
+                rowGlide->progress.Snap(0.0f);
+                rowGlide->progress.Retarget(
+                    1.0f, Detail::MotionToken::SpringSpatial, Detail::AnimationClockUs(host.GetAnimationTickMs()), Detail::HostMotionPolicy(host));
+                RequestMotionTicks(host);
+                if (! guard.IsCurrent())
+                    return;
+            }
+        }
+        // W5.4: a moving hover fill or selection look shown again (its row scrolled back into view or unselected) asks for the
+        // ticks it went without.
+        const auto anyPainted = [](const auto& painted) noexcept { return std::ranges::any_of(painted, [](bool drawn) noexcept { return drawn; }); };
+        if (_motion && ! verifierPaint &&
+            ((! hoverFillPaintedBefore && anyPainted(_motion->hoverPainted)) || (! selectionPaintedBefore && anyPainted(_motion->selectionPainted))))
+        {
+            RequestMotionTicks(host);
+            if (! guard.IsCurrent())
+                return;
+        }
+        // A moving hover fill or selection look this paint does not draw (its row out of view, selected, or another row now) asks
+        // no frames (W3.4) but one tick at its settle, which lands it unseen so that the block goes.
+        if (_motion && ! verifierPaint)
+        {
+            const uint64_t unseenSettleMs = UnseenMotionSettleMs();
+            if (unseenSettleMs != 0u)
+                MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
+        }
 
         if (availability && ! verifierPaint)
         {
             // W10.3: the pending episode starts at the first paint that meets a pending row and ends at the first whole paint
             // that meets none; the placeholders wait for its grace (one tick asked at its end), and show from the whole paint
-            // after it. A region paint draws them once the grace is over, and leaves the episode to the whole paints.
-            if (rows.paintedPending && _rowState->episode == PendingEpisode::None)
+            // after it. A region paint draws them once the grace is over, and leaves the episode to the whole paints. A failed row
+            // has no bar (it draws its text at once): it neither starts nor keeps an episode.
+            if (rows.paintedWaiting && _rowState->episode == PendingEpisode::None)
             {
                 _rowState->episode        = PendingEpisode::Grace;
                 _rowState->episodeStartMs = rows.nowMs;
             }
-            else if (rows.paintedPending && wholePaint && rows.showBars && _rowState->episode != PendingEpisode::Shown)
+            else if (rows.paintedWaiting && wholePaint && rows.showBars && _rowState->episode != PendingEpisode::Shown)
             {
                 // Slice 1b: the instant the bars show is the pulse's origin, so they appear at full opacity; every bar of the
                 // Grid shares its phase, and a bar that shows later in the episode joins in phase.
@@ -5900,7 +6732,7 @@ void Grid::Paint(ControlHost& host) const
                 _rowState->episodeStartMs = rows.nowMs;
                 _rowState->pulseDueMs     = 0u;
             }
-            else if (! rows.paintedPending && wholePaint)
+            else if (! rows.paintedWaiting && wholePaint)
                 _rowState->episode = PendingEpisode::None;
             if (_rowState->episode == PendingEpisode::Grace)
             {
@@ -5910,7 +6742,7 @@ void Grid::Paint(ControlHost& host) const
             // Slice 1b: a shown episode with pulsing bars drawn asks its next pulse step, one tick at the next 50 ms boundary from
             // the origin (never every frame); a step already asked is kept, so a paint between steps moves nothing. None under
             // reduced motion. Unseen, the request is held and wakes nothing (settle 0): the next paint asks again.
-            if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && ! host.GetTheme().reducedMotion)
+            if (_rowState->episode == PendingEpisode::Shown && ! _rowState->placeholderRowRects.empty() && policy.Allows(MotionClass::Loop))
             {
                 if (_rowState->pulseDueMs == 0u)
                     _rowState->pulseDueMs =
@@ -5957,8 +6789,17 @@ void Grid::Paint(ControlHost& host) const
         // (HasAnimatedVisibleCells) only when no paint or tick has found the answer. A scroll of the Grid or of its viewport is a
         // whole paint, which sets the flag afresh, so a region paint can never take an animated cell out of view.
         // W10.1 slice E: a region paint visits only some cells and may skip the header: the loop the last whole paint or tick
-        // found (spinners, busy header, sort glyph) goes on.
-        if (needsAnimation || (regionPaint && ! reducedMotion && (_motionLooping || _animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value())))
+        // found (spinners, busy header) goes on; the sort glyph moves in the motion block, which asks its own wakes (W5.4).
+        // W5.4: the loop of the spinners and marquees runs in the motion block and asks its own wakes (AdvanceLoop): a loop that
+        // should run and has not started asks for the Tick that starts it.
+        const bool loopShown = needsAnimation || (regionPaint && loopsMove && (_animatedVisibleCells.value_or(false) || busyHeaderColumn.has_value()));
+        if (wholePaint && ! loopShown && _motion && ! _motion->loop.IsAtRest())
+        {
+            // Nothing in view shows the loop any more (the busy header cleared, the cells changed or scrolled away): the next
+            // tick stops it, whatever its next step's deadline.
+            MotionScheduleAccess::RequestOnce(host, *this);
+        }
+        else if (loopShown && (! _motion || _motion->loop.IsAtRest()))
         {
             // Spinners and busy headers loop (W3.4): an unseen Grid asks for no frames; the frame that shows it catches up.
             MotionScheduleAccess::Request(host, *this, kMotionLoop);
@@ -5988,12 +6829,17 @@ void Grid::Paint(ControlHost& host) const
             const bool verticalThumbHovered = _verticalScrollbarHotPart == ScrollbarHotPart::Thumb;
             const ScrollbarAnimationTargets verticalTargets =
                 ResolveScrollbarAnimationTargets(verticalTrackHovered, verticalThumbHovered, _pointerGesture.IsVerticalThumbDrag());
+            // W5.4: the hot strengths in flight in the motion block, their targets at rest.
             const ResolvedScrollbarVisuals visuals =
                 ResolveScrollbarVisuals(theme,
                                         verticalTargets,
-                                        theme.reducedMotion ? verticalTargets.track : _verticalScrollbarAnimation.trackProgress,
-                                        theme.reducedMotion ? verticalTargets.thumb : _verticalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, verticalScrollbar, insideBorder(GetVerticalThumbRect()), visuals);
+                                        ShownScrollbarHot(&host, _motion ? &_motion->verticalTrackHot : nullptr, verticalTargets.track),
+                                        ShownScrollbarHot(&host, _motion ? &_motion->verticalThumbHot : nullptr, verticalTargets.thumb));
+            PaintScrollbar(host,
+                           verticalScrollbar,
+                           insideBorder(GetVerticalThumbRect()),
+                           visuals,
+                           ResolveScrollbarVisuals(theme, verticalTargets, verticalTargets.track, verticalTargets.thumb));
         }
         const D2D1_RECT_F horizontalScrollbar = GetHorizontalScrollbarRect();
         if (! guard.IsCurrent())
@@ -6009,9 +6855,13 @@ void Grid::Paint(ControlHost& host) const
             const ResolvedScrollbarVisuals visuals =
                 ResolveScrollbarVisuals(theme,
                                         horizontalTargets,
-                                        theme.reducedMotion ? horizontalTargets.track : _horizontalScrollbarAnimation.trackProgress,
-                                        theme.reducedMotion ? horizontalTargets.thumb : _horizontalScrollbarAnimation.thumbProgress);
-            PaintScrollbar(host, horizontalScrollbar, insideBorder(GetHorizontalThumbRect()), visuals);
+                                        ShownScrollbarHot(&host, _motion ? &_motion->horizontalTrackHot : nullptr, horizontalTargets.track),
+                                        ShownScrollbarHot(&host, _motion ? &_motion->horizontalThumbHot : nullptr, horizontalTargets.thumb));
+            PaintScrollbar(host,
+                           horizontalScrollbar,
+                           insideBorder(GetHorizontalThumbRect()),
+                           visuals,
+                           ResolveScrollbarVisuals(theme, horizontalTargets, horizontalTargets.track, horizontalTargets.thumb));
         }
     }
     catch (const std::bad_alloc&)
@@ -6128,6 +6978,38 @@ std::optional<size_t> Grid::DebugGetHoveredRow() const noexcept
     return _hoveredRow;
 }
 
+size_t Grid::DebugGetFadingHoverRowCount() const noexcept
+{
+    if (! _motion)
+        return 0u;
+    return static_cast<size_t>(std::ranges::count_if(_motion->hover, [](const Detail::AnimatedFloat& fill) noexcept { return ! fill.IsAtRest(); }));
+}
+
+std::optional<float> Grid::DebugGetHoverFillProgress(uint64_t rowId) const noexcept
+{
+    if (_motion)
+        for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+            if (! _motion->hover[slot].IsAtRest() && _motion->hoverRowId[slot] == rowId)
+                return Detail::ShownValue(GetHost(), _motion->hover[slot]);
+    return std::nullopt;
+}
+
+size_t Grid::DebugGetFadingSelectionRowCount() const noexcept
+{
+    if (! _motion)
+        return 0u;
+    return static_cast<size_t>(std::ranges::count_if(_motion->selection, [](const Detail::AnimatedFloat& look) noexcept { return ! look.IsAtRest(); }));
+}
+
+std::optional<float> Grid::DebugGetSelectionProgress(uint64_t rowId) const noexcept
+{
+    if (_motion)
+        for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
+            if (! _motion->selection[slot].IsAtRest() && _motion->selectionRowId[slot] == rowId)
+                return Detail::ShownValue(GetHost(), _motion->selection[slot]);
+    return std::nullopt;
+}
+
 void Grid::DebugSetVerticalScrollOffset(double verticalScrollDip) noexcept
 {
     // A pixel offset, kept as given (no row normalization), so tests can place a far row exactly.
@@ -6176,10 +7058,10 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
         else
         {
             _rowState->pulseDueMs = 0u;
-            if (_rowState->episode == PendingEpisode::Shown && ! host.GetTheme().reducedMotion)
+            if (_rowState->episode == PendingEpisode::Shown && Detail::HostMotionPolicy(host).Allows(MotionClass::Loop))
                 for (const D2D1_RECT_F& rect : _rowState->placeholderRowRects)
                 {
-                    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+                    const AttestedInvalidation declared(&host);
                     PaintExtentAccess::InvalidateInk(host, *this, rect);
                 }
         }
@@ -6188,17 +7070,29 @@ void Grid::AdvanceRowAvailability(ControlHost& host, uint64_t nowTickMs)
 
 void Grid::StateMotion(const ControlHost& host, bool& loop, uint64_t& settleTickMs) const noexcept
 {
-    // What the last Tick found looping (spinners, busy headers, the sort glyph), and the scrollbar transitions' settle time.
-    loop         = _motionLooping && ! host.GetTheme().reducedMotion;
+    // The motion block's fields (W5.4: the sort glyph and the scrollbars' hot colour, and the loop of the spinners, busy
+    // header and marquees while it runs), and the scroll motion's settle time.
+    loop         = false;
     settleTickMs = 0u;
-    if (host.GetTheme().reducedMotion)
+    if (_motion)
+        _motion->ApplyShared([&](const auto&... fields) noexcept { Detail::StateAnimatedMotion(loop, settleTickMs, fields...); });
+    // W5.4: the hover fills (spring.micro) the last paint drew moving, outside rainbow mode (where the hover lands at once).
+    if (_motion && ! Detail::ColorsNeverMix(host.GetTheme()) && ! (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast))
+        for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+            if (_motion->hoverPainted[slot])
+                Detail::StateAnimatedMotion(loop, settleTickMs, _motion->hover[slot]);
+    // The selection looks the last paint drew moving, where they move (not in High Contrast or rainbow mode).
+    if (_motion && ! SelectionLooksLand(host.GetTheme()))
+        for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
+            if (_motion->selectionPainted[slot])
+                Detail::StateAnimatedMotion(loop, settleTickMs, _motion->selection[slot]);
+    // W5.5: the rows' glide (spring.spatial) while rows glide.
+    if (_rowGlide && _rowGlide->IsGliding())
+        Detail::StateAnimatedMotion(loop, settleTickMs, _rowGlide->progress);
+    if (! Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial))
         return;
     if (_scrollFeel && _scrollFeel->vertical.IsMoving())
         settleTickMs = (std::max)(settleTickMs, (_scrollFeel->vertical.SettleUs() + 999u) / 1'000u);
-    if (_verticalScrollbarAnimation.active)
-        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _verticalScrollbarAnimation));
-    if (_horizontalScrollbarAnimation.active)
-        settleTickMs = (std::max)(settleTickMs, ScrollbarAnimationSettleTickMs(host, _horizontalScrollbarAnimation));
 }
 
 bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
@@ -6214,7 +7108,7 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent() || ! _scrollFeel)
             return false;
         const uint64_t nowUs = nowTickMs * 1'000u;
-        _scrollFeel->vertical.Advance(nowUs, MotionPolicy{host.GetTheme().reducedMotion});
+        _scrollFeel->vertical.Advance(nowUs, Detail::HostMotionPolicy(host));
         ApplyScrollMotion(host, nowUs);
         if (! guard.IsCurrent())
             return false;
@@ -6228,41 +7122,151 @@ bool Grid::Tick(ControlHost& host, uint64_t nowTickMs)
         if (! guard.IsCurrent())
             return false;
     }
-    if (host.GetTheme().reducedMotion)
+    // W5.4: the motion block's transitions (the sort glyph, the scrollbars' hot colour) advance in one call, which repaints the
+    // Grid on a frame where one moves and asks their next wake; under reduced motion they land.
+    bool fieldsMoving = false;
+    if (_motion)
     {
-        return false;
+        // The hot colours; the sort glyph's cross-fade is a picture's.
+        Detail::LandColorsThatNeverMix(
+            host.GetTheme(), _motion->verticalTrackHot, _motion->verticalThumbHot, _motion->horizontalTrackHot, _motion->horizontalThumbHot);
+        fieldsMoving = _motion->ApplyTransitions([&](auto&... fields) noexcept { return Detail::AdvanceAnimated(*this, host, nowTickMs, fields...); });
+        if (! guard.IsCurrent())
+            return false;
     }
+    // W5.4: the hover fills advance (they land at once under reduced motion, in High Contrast or in rainbow mode). A fill the last paint drew
+    // repaints its row alone on each frame it moves and once more at its landing, then asks nothing.
+    // The selection looks advance the same way (they land at once under reduced motion, in High Contrast and in rainbow mode).
+    std::array<size_t, Motion::kHoverSlots + Motion::kSelectionSlots> hoverRows{};
+    size_t hoverRowCount = 0u;
+    bool hoverFading     = false;
+    if (_motion)
+    {
+        const uint64_t nowUs      = Detail::AnimationClockUs(nowTickMs);
+        const MotionPolicy policy = Detail::HostMotionPolicy(host);
+        const bool hoverLands     = Detail::ColorChangesLand(host.GetTheme()) || (host.GetTheme().rainbowMode && ! host.GetTheme().highContrast);
+        const bool selectionLands = SelectionLooksLand(host.GetTheme());
+        const auto advance        = [&](Detail::AnimatedFloat& field, bool lands, bool& painted, size_t row) noexcept
+        {
+            if (field.IsAtRest())
+                return;
+            if (lands || field.StartsAfter(nowUs))
+                field.Land();
+            else
+                static_cast<void>(field.Advance(nowUs, policy));
+            if (painted)
+            {
+                hoverRows[hoverRowCount++] = row;
+                hoverFading                = hoverFading || ! field.IsAtRest();
+            }
+            if (field.IsAtRest())
+                painted = false;
+        };
+        for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+            advance(_motion->hover[slot], hoverLands, _motion->hoverPainted[slot], _motion->hoverRow[slot]);
+        for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
+            advance(_motion->selection[slot], selectionLands, _motion->selectionPainted[slot], _motion->selectionRow[slot]);
+    }
+    // A fill or a look the last paint did not draw (its row out of view, selected or moved away) asks one tick at its settle,
+    // which lands it unseen and lets the block go; a frame asked for a drawn one ticks it before that.
+    const uint64_t unseenSettleMs = hoverFading ? 0u : UnseenMotionSettleMs();
+    if (unseenSettleMs != 0u)
+        MotionScheduleAccess::RequestAt(host, *this, unseenSettleMs, false, unseenSettleMs);
+    for (size_t at = 0u; at < hoverRowCount; ++at)
+    {
+        InvalidateHoverRows(host, hoverRows[at], std::nullopt);
+        if (! guard.IsCurrent())
+            return false;
+    }
+    // W5.4: the loop runs while a spinner, the busy header or an indeterminate marquee shows and motion is allowed (not reduced,
+    // the Grid enabled, on its host); the cells in view come from the last whole paint, or from the model when unknown.
+    bool loopShown    = false;
+    bool marqueeShown = false;
+    if (! Detail::MotionLandsAtOnce(GetHost(), *this, MotionClass::Loop))
+    {
+        const bool known                = _animatedVisibleCells.has_value();
+        const bool animatedVisibleCells = known ? *_animatedVisibleCells : HasAnimatedVisibleCells();
+        if (! guard.IsCurrent())
+        {
+            return false;
+        }
+        _animatedVisibleCells = animatedVisibleCells;
+        if (! known)
+            _marqueeShown = animatedVisibleCells; // which kind is not known: frames, until a whole paint tells
+        const bool headerBusy = ResolveHeaderBusyColumn().has_value();
+        if (! guard.IsCurrent())
+        {
+            return false;
+        }
+        loopShown    = headerBusy || animatedVisibleCells;
+        marqueeShown = animatedVisibleCells && _marqueeShown;
+    }
+    const bool loopFrames = AdvanceLoop(host, nowTickMs, loopShown, marqueeShown);
+    if (! guard.IsCurrent())
+        return false;
+    // W5.5: the rows' glide repaints the body on each frame it moves and once more at its landing.
+    const bool rowsGliding = AdvanceRowGlide(host, nowTickMs);
+    if (! guard.IsCurrent()) // its repaint can run the application's code on an embedded host
+        return false;
+    // Once every field rests the block goes.
+    static_cast<void>(Detail::ReleaseMotionAtRest(*this, _motion));
+    return scrollMoving || fieldsMoving || loopFrames || hoverFading || rowsGliding;
+}
 
-    const bool verticalScrollbarAnimating   = AdvanceScrollbarAnimation(host, _verticalScrollbarAnimation, nowTickMs);
-    const bool horizontalScrollbarAnimating = AdvanceScrollbarAnimation(host, _horizontalScrollbarAnimation, nowTickMs);
-    const bool animatedVisibleCells         = _animatedVisibleCells.has_value() ? *_animatedVisibleCells : HasAnimatedVisibleCells();
-    if (! guard.IsCurrent())
+bool Grid::AdvanceLoop(ControlHost& host, uint64_t nowTickMs, bool shown, bool frames) noexcept
+{
+    // W5.4: the loop of the spinners, the busy header and the indeterminate marquees is one animated scalar under curve.loop, 0
+    // to 1 repeated on the host's clock from the instant it starts. Nothing shows it: it stops, at rest (the next start begins
+    // at phase 0). A marquee in view moves every frame: the Grid repaints and asks the next frame. Spinners alone change only
+    // at their steps: the Grid repaints when the step changes and asks one tick at the next step, never a frame between.
+    const bool running = _motion && ! _motion->loop.IsAtRest();
+    if (! shown)
     {
+        if (running)
+            static_cast<void>(Detail::MoveAnimated(*this, _motion->loop, 0.0f, Detail::MotionToken::CurveLoop, true, Affects::None));
         return false;
     }
-    _animatedVisibleCells         = animatedVisibleCells;
-    const bool sortGlyphAnimating = _sortGlyphTransition.active && ComputeSortGlyphTransitionProgress(nowTickMs) < 1.0f;
-    const bool headerBusy         = ResolveHeaderBusyColumn().has_value();
-    if (! guard.IsCurrent())
+    const uint64_t nowUs = Detail::AnimationClockUs(nowTickMs);
+    Motion& motion       = EnsureMotion();
+    if (! running || motion.loop.StartsAfter(nowUs))
     {
-        return false;
+        // Started here, in a Tick, with no wake of its own (this Tick asks it below) and no repaint (phase 0 is the picture of a
+        // loop at rest). A clock that went back behind its start starts it again.
+        motion.loop.Snap(0.0f);
+        motion.loop.Retarget(1.0f, Detail::MotionToken::CurveLoop, nowUs, Detail::HostMotionPolicy(host));
+        Detail::NoteMotion(*this, &motion.loop, &motion.loop, Detail::MotionToken::CurveLoop, nowUs, motion.loop.IsAtRest(), Detail::MotionFieldKind::Scalar);
+        motion.loopStep = 0u;
+        if (motion.loop.IsAtRest())
+            return false;
     }
-    const bool ticking   = headerBusy || animatedVisibleCells || sortGlyphAnimating || verticalScrollbarAnimating || horizontalScrollbarAnimating;
-    const bool needsTick = ticking || scrollMoving;
-    // Spinners, busy headers and the sort glyph loop; the scrollbars are transitions (StateMotion, W3.4).
-    _motionLooping = headerBusy || animatedVisibleCells || sortGlyphAnimating;
-    // Spinners, busy headers, the sort glyph and scrollbar transitions paint from the tick time. A sort glyph that
-    // settles on this tick still needs its final frame, and this is the last tick the host issues for it.
-    if (ticking || _sortGlyphTransition.active)
+    static_cast<void>(motion.loop.Advance(nowUs, Detail::HostMotionPolicy(host)));
+    if (frames)
     {
         Invalidate(host);
+        return true;
     }
-    if (! sortGlyphAnimating)
+    const uint64_t stepUs    = (std::max)(uint64_t{1u}, uint64_t{Detail::GetMotionSpec(Detail::MotionToken::CurveLoop).durationUs} / kSpinnerStepsPerLoop);
+    const uint64_t startUs   = motion.loop.Motion().StartUs();
+    const uint64_t elapsedUs = nowUs > startUs ? nowUs - startUs : 0u;
+    const uint64_t step      = elapsedUs / stepUs;
+    const uint64_t dueUs     = startUs + (step + 1u) * stepUs;
+    MotionScheduleAccess::RequestAt(host, *this, (dueUs + 999u) / 1'000u, true, 0u);
+    // The repaint last: an embedded host's invalidation can run the application's code.
+    if (step % kSpinnerStepsPerLoop != motion.loopStep)
     {
-        // A settled glyph paints like the resting sort column, so ticks other animations drive stop repainting it.
-        _sortGlyphTransition.active = false;
+        motion.loopStep = step % kSpinnerStepsPerLoop;
+        Invalidate(host);
     }
-    return needsTick;
+    return false;
+}
+
+float Grid::GetShownLoopPhase(const ControlHost& host) const noexcept
+{
+    // The loop's phase on the host's clock (W5.4), whole loops dropped; 0 at rest.
+    if (! _motion || _motion->loop.IsAtRest())
+        return 0.0f;
+    const float value = Detail::ShownValue(&host, _motion->loop);
+    return value - std::floor(value);
 }
 
 bool Grid::HasAnimatedVisibleCells() const
@@ -6370,22 +7374,19 @@ bool Grid::HasAnimatedVisibleCells() const
     }
 }
 
-float Grid::ComputeSortGlyphTransitionProgress(uint64_t nowTickMs) const noexcept
+float Grid::GetShownSortGlyphProgress(const ControlHost& host) const noexcept
 {
-    if (! _sortGlyphTransition.active)
-    {
+    if (! _motion || _motion->sortGlyph.IsAtRest())
         return 1.0f;
-    }
-
-    const uint64_t elapsedMs = ElapsedTickMs(_sortGlyphTransition.startTickMs, nowTickMs);
-    return std::clamp(static_cast<float>(elapsedMs) / static_cast<float>(kSortGlyphTransitionDurationMs), 0.0f, 1.0f);
+    return Detail::ClampProgress(Detail::ShownValue(&host, _motion->sortGlyph));
 }
 
-GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, uint64_t nowTickMs) const noexcept
+GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& theme, size_t columnIndex, float progress) const noexcept
 {
     GridSortGlyphVisualState state{};
     const bool currentColumnMatches = _sortSpec.direction != SortDirection::None && _sortSpec.columnIndex == columnIndex;
-    const float progress            = (_sortGlyphTransition.active && ! theme.reducedMotion) ? ComputeSortGlyphTransitionProgress(nowTickMs) : 1.0f;
+    if (! _motion || ! Detail::ThemeMotionPolicy(theme).Allows(MotionClass::Fade))
+        progress = 1.0f;
     if (progress >= 1.0f)
     {
         // A settled or suppressed transition paints, and reserves title space, exactly like the resting sort column.
@@ -6398,18 +7399,21 @@ GridSortGlyphVisualState Grid::ResolveSortGlyphVisualState(const ThemePalette& t
         return state;
     }
 
-    const bool previousColumnMatches = _sortGlyphTransition.from.direction != SortDirection::None && _sortGlyphTransition.from.columnIndex == columnIndex;
-    const bool targetColumnMatches   = _sortGlyphTransition.to.direction != SortDirection::None && _sortGlyphTransition.to.columnIndex == columnIndex;
+    progress                         = Detail::ClampProgress(progress);
+    const GridSortSpec& from         = _motion->sortFrom;
+    const GridSortSpec& to           = _motion->sortTo;
+    const bool previousColumnMatches = from.direction != SortDirection::None && from.columnIndex == columnIndex;
+    const bool targetColumnMatches   = to.direction != SortDirection::None && to.columnIndex == columnIndex;
     state.reservesSpace              = previousColumnMatches || targetColumnMatches;
     state.animating                  = true;
     if (previousColumnMatches)
     {
-        state.previousDirection = _sortGlyphTransition.from.direction;
+        state.previousDirection = from.direction;
         state.previousAlpha     = 1.0f - progress;
     }
     if (targetColumnMatches)
     {
-        state.currentDirection = _sortGlyphTransition.to.direction;
+        state.currentDirection = to.direction;
         state.currentAlpha     = progress;
     }
     return state;
@@ -6464,20 +7468,38 @@ bool Grid::UpdateScrollbarHotState(const HitInfo& hit) noexcept
     return _verticalScrollbarHotPart != previousVerticalHotPart || _horizontalScrollbarHotPart != previousHorizontalHotPart;
 }
 
-void Grid::SyncScrollbarAnimation(ControlHost& host) noexcept
+void Grid::SyncScrollbarAnimation(ControlHost& /*host*/) noexcept
 {
-    UpdateScrollbarAnimation(host,
-                             *this,
-                             _verticalScrollbarAnimation,
-                             _verticalScrollbarHotPart == ScrollbarHotPart::Track,
-                             _verticalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _pointerGesture.IsVerticalThumbDrag());
-    UpdateScrollbarAnimation(host,
-                             *this,
-                             _horizontalScrollbarAnimation,
-                             _horizontalScrollbarHotPart == ScrollbarHotPart::Track,
-                             _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb,
-                             _pointerGesture.IsHorizontalThumbDrag());
+    // W5.4: each scrollbar's hot strengths move from the targets the last change left to the new ones under spring.micro, in
+    // the motion block (one start per field whose target changed). With no host, before the first paint, disabled, hidden or
+    // under reduced motion they land at once (one landing per such field, no tick). The caller repaints the scrollbar.
+    const ScrollbarAnimationTargets vertical = ResolveScrollbarAnimationTargets(
+        _verticalScrollbarHotPart == ScrollbarHotPart::Track, _verticalScrollbarHotPart == ScrollbarHotPart::Thumb, _pointerGesture.IsVerticalThumbDrag());
+    const ScrollbarAnimationTargets horizontal = ResolveScrollbarAnimationTargets(_horizontalScrollbarHotPart == ScrollbarHotPart::Track,
+                                                                                  _horizontalScrollbarHotPart == ScrollbarHotPart::Thumb,
+                                                                                  _pointerGesture.IsHorizontalThumbDrag());
+    const ScrollbarAnimationTargets verticalFrom{_verticalScrollbarHotRest.track, _verticalScrollbarHotRest.thumb};
+    const ScrollbarAnimationTargets horizontalFrom{_horizontalScrollbarHotRest.track, _horizontalScrollbarHotRest.thumb};
+    const bool verticalChanged   = ! SameScrollbarTargets(verticalFrom, vertical);
+    const bool horizontalChanged = ! SameScrollbarTargets(horizontalFrom, horizontal);
+    if (! verticalChanged && ! horizontalChanged)
+        return;
+    _verticalScrollbarHotRest   = {vertical.track, vertical.thumb};
+    _horizontalScrollbarHotRest = {horizontal.track, horizontal.thumb};
+    const bool land             = Detail::ColorChangeLandsAtOnce(GetHost(), *this);
+    if (land && ! _motion)
+    {
+        NoteScrollbarHotLandings(*this, verticalFrom, vertical);
+        NoteScrollbarHotLandings(*this, horizontalFrom, horizontal);
+        return;
+    }
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    Motion& motion                    = EnsureMotion();
+    if (verticalChanged && ! MoveScrollbarHot(*this, motion.verticalTrackHot, motion.verticalThumbHot, verticalFrom, vertical, land))
+        return;
+    if (horizontalChanged && ! MoveScrollbarHot(*this, motion.horizontalTrackHot, motion.horizontalThumbHot, horizontalFrom, horizontal, land))
+        return;
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
 }
 
 GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,
@@ -6592,7 +7614,7 @@ GridCellLayoutMetrics Grid::ComputeCellLayoutMetrics(const ControlHost& host,
     return metrics;
 }
 
-bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*/)
+bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
     if (ContinueScrollPan(host, point))
@@ -6600,7 +7622,15 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
         return true;
     }
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
-    const IGridModel* const model     = _model;
+    // The application released the host's capture, which tells the Grid nothing, and the left release went elsewhere: the gesture
+    // ends as a lost capture ends it, and this move is an ordinary one.
+    if (_pointerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u && ! ControlCaptureAccess::CaptureCarriesGestureOf(host, *this))
+    {
+        OnCaptureLost(host);
+        if (lifetime.expired() || GetHost() != &host)
+            return true;
+    }
+    const IGridModel* const model = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
     if (_pointerGesture.IsColumnResize())
     {
@@ -6832,7 +7862,7 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
             const GridColumnDesc& column     = *cachedColumn;
             const D2D1_RECT_F headerBounds   = D2D1::RectF(GetBounds().left, GetBounds().top, contentRect.right, GetBounds().top + _headerHeightDip);
             const D2D1_RECT_F headerClipRect = ClipRectToRect(hit.rectDip, headerBounds);
-            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, host.GetAnimationTickMs());
+            const GridSortGlyphVisualState sortGlyphState = ResolveSortGlyphVisualState(host.GetTheme(), hit.columnIndex, GetShownSortGlyphProgress(host));
             float titleRight                              = headerClipRect.right - 8.0f;
             if (sortGlyphState.reservesSpace)
             {
@@ -6855,6 +7885,35 @@ bool Grid::OnMouseMove(ControlHost& host, D2D1_POINT_2F point, UINT /*modifiers*
     if (! guard.IsCurrent())
     {
         return hit.zone != HitZone::None;
+    }
+    if (_hoveredRow != previousHoveredRow)
+    {
+        // W5.4: the row that lost the hover fades its fill out, the row that gained it fades it in, each known by its stable id
+        // (GetStableRowId, which reads no cell). The row entered fades only when it is Ready and its hovered cell resolved; the
+        // row left is the one whose fill fades in, else one read of its id when it is not pending. A row otherwise shows its new
+        // state at once, and the move asks the model for no cell more than before.
+        const bool land = HoverFillLandsAtOnce(host);
+        std::optional<uint64_t> enteredId;
+        if (! land && _hoveredRow && ! pendingHit && ! columnUnresolved && model)
+        {
+            enteredId = model->GetStableRowId(static_cast<size_t>(*_hoveredRow));
+            if (! guard.IsCurrent())
+                return hit.zone != HitZone::None;
+        }
+        std::optional<uint64_t> leftId = land || ! previousHoveredRow ? std::nullopt : FadingInHoverRowId();
+        if (! land && previousHoveredRow && ! leftId && model)
+        {
+            const bool leftPending = IsRowContentPending(static_cast<size_t>(*previousHoveredRow));
+            if (! guard.IsCurrent())
+                return hit.zone != HitZone::None;
+            if (! leftPending && *previousHoveredRow < model->GetRowCount())
+                leftId = model->GetStableRowId(static_cast<size_t>(*previousHoveredRow));
+            if (! guard.IsCurrent())
+                return hit.zone != HitZone::None;
+        }
+        MoveHoverFill(host, previousHoveredRow, leftId, _hoveredRow, enteredId, land);
+        if (! guard.IsCurrent())
+            return hit.zone != HitZone::None;
     }
     // W10.1 slice E: the body draws the hovered row (its fill, its checkbox cells) and nothing of the hovered column; the header
     // draws a hovered column only while no row is hovered. A change of the hovered row or cell alone repaints the row left and
@@ -6891,7 +7950,17 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
         return;
     // Each row as Paint clips it to the body: its fill, separator, checkbox cells and focus ring all lie inside that rectangle
     // (the fill snapped to device pixels, which the region snaps outward to). A row out of view repaints nothing.
-    const AttestedInvalidation reported(&host, ReportsOwnAccessibilityChanges(*this));
+    // W5.4: every repaint here is drawn only (a hover fill, a fade frame, a landing; a selection change was published when it
+    // happened), so it is declared for an exact Grid, one attestation to each invalidation; a derived class may draw what UI
+    // Automation reads in its own paint (ReportsOwnAccessibilityChanges does not list the Grid).
+    const bool declaresRepaint = typeid(*this) == typeid(Grid) || ReportsOwnAccessibilityChanges(*this);
+    // W5.5: while rows glide a row is drawn away from its place: the body repaints (each glide frame repaints it anyway).
+    if (_rowGlide && _rowGlide->IsGliding())
+    {
+        const AttestedInvalidation reported(&host, declaresRepaint);
+        PaintExtentAccess::InvalidateInk(host, *this, bodyRect);
+        return;
+    }
     VisitVisibleBodyItems(groups,
                           bodyRect,
                           rowCount,
@@ -6901,16 +7970,382 @@ void Grid::InvalidateHoverRows(ControlHost& host, std::optional<uint64_t> previo
             return true;
         const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
         if (IsNonEmptyRect(visibleItemRect))
+        {
+            const AttestedInvalidation reported(&host, declaresRepaint);
             PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
+        }
+        return guard.IsCurrent(); // the repaint request may have let the application destroy the Grid
+    });
+}
+
+// W5.4: a hover change lands at once (no fade) as any state change of a Grid that moves nothing does (reduced motion, before the
+// first paint, no host, disabled or hidden) and in High Contrast (Detail::ColorChangeLandsAtOnce), in rainbow mode (a rainbow row's text follows its fill) and
+// while the host resets its interaction state (which asks the model nothing, so no row is read for its id).
+bool Grid::HoverFillLandsAtOnce(const ControlHost& host) const noexcept
+{
+    const ThemePalette& theme = host.GetTheme();
+    return Detail::ColorChangeLandsAtOnce(&host, *this) || (theme.rainbowMode && ! theme.highContrast) ||
+           ControlModelQueryAccess::IsResettingInteractionState(host);
+}
+
+// The stable id of the row whose hover fill fades in (the hovered row's), if one does: the row losing the hover needs no read.
+std::optional<uint64_t> Grid::FadingInHoverRowId() const noexcept
+{
+    if (_motion)
+        for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+            if (! _motion->hover[slot].IsAtRest() && _motion->hover[slot].Target() == 1.0f)
+                return _motion->hoverRowId[slot];
+    return std::nullopt;
+}
+
+void Grid::RequestMotionTicks(ControlHost& host) const noexcept
+{
+    bool loop             = false;
+    uint64_t settleTickMs = 0u;
+    StateMotion(host, loop, settleTickMs);
+    MotionScheduleAccess::Request(host, *this, (std::max)(settleTickMs, host.GetAnimationTickMs()));
+}
+
+// W5.4: the row that lost the hover fades its fill out and the row that gained it fades it in, each a progress under spring.micro
+// in a slot with its stable id: the id's own slot while it moves (a returning row continues from the fill it shows, with its
+// velocity), else a free one starting from the state before, else the slot nearest its landing, landed first (its row repaints
+// once at its end), so the block never grows. A row whose id is unknown (pending, its cell unresolved, its read failed) shows its
+// new state at once. `land`: every fill shows its state now, one landing per row whose hover changed.
+void Grid::MoveHoverFill(ControlHost& host,
+                         std::optional<uint64_t> previousRow,
+                         std::optional<uint64_t> previousId,
+                         std::optional<uint64_t> row,
+                         std::optional<uint64_t> id,
+                         bool land)
+{
+    if (land)
+    {
+        // While the host resets its interaction state it repaints the whole Grid, and the rows are not visited (no model call).
+        LandHoverFills(ControlModelQueryAccess::IsResettingInteractionState(host) ? nullptr : &host, false);
+        for (const std::optional<uint64_t>& changed : {previousRow, row})
+            if (changed)
+                Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+        return;
+    }
+    const uint64_t nowUs      = Detail::AnimationClockUs(host.GetAnimationTickMs());
+    const MotionPolicy policy = Detail::HostMotionPolicy(host);
+    Motion& motion            = EnsureMotion();
+    std::array<std::optional<uint64_t>, 2u> landedRows{};
+    const auto fade = [&](std::optional<uint64_t> visibleRow, std::optional<uint64_t> rowId, float target, std::optional<uint64_t>& landedRow) noexcept
+    {
+        if (! visibleRow)
+            return;
+        if (! rowId)
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            return;
+        }
+        size_t slot = Motion::kHoverSlots;
+        for (size_t index = 0u; index < Motion::kHoverSlots && slot == Motion::kHoverSlots; ++index)
+            if (! motion.hover[index].IsAtRest() && motion.hoverRowId[index] == *rowId)
+                slot = index;
+        for (size_t index = 0u; index < Motion::kHoverSlots && slot == Motion::kHoverSlots; ++index)
+            if (motion.hover[index].IsAtRest())
+                slot = index;
+        if (slot == Motion::kHoverSlots)
+        {
+            slot = 0u;
+            for (size_t index = 1u; index < Motion::kHoverSlots; ++index)
+                if (motion.hover[index].SettleUs() < motion.hover[slot].SettleUs())
+                    slot = index;
+            if (motion.hoverPainted[slot])
+                landedRow = motion.hoverRow[slot];
+            motion.hover[slot].Land();
+        }
+        Detail::AnimatedFloat& fill = motion.hover[slot];
+        if (fill.IsAtRest() || motion.hoverRowId[slot] != *rowId)
+            fill.Snap(1.0f - target);
+        motion.hoverRowId[slot]   = *rowId;
+        motion.hoverRow[slot]     = static_cast<size_t>(*visibleRow);
+        motion.hoverPainted[slot] = true; // taken as drawn until a paint says otherwise
+        if (fill.StartsAfter(nowUs))
+            fill.Land();
+        fill.Retarget(target, Detail::MotionToken::SpringMicro, nowUs, policy);
+        Detail::NoteMotion(*this, &fill, &fill, Detail::MotionToken::SpringMicro, nowUs, fill.IsAtRest(), Detail::MotionFieldKind::Scalar);
+    };
+    fade(previousRow, previousId, 0.0f, landedRows[0]);
+    fade(row, id, 1.0f, landedRows[1]);
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    RequestMotionTicks(host);
+    if (lifetime.expired() || GetHost() != &host)
+        return;
+    if (landedRows[0] || landedRows[1])
+        InvalidateHoverRows(host, landedRows[0], landedRows[1]);
+    Detail::ReleaseMotionAtNextTick(*this, lifetime, _motion);
+}
+
+// Lands the moving hover fills (only the one fading in when `fadingInOnly`). With a host, the rows the last paint drew them on
+// repaint at their end; without one the caller repaints the whole Grid.
+void Grid::LandHoverFills(ControlHost* host, bool fadingInOnly)
+{
+    if (! _motion)
+        return;
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
+    for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+    {
+        Detail::AnimatedFloat& fill = _motion->hover[slot];
+        if (fill.IsAtRest() || (fadingInOnly && fill.Target() != 1.0f))
+            continue;
+        fill.Land();
+        const bool painted = std::exchange(_motion->hoverPainted[slot], false);
+        if (host && painted)
+            InvalidateHoverRows(*host, _motion->hoverRow[slot], std::nullopt);
+        if (lifetime.expired() || ! _motion)
+            return;
+    }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
+}
+
+uint64_t Grid::UnseenMotionSettleMs() const noexcept
+{
+    uint64_t settleMs = 0u;
+    if (! _motion)
+        return settleMs;
+    for (size_t slot = 0u; slot < Motion::kHoverSlots; ++slot)
+        if (! _motion->hover[slot].IsAtRest() && ! _motion->hoverPainted[slot])
+            settleMs = (std::max)(settleMs, (_motion->hover[slot].SettleUs() + 999u) / 1'000u);
+    for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
+        if (! _motion->selection[slot].IsAtRest() && ! _motion->selectionPainted[slot])
+            settleMs = (std::max)(settleMs, (_motion->selection[slot].SettleUs() + 999u) / 1'000u);
+    return settleMs;
+}
+
+// W5.4: a selection change lands at once (no look moves) as any state change of a Grid that moves nothing does (reduced
+// motion, before the first paint, no host, disabled or hidden), in High Contrast and rainbow mode (SelectionLooksLand) and while
+// the host resets its interaction state (which asks the model nothing).
+bool Grid::SelectionLooksLandAtOnce() const noexcept
+{
+    const ControlHost* const host = GetHost();
+    return ! host || Detail::StateChangeLandsAtOnce(host, *this, MotionClass::Fade) || SelectionLooksLand(host->GetTheme()) ||
+           ControlModelQueryAccess::IsResettingInteractionState(*host);
+}
+
+// W5.4: the rows around the view before a selection change (the rows in view and one more on each side, by their visible
+// ordinals), each Ready row's stable id and whether it was selected, on the caller's stack. A row that is not Ready (pending,
+// failed) is not read: its look changes at once. Nothing is recorded (the change lands at once) when the change cannot move a
+// look, when the rows around the view outnumber the record, or when a model call does not complete. Allocates nothing.
+Grid::SelectionLooksBefore Grid::CaptureSelectionLooks() const noexcept
+{
+    SelectionLooksBefore before;
+    if (SelectionLooksLandAtOnce())
+        return before;
+    const Failure::Scope outerFailureScope;
+    const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+    const IGridModel* const model = _model;
+    size_t rowCount               = 0u;
+    if (! model || ! TryControlCallback([&] { rowCount = model->GetRowCount(); }) || ! guard.IsCurrent())
+        return before;
+    std::span<const GridGroupDesc> groups;
+    if (! TryControlCallback([&] { groups = ResolveOrderedGroups(); }) || ! guard.IsCurrent())
+        return before;
+    const D2D1_RECT_F bodyRect = GetContentRect(groups);
+    if (! guard.IsCurrent())
+        return before;
+    const GroupLayoutView layout{groups, _groupLayoutCache.collapsedRowsBefore, _groupLayoutCache.rowCount};
+    size_t firstInView = SIZE_MAX;
+    size_t lastInView  = 0u;
+    VisitVisibleBodyItems(groups,
+                          bodyRect,
+                          rowCount,
+                          [&](const VisibleBodyItem& item) noexcept
+    {
+        if (item.kind == VisibleBodyItem::Kind::Row)
+        {
+            const size_t ordinal = layout.VisibleBefore(item.rowIndex);
+            firstInView          = (std::min)(firstInView, ordinal);
+            lastInView           = (std::max)(lastInView, ordinal);
+        }
         return true;
     });
+    if (firstInView == SIZE_MAX)
+    {
+        before.recorded = true; // no row in view: nothing to move
+        return before;
+    }
+    const size_t first = firstInView > 0u ? firstInView - 1u : 0u;
+    const size_t last  = (std::min)(lastInView + 1u, layout.VisibleCount() - 1u);
+    if (last - first + 1u > SelectionLooksBefore::kRows)
+        return before;
+    // Which rows are Ready, by runs over the rows from the first recorded to the last (as the paint asks them).
+    IGridRowAvailability* const availability = RowAvailability();
+    const size_t lastRow                     = layout.RowAtOrdinal(last);
+    ModelRowRun run{ModelRowState::Ready, 0u};
+    size_t runFirst = 0u;
+    for (size_t ordinal = first; ordinal <= last; ++ordinal)
+    {
+        const size_t at  = ordinal - first;
+        const size_t row = layout.RowAtOrdinal(ordinal);
+        if (availability && (run.count == 0u || row < runFirst || row - runFirst >= run.count))
+        {
+            const size_t maxCount = lastRow >= row ? lastRow - row + 1u : 1u;
+            ++Detail::Work().lists.gridRowRuns;
+            run = availability->GetRowRun(row, maxCount);
+            if (! guard.IsCurrent())
+                return before;
+            run.count = std::clamp(run.count, size_t{1u}, maxCount);
+            runFirst  = row;
+        }
+        if (availability && run.state != ModelRowState::Ready)
+            continue;
+        const uint64_t rowId = model->GetStableRowId(row);
+        if (! guard.IsCurrent())
+            return before;
+        before.rowIds[at]      = rowId;
+        before.wasSelected[at] = _selectionModel.IsSelected(rowId);
+        before.read[at]        = true;
+    }
+    before.firstOrdinal = first;
+    before.rowCount     = last - first + 1u;
+    before.recorded     = true;
+    return before;
+}
+
+// W5.4: each row whose selection changed (selected now and not before, or the reverse) moves its look under spring.micro, from
+// the look it shows, in a slot of the motion block with its stable id: the id's own slot while it moves (a row selected again
+// continues from the look it shows, with its velocity), else a free one, else the slot nearest its landing, landed first. The
+// rows compared are the rows `before` recorded that are in view after the change, at the scroll it made, and the focused row
+// (an arrow key reveals it after the selection callbacks), up to the fifth that changed; never the whole selection. A row the
+// scroll brought in from beyond the record, like a row out of view or a row that is not Ready, takes its look at once. A change
+// of more rows than slots lands at once for every row, with the looks in flight, as does a change whose rows around the view
+// outnumbered the record, and a change on a Grid that moves nothing. The caller repaints the whole Grid, whose paint lays each
+// look on its row and asks for the frames of those it draws (W3.4); the frames after it repaint those rows alone.
+void Grid::MoveSelectionLooks(const SelectionLooksBefore& before) noexcept
+{
+    std::array<uint64_t, Motion::kSelectionSlots> changedId{};
+    std::array<float, Motion::kSelectionSlots> changedTarget{};
+    size_t changed  = 0u;
+    const auto note = [&](uint64_t rowId, float target) noexcept
+    {
+        if (changed < Motion::kSelectionSlots)
+        {
+            changedId[changed]     = rowId;
+            changedTarget[changed] = target;
+        }
+        ++changed;
+    };
+    bool landsAll = ! before.recorded;
+    if (before.recorded && before.rowCount != 0u && ! SelectionLooksLandAtOnce())
+    {
+        const Failure::Scope outerFailureScope;
+        const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
+        const IGridModel* const model = _model;
+        size_t rowCount               = 0u;
+        std::span<const GridGroupDesc> groups;
+        if (! model || ! TryControlCallback([&] { rowCount = model->GetRowCount(); }) || ! guard.IsCurrent() ||
+            ! TryControlCallback([&] { groups = ResolveOrderedGroups(); }) || ! guard.IsCurrent())
+        {
+            LandSelectionLooks();
+            return;
+        }
+        const D2D1_RECT_F bodyRect = GetContentRect(groups);
+        if (! guard.IsCurrent())
+        {
+            LandSelectionLooks();
+            return;
+        }
+        const GroupLayoutView layout{groups, _groupLayoutCache.collapsedRowsBefore, _groupLayoutCache.rowCount};
+        const auto compare = [&](size_t row) noexcept
+        {
+            if (! layout.IsVisibleRow(row))
+                return;
+            const size_t ordinal = layout.VisibleBefore(row);
+            if (ordinal < before.firstOrdinal || ordinal - before.firstOrdinal >= before.rowCount)
+                return;
+            const size_t at = ordinal - before.firstOrdinal;
+            if (! before.read[at])
+                return;
+            const bool isSelected = _selectionModel.IsSelected(before.rowIds[at]);
+            if (isSelected != before.wasSelected[at])
+                note(before.rowIds[at], isSelected ? 1.0f : 0.0f);
+        };
+        std::optional<size_t> focusedRow = _focusedRowIndex;
+        VisitVisibleBodyItems(groups,
+                              bodyRect,
+                              rowCount,
+                              [&](const VisibleBodyItem& item) noexcept
+        {
+            if (item.kind == VisibleBodyItem::Kind::Row)
+            {
+                if (focusedRow == item.rowIndex)
+                    focusedRow.reset();
+                compare(item.rowIndex);
+            }
+            return changed <= Motion::kSelectionSlots;
+        });
+        if (focusedRow && *focusedRow < rowCount && changed <= Motion::kSelectionSlots)
+            compare(*focusedRow);
+    }
+    if (changed == 0u && ! landsAll)
+        return;
+    ControlHost* const host = GetHost();
+    if (landsAll || ! host || SelectionLooksLandAtOnce() || changed > Motion::kSelectionSlots)
+    {
+        LandSelectionLooks();
+        const size_t landings = landsAll ? 1u : changed;
+        for (size_t row = 0u; row < landings; ++row)
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+        return;
+    }
+    const uint64_t nowUs      = Detail::AnimationClockUs(host->GetAnimationTickMs());
+    const MotionPolicy policy = Detail::HostMotionPolicy(*host);
+    Motion& motion            = EnsureMotion();
+    for (size_t at = 0u; at < changed; ++at)
+    {
+        const uint64_t rowId = changedId[at];
+        const float target   = changedTarget[at];
+        size_t slot          = Motion::kSelectionSlots;
+        for (size_t index = 0u; index < Motion::kSelectionSlots && slot == Motion::kSelectionSlots; ++index)
+            if (! motion.selection[index].IsAtRest() && motion.selectionRowId[index] == rowId)
+                slot = index;
+        for (size_t index = 0u; index < Motion::kSelectionSlots && slot == Motion::kSelectionSlots; ++index)
+            if (motion.selection[index].IsAtRest())
+                slot = index;
+        if (slot == Motion::kSelectionSlots)
+        {
+            // Every slot busy: the look nearest its landing lands (the whole Grid repaints for this change).
+            slot = 0u;
+            for (size_t index = 1u; index < Motion::kSelectionSlots; ++index)
+                if (motion.selection[index].SettleUs() < motion.selection[slot].SettleUs())
+                    slot = index;
+            motion.selection[slot].Land();
+        }
+        Detail::AnimatedFloat& look = motion.selection[slot];
+        if (look.IsAtRest() || motion.selectionRowId[slot] != rowId)
+            look.Snap(1.0f - target);
+        motion.selectionRowId[slot]   = rowId;
+        motion.selectionRow[slot]     = 0u;
+        motion.selectionPainted[slot] = false; // the paint that follows lays it on its row and asks for its frames
+        if (look.StartsAfter(nowUs))
+            look.Land();
+        look.Retarget(target, Detail::MotionToken::SpringMicro, nowUs, policy);
+        Detail::NoteMotion(*this, &look, &look, Detail::MotionToken::SpringMicro, nowUs, look.IsAtRest(), Detail::MotionFieldKind::Scalar);
+    }
+}
+
+void Grid::LandSelectionLooks() noexcept
+{
+    if (! _motion)
+        return;
+    for (size_t slot = 0u; slot < Motion::kSelectionSlots; ++slot)
+    {
+        _motion->selection[slot].Land();
+        _motion->selectionPainted[slot] = false;
+    }
+    Detail::ReleaseMotionAtNextTick(*this, _motion);
 }
 
 void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t count) const
 {
     // W10.3: the visible rows in [firstRow, firstRow + count), visited as InvalidateHoverRows visits the hover rows: the row
-    // count and the cached groups, no content. Their content changed: a row in view marks the Grid's name for UI Automation, so
-    // the next publication reads the arrived rows (its comparison raises the focused row's Name change alone).
+    // count and the cached groups, no content. Their content changed: every arrival marks the Grid's name for UI Automation,
+    // in view or not, since the record also publishes selected rows out of view and rows a client asked for, which only the
+    // accessibility knows (finding them here would ask the model); the next publication re-reads the Grid's record from the
+    // previous generation (its comparison raises the focused row's Name change alone).
     const Failure::Scope outerFailureScope;
     const GridModelQueryGuard guard(*this, GetLifetimeToken(), _model);
     const IGridModel* const model = _model;
@@ -6925,7 +8360,6 @@ void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t coun
     if (! guard.IsCurrent())
         return;
     const size_t endRow = count > SIZE_MAX - firstRow ? SIZE_MAX : firstRow + count;
-    bool rowInView      = false;
     VisitVisibleBodyItems(groups,
                           bodyRect,
                           rowCount,
@@ -6936,18 +8370,22 @@ void Grid::InvalidateArrivedRows(ControlHost& host, size_t firstRow, size_t coun
         const D2D1_RECT_F visibleItemRect = ClipRectToRect(item.rectDip, bodyRect);
         if (IsNonEmptyRect(visibleItemRect))
         {
+            // Declared: the name mark made below covers what this repaint changes for UI Automation, so the next publication
+            // stays incremental (one attestation covers one invalidation).
+            const AttestedInvalidation declared(&host);
             PaintExtentAccess::InvalidateInk(host, *this, visibleItemRect);
-            rowInView = true;
         }
         return true;
     });
-    if (rowInView)
-        NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
+    NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Name);
 }
 
 bool Grid::OnMouseLeave(ControlHost& host)
 {
     const Failure::Scope outerFailureScope;
+    // W5.5: a host that resets its interaction state lands the rows' glide (asking the model nothing).
+    if (ControlModelQueryAccess::IsResettingInteractionState(host))
+        LandRowGlide(false);
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     const GridModelQueryGuard guard(*this, lifetime, _model);
     const bool hadHoverOrHotState = _hoveredRow.has_value() || _hoveredColumn.has_value() || _verticalScrollbarHotPart != ScrollbarHotPart::None ||
@@ -6957,6 +8395,29 @@ bool Grid::OnMouseLeave(ControlHost& host)
     const std::optional<uint64_t> previousHoveredRow = _hoveredRow;
     const bool rowHoverOnly = previousHoveredRow.has_value() && _verticalScrollbarHotPart == ScrollbarHotPart::None &&
                               _horizontalScrollbarHotPart == ScrollbarHotPart::None && ! ControlModelQueryAccess::IsResettingInteractionState(host);
+    if (previousHoveredRow)
+    {
+        // W5.4: the row left fades its fill out: it is the row whose fill fades in, else one read of its stable id when it is not
+        // pending. A reset of the interaction state lands it and asks the model nothing.
+        const bool land                = HoverFillLandsAtOnce(host);
+        std::optional<uint64_t> leftId = land ? std::nullopt : FadingInHoverRowId();
+        if (! land && ! leftId && _model)
+        {
+            const IGridModel* const model = _model;
+            const bool leftPending        = IsRowContentPending(static_cast<size_t>(*previousHoveredRow));
+            if (! guard.IsCurrent())
+                return true;
+            if (! leftPending && *previousHoveredRow < model->GetRowCount())
+                leftId = model->GetStableRowId(static_cast<size_t>(*previousHoveredRow));
+            if (! guard.IsCurrent())
+                return true;
+        }
+        if (_hoveredRow != previousHoveredRow)
+            return true;
+        MoveHoverFill(host, previousHoveredRow, leftId, std::nullopt, std::nullopt, land);
+        if (! guard.IsCurrent())
+            return true;
+    }
     _hoveredRow.reset();
     _hoveredColumn.reset();
     UpdateScrollbarHotState(HitInfo{});
@@ -7077,6 +8538,9 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
                         return true;
                     }
                     _hoveredRow.reset();
+                    LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+                    if (lifetime.expired())
+                        return true;
                     _hoveredColumn.reset();
                     host.ClearTooltip();
                     if (! guard.IsCurrent())
@@ -7274,12 +8738,20 @@ bool Grid::OnMouseDown(ControlHost& host, D2D1_POINT_2F point, bool rightButton,
 
 void Grid::OnCaptureLost(ControlHost& host)
 {
+    if (ControlModelQueryAccess::IsResettingInteractionState(host))
+        LandRowGlide(false); // W5.5, as OnMouseLeave
+    // The end of a pan and the thumb's fade ask for frames, where an embedded host's application may destroy the Grid.
+    const std::weak_ptr<int> lifetime = GetLifetimeToken();
     // A cancelled contact: no tap, and a pan springs back from any overscroll without a fling.
     static_cast<void>(FinishScrollPan(host, false));
+    if (lifetime.expired())
+        return;
     const bool hadDrag = _pointerGesture.IsActive();
     CancelPointerGesture();
     UpdateScrollbarHotState(HitInfo{});
     SyncScrollbarAnimation(host);
+    if (lifetime.expired())
+        return;
     if (hadDrag)
     {
         Invalidate(host);
@@ -7517,7 +8989,17 @@ bool Grid::OnMouseDoubleClick(ControlHost& host, D2D1_POINT_2F point, bool right
 bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, UINT modifiers)
 {
     const Failure::Scope outerFailureScope;
-    if (! rightButton && _scrollFeel && _scrollFeel->pan.IsActive())
+    // Only the left button begins a gesture: the release of a second button pressed during one leaves the gesture and its capture
+    // to the left button's own release. With the left button up that release was lost: the gesture ends as a lost capture ends it,
+    // since the host now releases the capture and tells the Grid nothing.
+    if (rightButton)
+    {
+        if (_pointerGesture.IsActive() && (modifiers & MK_LBUTTON) == 0u)
+            OnCaptureLost(host);
+        return false;
+    }
+
+    if (_scrollFeel && _scrollFeel->pan.IsActive())
     {
         const D2D1_POINT_2F pressPoint{_scrollFeel->pan.originX, _scrollFeel->pan.originY};
         const UINT pressModifiers            = _scrollFeel->pan.pressModifiers;
@@ -7549,18 +9031,13 @@ bool Grid::OnMouseUp(ControlHost& host, D2D1_POINT_2F point, bool rightButton, U
     const bool hadThumbDrag          = _pointerGesture.IsVerticalThumbDrag() || _pointerGesture.IsHorizontalThumbDrag();
     const bool hadDrag               = _pointerGesture.IsDragActive();
     const GridPointerGesture gesture = _pointerGesture;
-    if (gesture.IsColumnResize() || gesture.IsVerticalThumbDrag() || gesture.IsHorizontalThumbDrag() || rightButton)
+    if (gesture.IsColumnResize() || gesture.IsVerticalThumbDrag() || gesture.IsHorizontalThumbDrag())
     {
         CancelPointerGesture();
     }
     else
     {
         _dragThumbOffsetDip = 0.0f;
-    }
-
-    if (rightButton)
-    {
-        return hadDrag;
     }
 
     const HitInfo hit = HitTestPoint(MakePointDip(point));
@@ -7698,7 +9175,7 @@ bool Grid::OnMouseWheel(ControlHost& host, D2D1_POINT_2F /*point*/, float wheelD
     if (! feel.vertical.Wheel(Detail::WheelScrollDip(wheelDelta, lines, static_cast<double>(rowHeightDip)),
                               Detail::IsFractionalWheelDelta(wheelDelta),
                               nowUs,
-                              MotionPolicy{host.GetTheme().reducedMotion}))
+                              Detail::HostMotionPolicy(host)))
     {
         return false;
     }
@@ -7721,7 +9198,10 @@ void Grid::ApplyScrollMotion(ControlHost& host, uint64_t nowUs) noexcept
         // record and rebuilds the rectangles instead of building the whole window.
         NoteAccessibilityRecordChange(*this, AccessibilityRecordAspect::Scroll);
         const AttestedInvalidation declared(&host);
+        const std::weak_ptr<int> lifetime = GetLifetimeToken(); // an embedded host's application may destroy the Grid there
         Invalidate(host);
+        if (lifetime.expired())
+            return;
     }
     if (_scrollFeel && _scrollFeel->vertical.IsMoving() && GetHost() == &host)
     {
@@ -7866,6 +9346,9 @@ bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
         // (W5.7 review L2).
         const bool hadHover = _hoveredRow.has_value() || _hoveredColumn.has_value();
         _hoveredRow.reset();
+        LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+        if (lifetime.expired())
+            return true;
         _hoveredColumn.reset();
         const bool tooltipChanged = host.ClearTooltip();
         if (lifetime.expired())
@@ -7880,7 +9363,7 @@ bool Grid::ContinueScrollPan(ControlHost& host, D2D1_POINT_2F point) noexcept
     SyncScrollMotion();
     if (lifetime.expired() || ! _scrollFeel)
         return true;
-    _scrollFeel->vertical.PanBy(-delta, details.timeUs, ! host.GetTheme().reducedMotion);
+    _scrollFeel->vertical.PanBy(-delta, details.timeUs, Detail::HostMotionPolicy(host).Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, host.GetAnimationTickMs() * 1'000u);
     return true;
 }
@@ -7895,13 +9378,13 @@ int Grid::FinishScrollPan(ControlHost& host, bool lifted) noexcept
     const Detail::ScrollPan::State state = _scrollFeel->pan.state;
     _scrollFeel->pan.Reset();
     // Only a started pan flings; a press that caught a moving list springs back from any overscroll it holds.
-    const MotionPolicy policy = MotionPolicy{host.GetTheme().reducedMotion};
+    const MotionPolicy policy = Detail::HostMotionPolicy(host);
     const uint64_t nowUs      = host.GetAnimationTickMs() * 1'000u;
     _scrollFeel->vertical.EndPan(lifted && details.timeUs != 0u ? details.timeUs : Detail::PointerClockNowUs(host),
                                  nowUs,
                                  policy,
                                  lifted && state == Detail::ScrollPan::State::Panning,
-                                 policy.ShouldAnimate());
+                                 policy.Allows(MotionClass::Spatial));
     ApplyScrollMotion(host, nowUs);
     return lifted && state == Detail::ScrollPan::State::Pending ? 2 : 1;
 }
@@ -7998,6 +9481,9 @@ bool Grid::OnKeyDown(ControlHost& host, UINT virtualKey, UINT modifiers)
         }
 
         _hoveredRow.reset();
+        LandHoverFills(nullptr, true); // W5.4: the row's hover fill fading in lands with it (the whole Grid repaints)
+        if (lifetime.expired())
+            return true;
         _hoveredColumn.reset();
         host.ClearTooltip();
         if (! guard.IsCurrent())
@@ -8422,6 +9908,15 @@ bool Grid::OnSelectAll(ControlHost& host)
             return false;
         }
         _selectionModel.SetRange(allRows, allRows.front(), allRows.back());
+        // W5.4: selecting every row changes more rows than the selection looks have slots (as the Tree's): every look lands at
+        // once, one landing, and no row is compared.
+        if (previousSelection.epoch != _selectionModel.GetEpoch())
+        {
+            Detail::NoteMotionLanding(*this, Detail::MotionToken::SpringMicro);
+            LandSelectionLooks();
+            if (lifetime.expired())
+                return true;
+        }
         const std::optional<uint64_t> previousFocus = _currentRowId;
         _currentRowId                               = allRows.back();
         _focusedRowIndex                            = model->FindRowByStableId(allRows.back());
@@ -8819,6 +10314,12 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
     {
         return false;
     }
+    // W5.4: the rows around the view before the change, which the change's selection looks are compared with.
+    const SelectionLooksBefore looksBefore = CaptureSelectionLooks();
+    if (! guard.IsCurrent())
+    {
+        return false;
+    }
     // A range walks the visible rows between the anchor and the row through the cached group offsets, so it touches the rows
     // it selects and no others. Stable ids name one row each: the anchor's row is the model's row for its id.
     const auto visibleOrdinalOf = [&](std::span<const GridGroupDesc> groups, uint64_t id, std::optional<size_t> knownRow) -> std::optional<size_t>
@@ -8999,6 +10500,13 @@ bool Grid::SelectRow(size_t rowIndex, UINT modifiers)
     // The selection and focus shown changed: the rows repaint whoever asked (a programmatic or UI Automation selection has no
     // input handler that repaints after it, and under partial present nothing else would repaint them). A request that changed
     // neither (the selected row selected again; the epoch moves exactly when the ordered selection changes) asks for no frame.
+    // W5.4: the rows whose selection changed move their looks, before the application hears of the change.
+    if (previousSelection.epoch != _selectionModel.GetEpoch())
+    {
+        MoveSelectionLooks(looksBefore);
+        if (! guard.IsCurrent())
+            return false;
+    }
     if (previousSelection.epoch != _selectionModel.GetEpoch() || previousFocus != _currentRowId || previousFocusedRowIndex != _focusedRowIndex)
     {
         RequestInvalidate();
@@ -9229,6 +10737,11 @@ void Grid::ReconcileSelectionForVisibleRows(std::span<const GridGroupDesc> group
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     IGridModel* const model           = _model;
     const GridModelQueryGuard guard(*this, lifetime, model);
+    // W5.4: the rows change under the looks (a model change, a group shown or hidden): every selection look lands, and the
+    // caller repaints the whole Grid (and checks its guard: the application may destroy the Grid in the landing's request).
+    LandSelectionLooks();
+    if (lifetime.expired())
+        return;
     if (! model)
     {
         _selectionModel.Clear();
@@ -9378,8 +10891,14 @@ try
     }
     // The same ordered selection keeps its epoch, as a mutator that leaves it so does.
     const bool sameSelection = std::ranges::equal(nextSelection.GetOrderedSelection(), _selectionModel.GetOrderedSelection());
-    const uint64_t epoch     = _selectionModel.GetEpoch();
-    _selectionModel          = std::move(nextSelection);
+    // W5.4: the rows around the view before the change, which its selection looks are compared with.
+    const SelectionLooksBefore looksBefore = sameSelection ? SelectionLooksBefore{} : CaptureSelectionLooks();
+    if (! guard.IsCurrent())
+    {
+        return;
+    }
+    const uint64_t epoch = _selectionModel.GetEpoch();
+    _selectionModel      = std::move(nextSelection);
     if (sameSelection)
     {
         _selectionModel._epoch = epoch;
@@ -9393,6 +10912,15 @@ try
     if (! guard.IsCurrent())
     {
         return;
+    }
+    // W5.4: the rows in view whose selection changed move their looks, at the scroll that revealed the last row.
+    if (! sameSelection)
+    {
+        MoveSelectionLooks(looksBefore);
+        if (! guard.IsCurrent())
+        {
+            return;
+        }
     }
     RefreshAccessibilitySnapshot();
     if (! lifetime.expired())

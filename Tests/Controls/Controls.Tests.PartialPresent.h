@@ -52,3 +52,5 @@ void TestPartialPresentDisjointDirtyRectFallbackSkipsSecondRect();
 
 // DX-11: deferred damage dropped while hidden or under WM_SETREDRAW(FALSE) forces a whole frame on restore without WM_SHOWWINDOW(TRUE).
 void TestPartialPresentDeferredDamagePreservedAcrossRedrawSuppression();
+// A Debug build's mark over a control that paints outside its bounds: its changes present whole frames, everything else as before.
+void TestPartialPresentMarkOfAControlOutsideItsBounds();

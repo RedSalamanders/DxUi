@@ -10,6 +10,8 @@ void TestLayoutTransitionRemovedItemBecomesAGhost();
 void TestLayoutTransitionRetargetKeepsPlaceAndVelocity();
 void TestLayoutTransitionStaggerDelaysLaterItems();
 void TestLayoutTransitionReducedMotionLandsAtOnce();
+void TestLayoutTransitionReduceKeepsOnlyTheFadeOfAnItemThatAppears();
+void TestLayoutTransitionGhostKeepsItsSizeAfterReduce();
 void TestLayoutTransitionBuffersAreReused();
 void TestLayoutTransitionBandsMoveAndMergeContinuously();
 void TestLayoutTransitionBandsSettleWithinHalfAPixel();

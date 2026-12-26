@@ -118,20 +118,55 @@ void ReleaseMotionAtNextTick(const Control& control, const std::weak_ptr<int>& l
 // The helpers of the controls that keep their own motion block outside the Button family (W5.4: ProgressBar, ThroughputGraph,
 // Slider, PageIndicator, TabControl).
 //
-// Whether `control` moves nothing now: no host, disabled, its own visibility flag off, or the host's motion policy (reduced
-// motion). A loop (the ProgressBar sweep) runs only while this is false. A control under a hidden ancestor still starts its
+// Whether `control` moves nothing of class `moved` now: no host, disabled, its own visibility flag off, or the host's motion
+// policy, which does not play that class. The caller names the class of what it is about to move (MotionClass: a color or an
+// opacity in place, a place or a size, a loop), once per class where one state change moves fields of two: the class of what
+// moves, whatever the field's token. A loop (the ProgressBar sweep) runs only while this is false. A control under a hidden ancestor still starts its
 // motion: the host holds it unseen and it shows where the host's clock puts it once shown (W3.4,
 // TestButtonDisclosureChevronAnimatesAfterAHiddenChange).
-[[nodiscard]] inline bool MotionLandsAtOnce(const ControlHost* host, const Control& control) noexcept
+[[nodiscard]] inline bool MotionLandsAtOnce(const ControlHost* host, const Control& control, MotionClass moved) noexcept
 {
-    return ! host || ! control.IsEnabled() || ! control.IsVisible() || ! HostMotionPolicy(*host).ShouldAnimate();
+    return ! host || ! control.IsEnabled() || ! control.IsVisible() || ! HostMotionPolicy(*host).Allows(moved);
 }
 // Whether a state change of `control` lands at once with no motion: MotionLandsAtOnce, or a control not yet painted on its host
 // (W5.4 review L3: a state set before the first frame shows at once, as AssignAnimated lands it).
-[[nodiscard]] inline bool StateChangeLandsAtOnce(const ControlHost* host, const Control& control) noexcept
+[[nodiscard]] inline bool StateChangeLandsAtOnce(const ControlHost* host, const Control& control, MotionClass moved) noexcept
 {
-    return MotionLandsAtOnce(host, control) || ! PaintExtentAccess::HasPainted(control);
+    return MotionLandsAtOnce(host, control, moved) || ! PaintExtentAccess::HasPainted(control);
 }
+
+// High Contrast shows no color between two system colors: there a color change in place (a hover, press, focus, selection or
+// highlight wash, a hot color) lands at once under every form of motion, with the small size its field carries, and a color
+// that a travel carries is painted at its end while the travel moves. A whole picture that appears or goes (a cross-fade, an
+// opacity) still fades. The rule is stated here only; MotionPolicy does not know it, since it lets pictures fade.
+[[nodiscard]] inline bool ColorsNeverMix(const ThemePalette& theme) noexcept
+{
+    return theme.highContrast;
+}
+// Whether color changes land at once under this theme: the rule above, or a motion policy that refuses fades.
+[[nodiscard]] inline bool ColorChangesLand(const ThemePalette& theme) noexcept
+{
+    return ColorsNeverMix(theme) || ! ThemeMotionPolicy(theme).Allows(MotionClass::Fade);
+}
+// Whether a color change of `control` lands at once with no motion.
+[[nodiscard]] inline bool ColorChangeLandsAtOnce(const ControlHost* host, const Control& control) noexcept
+{
+    return StateChangeLandsAtOnce(host, control, MotionClass::Fade) || ColorsNeverMix(host->GetTheme());
+}
+// The progress a color is painted at: its rest where colors never mix (also in the frame between a turn of the theme and the
+// tick that lands the field), the motion's otherwise.
+[[nodiscard]] inline float PaintedColorProgress(const ThemePalette& theme, float shown, float rest) noexcept
+{
+    return ColorsNeverMix(theme) ? rest : shown;
+}
+// Lands the color fields still in flight when the theme turned to one whose colors never mix. A control's Tick calls it before
+// it advances its fields; nothing repaints for it, since the paint shows those fields at their rest already.
+template <typename... Fields> void LandColorsThatNeverMix(const ThemePalette& theme, Fields&... fields) noexcept
+{
+    if (ColorsNeverMix(theme))
+        LandAnimated(fields...);
+}
+
 // A changed target that landed without a motion block: a landing on the installed probe, if any (a diagnostics seam, W5.4
 // review L5: nothing without DXUI_ENABLE_DIAGNOSTICS).
 inline void NoteMotionLanding(const Control& control, MotionToken token) noexcept

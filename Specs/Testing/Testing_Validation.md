@@ -165,11 +165,26 @@ a mismatch. A difference gone after the repaint is a failure too, with a report 
 (`GetPaintRegionTransientsForTest`); both test programs print the count per suite (the Embedded program for the whole program)
 in their `[W4.9-VERIFY]` line, with the window region frames, the share in which the outside check ran, the frames and pixels
 skipped as time-dependent and what reference paints dropped, and fail on a count above zero
-(`TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint` is its negative control). The font cause is an observation,
-not reproduced on demand: on 30 November 2026 one `TestRichTableMeasurementsAreNeverStale` run under ASan drew some faces
+(`TestPartialPresentVerifierFailsADifferenceGoneAfterOneRepaint` is its negative control). The font cause was first an
+observation: on 30 November 2026 one `TestRichTableMeasurementsAreNeverStale` run under ASan drew some faces
 (Arial among them) differently for 0.35 to 0.6 s after a face and size was first used on the machine (plan item `W7.5`), and an
-attempt to provoke it with Palatino Linotype at a size chosen afresh for each run never did in its runs. A test that draws a
-face in verified frames soon after its first use paints it once first. While a frame is checked the host's animation clock holds at
+attempt to provoke it with Palatino Linotype at a size chosen afresh for each run never did in its runs. It has since
+been reproduced outside the library, with Direct2D and DirectWrite alone, on WARP and on hardware (23 December 2026): of 90
+faces at one size, 10 changed once, 93 to 687 ms after their first drawing, in 7 to 160 pixels of a few characters, by at most
+40 levels a channel; the same face and size in a new process did not change again, and a new size of the same face did. It can
+return later: after many unused sizes of another face were drawn, a sheet that had settled was drawn in the first form again,
+which is read as the font cache having dropped the face. It also has a lasting form, which a repaint does not remove: an
+earlier frame painted the text in the first form, a region frame that does not repaint that text leaves it there, and the
+whole reference draws the settled form, so the outside check reports stale pixels with no control at fault. That failure was
+seen in two whole runs of the `Rendering` suite and never made to happen on demand; its two forms were, in two whole paints of
+one gallery sheet that differ in exactly its 20 pixels. Such a report is recognised by its pixels: the edges of glyphs, a few
+levels a channel, the same pixels at every occurrence. A test that draws a face in verified frames soon after its first use
+paints it once first. The gallery's tests do so for their whole sheet: before a verified capture, at each scale, they paint the
+sheet with nothing verified, each time on a device stack of its own, until two captures in a row are equal (five at most), and
+print how many it took and where two differed; the verified capture alone judges. In two whole Debug runs of the suite with
+this in place the first two paints at 144 DPI differed in the same 20 pixels, the third equalled the second, and the verified
+capture passed. While a frame is checked
+ the host's animation clock holds at
 the frame's first reading of it (between paced samples a native clock runs on at real time, and the reference paint comes
 after the read-backs, so it would otherwise paint motion at a later time). The reference is kept per window (`GetLastWindowFrameReferenceForTest`)
 for the second check, which a test makes after the present with the presented-image capture: the image the compositor shows
@@ -731,7 +746,13 @@ the 816 tests of the 15 non-foreground suites took 2.5 s in x64 Debug (`TestColo
 2.4 s in x64 Release (`TestGridReleasesItsLayoutsWhenItStopsPainting`) and 7.5 s in x64 ASan Debug
 (`TestAttachedLargeGroupedGridLongRunScrollingStaysBoundedWithoutResizeChurn`), the slowest suite (Rendering) took 18 s, 17 s and
 33 s, and of the fixture suites `Gallery` took 5 s, 4.5 s and 10 s and `ButtonContrast`, `MenuTextLayoutResources` and
-`MenuExitLifetime` 3 s at most. 300 s is forty times the slowest ASan test and about five times a UI Automation client test that waits
+`MenuExitLifetime` 3 s at most. That measurement predates the control motion catalog on a window host (suite `Animation`): each
+of its rows runs hundreds of frames, each waiting on the swap chain's frame latency, so a row takes 3 to 11 s and one test per
+theme took 163 to 275 s in x64 Debug and Release on 2026-12-19, close to the deadline and once past it. The catalog therefore runs in
+four parts per theme (`TestControlMotionCatalogOnWindowHostLight1of4` and its siblings; a row belongs to the part of its index in
+the catalog modulo four), which took 33 to 80 s each in x64 Debug, Release and ASan Debug, and `TestControlMotionCatalogOnWindowHostPartsCoverEveryRowOnce`
+(no window) fails when a theme's parts miss a row or repeat one. A test that nears the deadline is split, never given a longer one.
+300 s is forty times the slowest ASan test and about five times a UI Automation client test that waits
 out its allowances (20 s to set up, 20 s to end and several 3 s notification waits), and it ends a hung job in five minutes
 instead of at the enclosing native-job limit. The foreground suites take the same deadline; the `[DONE]` durations of a foreground run show
 how close any of their tests comes. Native CI runs the official `build.ps1` first, then

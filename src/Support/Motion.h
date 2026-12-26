@@ -4,8 +4,10 @@
 // (cubic-bezier or steps, repeated and alternating), started after a delay, retargeted with continuous value and velocity, and
 // sampled as a pure function of time. Time is microseconds on the host's animation clock; a test injects it through that
 // clock (DebugSetAnimationClockForTest natively, AdvanceAnimation embedded). Every operation that moves a value consults the
-// MotionPolicy: under reduced motion a value lands on its target at once and asks for no tick. The design-system tokens
-// (Specs/DesignSystem/tokens.json, "motion") are mirrored by GetMotionSpec.
+// MotionPolicy: a value whose token's class (ClassOf) the policy does not allow lands on its target at once and asks for no
+// tick. "Under reduced motion" below means that: every class under MotionMode::Remove, all but the fades under
+// MotionMode::Reduce. The design-system tokens (Specs/DesignSystem/tokens.json, "motion") are mirrored by GetMotionSpec. A form
+// that takes a MotionSpec is judged by the class of the value's token, not by the spec.
 //
 // Rules every caller relies on:
 // - Time: every nowUs comes from one monotonic host clock, and every call is made on the owning thread. A retarget or a
@@ -103,6 +105,24 @@ struct MotionSpec
 
 // The design-system token's specification (tokens.json "motion").
 [[nodiscard]] const MotionSpec& GetMotionSpec(MotionToken token) noexcept;
+// The class of motion a token moves, which MotionPolicy::Allows judges: spring.micro and curve.fade fade; spring.spatial,
+// curve.page and spring.control move in space; curve.loop and curve.blink loop. An unknown token is spatial (it lands
+// under MotionMode::Reduce).
+[[nodiscard]] constexpr MotionClass ClassOf(MotionToken token) noexcept
+{
+    switch (token)
+    {
+        case MotionToken::SpringMicro:
+        case MotionToken::CurveFade: return MotionClass::Fade;
+        case MotionToken::CurveLoop:
+        case MotionToken::CurveBlink: return MotionClass::Loop;
+        case MotionToken::SpringControl:
+        case MotionToken::SpringSpatial:
+        case MotionToken::CurvePage:
+        case MotionToken::Count: return MotionClass::Spatial;
+    }
+    return MotionClass::Spatial;
+}
 // Whether a token's curve must run as a whole from rest: a loop, a repeat, an alternation or steps (not a spring). A value
 // moving into such a token restarts the curve from where it is (MotionValue::Restart): retargeting would carry its velocity
 // into a Hermite segment, which ignores easing, steps and repeats, so it would glide once and land instead of looping or

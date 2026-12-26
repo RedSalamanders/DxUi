@@ -3237,6 +3237,130 @@ template <typename Prepare> void SourceCaretSites(ControlHost& host, Prepare&& p
     SourceCaretSitesPolicy(host, prepare, false);
     SourceCaretSitesPolicy(host, prepare, true);
 }
+inline RichTextEditorAppearance PaperAppearance(std::shared_ptr<const PaperHeading> heading)
+{
+    RichTextEditorAppearance appearance;
+    appearance.paper        = PaperLayout{.widthDip = 400.f, .heightDip = 500.f, .leftDip = 20.f, .topDip = 20.f, .rightDip = 20.f, .bottomDip = 20.f};
+    appearance.paperHeading = std::move(heading);
+    return appearance;
+}
+inline std::shared_ptr<const PaperHeading> CitingHeading(std::vector<PaperReference> references, PaperCitationStyle style = PaperCitationStyle::Apa)
+{
+    auto heading           = std::make_shared<PaperHeading>();
+    heading->citationStyle = style;
+    heading->references    = std::make_shared<const std::vector<PaperReference>>(std::move(references));
+    return heading;
+}
+// A manuscript that cites two references of an accepted table, prepared, to prove that a refusal leaves everything as it was.
+template <typename Prepare> RichTextEditor& CitingManuscript(ControlHost& host, Prepare&& prepare)
+{
+    auto root    = std::make_unique<RichTextEditor>(L"See [@a] and [@b].\n");
+    auto* editor = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    // Equal keys are accepted: the first record is the one a citation finds.
+    Check(editor->TrySetAppearance(PaperAppearance(CitingHeading(
+              {{L"a", L"Maier", L"2025", L"Maier."}, {L"b", L"Park", L"2024", L"Park."}, {L"b", L"Unused", L"1900", L"Unused."}}))) == SourceResult::Success,
+          "a table in key order is accepted, with two records of one key");
+    host.SetRoot(std::move(root));
+    prepare();
+    Check(editor->GetSemanticDocument() && editor->GetSemanticDocument()->Map().Display() == L"See (Maier, 2025) and (Park, 2024).\n",
+          "both citations are described, the first record of a repeated key being the one found");
+    return *editor;
+}
+template <typename Prepare> void PaperReferenceText(ControlHost& host, Prepare&& prepare)
+{
+    auto& editor          = CitingManuscript(host, prepare);
+    const auto document   = editor.GetSemanticDocument();
+    const auto appearance = editor.GetAppearance();
+    std::string accepted  = "a reference is refused when one of its strings is not valid UTF-16 or holds a NUL; accepted:";
+    const auto complete   = accepted.size();
+    const std::array malformed{std::wstring(L"b\xD83D"), std::wstring(L"b\xDC00z"), std::wstring(L"b\0z", 3u)};
+    const std::array fields{&PaperReference::key, &PaperReference::author, &PaperReference::year, &PaperReference::entry};
+    for (std::size_t field = 0u; field < fields.size(); ++field)
+        for (std::size_t text = 0u; text < malformed.size(); ++text)
+        {
+            std::vector<PaperReference> records{{L"a", L"Maier", L"2025", L"Maier."}, {L"b", L"Park", L"2024", L"Park."}};
+            records[1].*fields[field] = malformed[text];
+            if (editor.TrySetAppearance(PaperAppearance(CitingHeading(std::move(records)))) != SourceResult::InvalidSource)
+                accepted += " " + std::to_string(field) + "/" + std::to_string(text);
+        }
+    Check(accepted.size() == complete, accepted.c_str());
+    Check(editor.GetAppearance() == appearance && editor.GetSemanticDocument() == document,
+          "a refused reference leaves the appearance and the semantic publication unchanged");
+    editor.SetText(L"Now @b alone.\n");
+    prepare();
+    Check(editor.GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic &&
+              editor.GetSemanticDocument()->Map().Display() == L"Now Park (2024) alone.\n",
+          "a text that cites the refused key is prepared with the table accepted before");
+    Check(editor.TrySetAppearance(PaperAppearance(CitingHeading({{L"b", L"Park \xD83D\xDE00", L"2024", L"Park."}}))) == SourceResult::Success,
+          "a surrogate pair in a reference is valid");
+    prepare();
+    Check(editor.GetSemanticDocument() && editor.GetSemanticDocument()->Map().Display() == L"Now Park \xD83D\xDE00 (2024) alone.\n",
+          "a citation keeps the author's surrogate pair");
+}
+template <typename Prepare> void PaperCitationStyles(ControlHost& host, Prepare&& prepare)
+{
+    auto& editor          = CitingManuscript(host, prepare);
+    const auto document   = editor.GetSemanticDocument();
+    const auto appearance = editor.GetAppearance();
+    const std::vector<PaperReference> records{{L"a", L"Maier", L"2025", L"Maier."}};
+    for (const int style : {99, -1, 4})
+        Check(editor.TrySetAppearance(PaperAppearance(CitingHeading(records, static_cast<PaperCitationStyle>(style)))) == SourceResult::InvalidSource,
+              "an unknown citation style is refused");
+    Check(editor.GetAppearance() == appearance && editor.GetSemanticDocument() == document,
+          "a refused citation style leaves the appearance and the semantic publication unchanged");
+    for (const auto style : {PaperCitationStyle::None, PaperCitationStyle::Apa, PaperCitationStyle::Ieee, PaperCitationStyle::Vancouver})
+        Check(editor.TrySetAppearance(PaperAppearance(CitingHeading(records, style))) == SourceResult::Success, "every named citation style is accepted");
+}
+template <typename Prepare> void PaperReferenceOrder(ControlHost& host, Prepare&& prepare)
+{
+    auto& editor          = CitingManuscript(host, prepare);
+    const auto document   = editor.GetSemanticDocument();
+    const auto appearance = editor.GetAppearance();
+    Check(editor.TrySetAppearance(PaperAppearance(CitingHeading({{L"b", L"Park", L"2024", L"Park."}, {L"a", L"Maier", L"2025", L"Maier."}}))) ==
+              SourceResult::InvalidSource,
+          "a reference table that is not in ascending key order is refused");
+    Check(editor.GetAppearance() == appearance && editor.GetSemanticDocument() == document,
+          "a refused table leaves the appearance and the semantic publication unchanged");
+}
+// A generated bibliography carries a short manuscript over the paragraph limit. The next heading has none: the manuscript
+// fits again, and is tried again without an edit.
+template <typename Prepare> void PaperHeadingChangeRetriesSemantics(ControlHost& host, Prepare&& prepare)
+{
+    std::wstring source;
+    std::vector<PaperReference> records;
+    records.reserve(SemanticDocument::MaximumParagraphs);
+    for (std::size_t index = 0u; index < SemanticDocument::MaximumParagraphs; ++index)
+    {
+        const auto key = std::to_wstring(10000u + index);
+        source += L"[@" + key + (index % 64u == 63u ? L"]\n\n" : L"] ");
+        records.push_back({key, L"A", L"1", L"E"});
+    }
+    auto heading              = std::make_shared<PaperHeading>(*CitingHeading(std::move(records), PaperCitationStyle::Ieee));
+    heading->appendReferences = true;
+    auto root                 = std::make_unique<RichTextEditor>(source);
+    auto* editor              = root.get();
+    editor->SetMarkdownAnalysisProfile(MarkdownProfile::RichMarkdown);
+    editor->SetMarkdownRenderingEnabled(true);
+    editor->SetAppearance(PaperAppearance(heading));
+    host.SetRoot(std::move(root));
+    prepare();
+    Check(editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::SourceFallback && ! editor->GetSemanticDocument(),
+          "the generated bibliography exceeds the paragraph limit");
+    const auto advances = editor->DebugGetState().semanticPreparationAdvances;
+    prepare();
+    Check(editor->DebugGetState().semanticPreparationAdvances == advances, "the refused manuscript is not tried again while nothing changes");
+    const auto revision       = editor->Revision();
+    auto shorter              = std::make_shared<PaperHeading>(*heading);
+    shorter->appendReferences = false;
+    editor->SetAppearance(PaperAppearance(shorter));
+    prepare();
+    Check(editor->GetMarkdownRenderingStatus() == MarkdownRenderingStatus::Semantic && editor->GetSemanticDocument() &&
+              TextCopy(editor->GetSemanticDocument()->Map().Display()).starts_with(L"[1] [2] ") && editor->GetText() == source &&
+              editor->Revision() == revision && ! editor->CanUndo(),
+          "a heading without the bibliography is prepared at once, without an edit");
+}
 template <typename Prepare, typename PrepareDpi> void RenderingAdmissionFallback(ControlHost& host, Prepare&& prepare, PrepareDpi&& prepareDpi)
 {
     static_cast<void>(prepareDpi);

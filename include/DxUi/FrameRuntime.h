@@ -62,10 +62,34 @@ private:
     FrameStage _previousDebugStage = FrameStage::Idle;
 };
 
+// How much motion the user's reduced-motion setting leaves. Full: every motion plays. Reduce: fades play; spatial
+// movement and loops land. Remove: every motion lands at once.
+enum class MotionMode : uint8_t
+{
+    Full,
+    Reduce,
+    Remove,
+};
+
+// The kind of a motion, which decides whether it plays under MotionMode::Reduce.
+enum class MotionClass : uint8_t
+{
+    Fade,    // color and opacity changes
+    Spatial, // offsets, sizes, glides, slides and turns
+    Loop,    // repeating motion: sweeps, pulses, caret blink
+};
+
 struct MotionPolicy
 {
+    // Kept first so MotionPolicy{true} is MotionMode::Remove and MotionPolicy{false} is MotionMode::Full.
     bool reducedMotion = false;
+    // The form reducedMotion takes: Reduce or Remove (Full is read as Remove).
+    MotionMode reducedForm = MotionMode::Remove;
+    [[nodiscard]] MotionMode Mode() const noexcept;
+    [[nodiscard]] bool Allows(MotionClass motion) const noexcept;
+    // True only under MotionMode::Full: a caller that does not name a motion class lands under Reduce and Remove.
     [[nodiscard]] bool ShouldAnimate() const noexcept;
+    // targetProgress whenever reducedMotion is on, also under Reduce for a fade that Allows permits; else animatedProgress.
     [[nodiscard]] float ResolveProgress(float animatedProgress, float targetProgress) const noexcept;
 };
 

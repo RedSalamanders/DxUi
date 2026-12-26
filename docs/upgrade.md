@@ -20,7 +20,8 @@ Behaviour an existing application meets without changing its code, and the addit
 [scrolling motion](#scrolling-motion), [paint scale inside translated
 controls](#paint-scale-inside-translated-controls), [hairlines and popup shadows](#hairlines-and-popup-shadows), [touch
 and pen as pointer input](#touch-and-pen-as-pointer-input), [control motion](#control-motion), [tab
-reorder](#tab-reorder), [page transitions](#page-transitions), [overlay materials](#overlay-materials), [public
+reorder](#tab-reorder), [page transitions](#page-transitions), [overlay materials](#overlay-materials), [marks of a Debug
+build](#marks-of-a-debug-build), [public
 structures that grew](#public-structures-that-grew) and [additive surface](#additive-surface).
 
 Not a compile break, but a consumer must know it: native frame pacing gives `ControlHost` new data members, so its object
@@ -303,6 +304,14 @@ of 1.5: up to 1,490 pixels by up to 169 levels a channel, no shape moved by a pi
 Under a translation of whole DIPs the pixels are the same as before (colour emoji can differ by a few levels);
 elsewhere text is drawn on its row and so differs. A pixel comparison of such a screen needs a new baseline.
 
+The same now applies inside a `ScrollPanel`: its content is drawn under its offset rounded to whole device pixels, and at
+125, 150 and 175% every control in a `ScrollPanel` scrolled away from 0 is painted at device scale, also at rest after a
+wheel notch. The three cases above go wrong there: for example a control that sizes a checker bitmap from the context's
+DPI draws it at 96 DPI and blurs it over its whole box (measured: about 7,000 to 13,700 pixels of an 80 x 56 DIP control).
+A control that takes its scale from `GetPaintScale()` and draws into the world it finds draws the same pixels as before.
+`GetScrollOffset()` and the scroll callback still report the offset you set; the content may be drawn up to half a device
+pixel from it (at 100% too), and clicks, popups and UI Automation follow the drawn content. At offset 0 nothing changes.
+
 ### Hairlines and popup shadows
 
 Behaviour change (no code change needed). Control outlines, separators and the other 1 DIP borders are now drawn on
@@ -335,7 +344,8 @@ Behaviour change (no code change needed). The state changes of `Button`, `Toggle
 `ProgressBar`, `ThroughputGraph`, `PageIndicator`, `TabControl`, `Splitter`, `NumericStepper`, `ColorSwatch` and
 `ColorPicker` move on the design system's springs: hover, focus and press follow `spring.micro` (150 ms response)
 instead of a fixed 140 ms, the disclosure chevron `spring.control` instead of 240 ms, and a press, which snapped, now
-eases. A control whose `Paint` your application calls itself (not through a `Panel` or the host's root) never animates:
+eases. A `TextField`'s hover and focus looks (its frame and focus accent bar), which snapped, move on `spring.micro`
+too, and so do a `ComboBox` field's hover, open and focus looks. A control whose `Paint` your application calls itself (not through a `Panel` or the host's root) never animates:
 every change of it lands at once. `Slider::SetValue` with the value the slider already has does nothing (it used to
 stop a pending thumb animation), and no public call stops a running thumb motion.
 `ThroughputGraph::SetTransitionDuration` has no effect. `Button::DebugGetHoverAnimationProgress`,
@@ -345,7 +355,13 @@ tick showed (the target at rest) and drive nothing. `EvaluateEasing` results cha
 and collapse slide its rows as one block on `spring.spatial` (about 300 ms at 60 Hz instead of 320 ms),
 `Tree::DebugGetExpansionRecords` always returns an empty span, and before each `GetVisibleItem` call every field of the
 row record is back at its declared default: a model may set only the fields it uses, and must not rely on values from
-an earlier row.
+an earlier row. A `MenuBar` item highlight fades in and out and its pressed tint eases under `spring.micro` (about 220 ms)
+instead of changing at once; the highlighted item, its resting colours and the bar's callbacks are unchanged. The
+host's tooltip fades in when it shows and out when it hides under `curve.fade` (140 ms) instead of appearing and
+vanishing at once: `HasTooltip`, `GetTooltipText`, its delays and its inspection change at once as before, and the host
+asks for a frame each while the picture moves (none under reduced motion, unless the theme selects the `Reduce` form,
+which keeps the fade). A `TooltipLayer` you place in a control tree
+does not fade.
 
 ### Tab reorder
 
@@ -366,8 +382,29 @@ flies to its new place. A connected transition lasts until the flight lands (abo
 then a pointer inside the `PageHost` reaches nothing. At `SetPage` the outgoing page's input ends: its captures and
 contacts are cancelled, a focus inside it is cleared, its scrollers stop. The library sets no new focus: set it into
 the incoming page yourself. Snapshots take at most 16 MiB per `PageHost` (`EmbeddedStatistics::pageSnapshotBytes`); a
-larger page is painted live instead. A hidden page of a `PageHost` is no longer drawn. See [page
-transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
+larger page is painted live instead. A hidden page of a `PageHost` is no longer drawn. A `SetPage` made while the
+`PageHost` is not shown (itself or an ancestor hidden, its embedded view hidden or of no size, its window hidden, never
+shown, minimised at the top level, below an ancestor window that is hidden, minimised or in a redraw block, or with its
+own presentation or redraw off) lands inside the call: the page that leaves is destroyed before `SetPage` returns.
+Before, that page lived until the next show, which then played the transition. A host with no window yet, and an
+embedded view before its first `Prepare`, count as shown: a page replaced there leaves in a transition, which is held
+until the frames come. See [page transitions](../Specs/UI/UI_ControlsAndLayout.md#page-transitions).
+
+A page change is refused when code of yours takes the `PageHost` out of its window or view after `SetPage` has attached
+the new page and before it has installed it, also when that code puts it back: the new page is detached and destroyed,
+and the `PageHost` keeps the page it has, if one is left. That code is a page's or a child's detach, the destructor of a
+page that was already leaving or was never painted, or a focus, capture, tooltip or invalidation callback. Before, some
+of these changes ended with the new page installed, and `SetPage(nullptr)` removed the page. If your code moves the
+`PageHost` there, call `SetPage` again afterwards; `GetPage()` tells which page is shown. A `PageHost` moved while the
+new page is attached, with no page transition running, or in the destructor of the page shown at a change that lands at
+once, still takes the new page with it, unless your code moves it again each time the page has followed: after four times
+the page is left on no window or view, and a `PageHost` that is on one refuses it. Moved while the new page is attached
+during a running transition, it refuses that page, as above.
+
+A `PropagateHost` override of yours may be called with the host its control is on already, or with `nullptr` for a
+control that is on none. Pass the call to the base each time. An override that keeps the control from its panel's host in
+`AddChild` is called up to four times more there. If it has put the control on another host, the control no longer stays
+on that one: it ends on no host.
 
 ### Overlay materials
 
@@ -388,11 +425,25 @@ instead: the Hyperlink button text, the ProgressBar fill, the Slider touch halo,
 unselected `List`, `Grid` or `Tree` row and `ThemePalette::focusStroke` (focused field border, caret, current row
 rectangle). Other themes, and high-contrast themes whose selection colour reads, do not change.
 
+### Marks of a Debug build
+
+A Debug build of DxUi now draws a magenta outline and a line of text over a control that paints outside its bounds
+because its layout gave it too little room, and writes one message for the control's bounds to the debugger's output
+and to `DxUi::Diagnostics::sink`. Nothing changes in a Release build. If a mark appears, correct the layout: the
+message says which control and gives a size, and [the guide](layout.md#a-control-smaller-than-what-it-draws) says how
+to read it. A test harness that compares pictures of a Debug build either corrects the layout or sets
+`DxUi::Diagnostics::paintBoundsMark = false` (`<DxUi/Diagnostics.h>`) at its start, in each executable or DLL that
+links DxUi (each has its own switch); a sink that fails a test on any warning meets the new message too. `ControlHost`
+has two more data members in a Debug build only: build the library and the application in the same configuration, as
+before.
+
 ### Public structures that grew
 
 Not a compile break: these public structures gained fields at their end, so positional initialisation of the fields
 before them keeps its meaning and the new fields take their defaults. `ThemePalette` gains `scrollEdgeFadeDip` (16): a
-palette you build yourself now paints edge fades in `Grid` and `Tree`; set it to 0 to keep the old look.
+palette you build yourself now paints edge fades in `Grid` and `Tree`; set it to 0 to keep the old look. It also gains
+`reducedMotionForm` (`MotionMode::Remove`, every change lands at once under reduced motion, as before), and
+`MotionPolicy` gains `reducedForm`, the same choice.
 `GridVisibleWorkMetrics` gains `verticalScrollOffsetDip` and `visiblePendingCellCount`; `GridDebugRowVisualState` and
 `GridDebugCellVisualState` gain `pending`, `failed`, `placeholderFillArgb` and `placeholderOutlineArgb`;
 `EmbeddedStatistics` gains `pageSnapshotBytes`; `PageHostDebugState` gains the connected cross-fade, the pages'
@@ -410,13 +461,19 @@ No code change is needed for any of these:
 - Render effects (`DXUI_HAS_RENDER_EFFECTS`): `Control::SetRenderTransform`, `SetOpacity`, `SetClip` (a rectangle or a
   rounded rectangle), `ClearClip` and their getters, each at once or animated under a `PropertyMotion` token. See
   [transform, opacity and clip](controls.md#transform-opacity-and-clip).
+- Reduced motion that keeps fades (`DXUI_HAS_MOTION_MODES`): `ThemePalette::reducedMotionForm`, `MotionMode`,
+  `MotionClass`, `MotionPolicy::Mode` and `MotionPolicy::Allows`. Set the field to `MotionMode::Reduce` to keep color
+  and opacity fades while `reducedMotion` is on. See [the rule](../Specs/UI/UI_ThemeAndTypography.md#reduced-motion).
 - `ControlHost::GetPaintScale()`, see [above](#paint-scale-inside-translated-controls).
-- `SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` on `StackPanel`, `FlexPanel` and `FormPanel` (off by
-  default): glide the children a layout moved.
+- `SetLayoutTransitionEnabled` and `IsLayoutTransitionEnabled` on `StackPanel`, `FlexPanel`, `FormPanel` and `Grid` (off by
+  default): glide the children a layout moved, and a `Grid`'s rows in view after `NotifyDataChanged`.
 - Asynchronous `Grid` rows (`DXUI_HAS_ASYNC_MODELS`): `ModelRowState`, `ModelRowRun`, `IGridRowAvailability`,
   `Grid::NotifyRowStatesChanged`, `GetRowRequestGeneration`, `SetPendingStateText` and `SetFailedStateText`. A model
   that does not derive from `IGridRowAvailability` is read as before. See [Grid rows that load
   later](controls.md#grid-rows-that-load-later).
+- Asynchronous `Tree` rows (`DXUI_HAS_ASYNC_TREE_ROWS`): `ITreeRowAvailability`, `Tree::NotifyRowStatesChanged`,
+  `GetRowRequestGeneration`, `SetPendingStateText` and `SetFailedStateText`. A model that does not derive from
+  `ITreeRowAvailability` is read as before. See [Tree rows that load later](controls.md#tree-rows-that-load-later).
 - `PointerDetails::timeUs`, each pointer sample's time for a fling's speed; left at 0, the host stamps the event.
 - `EmbeddedStatistics::pageSnapshotBytes` (`DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`).
 - `ThemePalette::scrollEdgeFadeDip` and `GridVisibleWorkMetrics::verticalScrollOffsetDip` and
@@ -425,7 +482,8 @@ No code change is needed for any of these:
   cursor) and `Tick`; `Grid` and `Tree` override `OnMouseMiddleDown` (a middle press stops a moving list, then is not
   handled), and `Tree` and `TabControl` override `OnHidden`.
 - `Tree::NotifyDataChanged` after rows were inserted or removed above the viewport keeps the rows in view where they
-  were.
+  were. At a reorder drop whose move is published inside `OnTreeReorder`, the view does not follow a dragged row that
+  was its first row: the scroll position stays.
 - Diagnostics builds: `ControlHost::DebugSetPointerDetails`, `Grid::DebugGetVerticalScrollOffsetDip`,
   `DebugSetVerticalScrollOffset`, `DebugGetHoveredRow`, `DebugGetPaintBookkeeping`, `DebugGetPlaceholderRowRects`,
   `DebugHoldsCellData`, `DebugCellDataCapacity`, `Tree::DebugGetVerticalScrollOffsetDip`,

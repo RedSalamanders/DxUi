@@ -1,5 +1,6 @@
 #include "Controls.Tests.RichSemanticGeometry.h"
 #include "Controls.Tests.DxUiTestHelpers.h"
+#include "Controls/DxUi.RichPageFlow.h"
 #include "Controls/DxUi.SemanticExtensions.h"
 #include "Support.Tests.FatalChildren.h"
 #include "Support.Tests.PreparedFlowchart.h"
@@ -231,6 +232,180 @@ void TestRichPaperNativeLineSpacingAndJustification()
     for (std::size_t pixel = 0u; pixel < pixels.size(); pixel += 4u)
         visibleRightStroke = visibleRightStroke || (pixels[pixel] > 170u && pixels[pixel + 1u] < 180u && pixels[pixel + 2u] > 170u);
     Require(visibleRightStroke, "a colored right border survives the physical column clip");
+}
+
+// A software picture of prepared paper geometry: magenta decoration on white, one device pixel per DIP.
+struct PaperPicture
+{
+    static constexpr UINT width = 300u, height = 500u;
+    PaperPicture()
+    {
+        THROW_IF_FAILED(imaging->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, bitmap.put()));
+        THROW_IF_FAILED(drawing->CreateWicBitmapRenderTarget(bitmap.get(), D2D1::RenderTargetProperties(), target.put()));
+        target->SetDpi(96.f, 96.f);
+        THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), text.put()));
+        THROW_IF_FAILED(target->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Magenta), decoration.put()));
+    }
+    template <class Draw> void Paint(Draw&& draw)
+    {
+        target->BeginDraw();
+        target->Clear(D2D1::ColorF(D2D1::ColorF::White));
+        draw();
+        THROW_IF_FAILED(target->EndDraw());
+        const WICRect all{0, 0, static_cast<INT>(width), static_cast<INT>(height)};
+        THROW_IF_FAILED(bitmap->CopyPixels(&all, width * 4u, static_cast<UINT>(pixels.size()), pixels.data()));
+    }
+    [[nodiscard]] bool Blank() const noexcept
+    {
+        return std::ranges::all_of(pixels, [](BYTE value) { return value == 255u; });
+    }
+    // The rows in [first, last) that a horizontal decoration stroke crosses, seen at one column of pixels.
+    [[nodiscard]] unsigned StrokeRows(float x, float first, float last) const noexcept
+    {
+        unsigned rows{};
+        for (auto y = static_cast<std::size_t>(first); y < static_cast<std::size_t>(last) && y < height; ++y)
+        {
+            const auto* pixel = pixels.data() + (y * width + static_cast<std::size_t>(x)) * 4u;
+            rows += pixel[0] > 170u && pixel[1] < 200u && pixel[2] > 170u;
+        }
+        return rows;
+    }
+
+    wil::com_ptr<IWICImagingFactory> imaging = CreateWicFactoryForTest();
+    wil::com_ptr<ID2D1Factory> drawing       = PreparedFlowchartTests::DrawingFactory();
+    wil::com_ptr<IWICBitmap> bitmap;
+    wil::com_ptr<ID2D1RenderTarget> target;
+    wil::com_ptr<ID2D1SolidColorBrush> text, decoration;
+    std::vector<BYTE> pixels = std::vector<BYTE>(std::size_t{width} * height * 4u);
+};
+
+void TestPaperFlowWideBandStartsBelowBothColumns()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    // Columns of 90 DIP from 10 to 110 down the page: three lines in the first, one in the second.
+    const PaperLayout paper{
+        .widthDip = 220.f, .heightDip = 120.f, .leftDip = 10.f, .topDip = 10.f, .rightDip = 10.f, .bottomDip = 10.f, .columnGapDip = 20.f, .columns = 2u};
+    for (const bool fits : {true, false})
+    {
+        const std::array bands{PaperBand{0.f, 20.f, true},
+                               PaperBand{20.f, 40.f},
+                               PaperBand{40.f, 60.f},
+                               PaperBand{60.f, 80.f},
+                               PaperBand{80.f, 100.f},
+                               PaperBand{100.f, fits ? 108.f : 120.f, true},
+                               PaperBand{fits ? 108.f : 120.f, 140.f}};
+        PaperFlow flow(paper);
+        flow.Prepare(bands);
+        const auto first = flow.SpansAt(0u);
+        Require(first.size() >= 3u && first[1].bounds.left == 10.f && first[1].bounds.bottom == 96.f && first[2].bounds.left == 120.f &&
+                    first[2].bounds.bottom == 56.f,
+                "the narrow lines fill the first column and begin the second");
+        const auto& wide = fits ? first[3] : flow.SpansAt(1u)[0];
+        Require(wide.top == 100.f && wide.bounds.left == 10.f && wide.bounds.right == 210.f,
+                "a full-width band after the second column starts at the left margin");
+        Require(wide.bounds.top == (fits ? 102.f : 130.f), "a full-width band starts below the lowest column, or on the next page when it does not fit there");
+    }
+}
+
+void TestRichPaperCalloutBottomEdgeFollowsItsLastLine()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (initialized != RPC_E_CHANGED_MODE)
+        THROW_IF_FAILED(initialized);
+    const auto apartment = wil::scope_exit([&]() noexcept
+    {
+        if (SUCCEEDED(initialized))
+            CoUninitialize();
+    });
+    PaperPicture picture;
+    const auto write  = RichSemanticGeometryTests::Factory();
+    std::wstring code = L"> [!NOTE]\n> Opening.\n>\n> ```text\n", prose = L"> [!NOTE]\n> Opening.\n>\n> Closing.";
+    for (unsigned line = 0u; line < 14u; ++line)
+    {
+        code += L"> row\n";
+        prose += line < 11u ? L"  \n> row" : L"";
+    }
+    code += L"> last\n> ```\n\nFollowing.\n";
+    prose += L"  \n> last\n\nFollowing.\n";
+    struct Case
+    {
+        const std::wstring* text;
+        std::size_t wideUntil;
+        bool wideEnd;
+        const char* message;
+    };
+    // The width changes inside the panel each time. Its last lines are in a column, except where a code block that begins
+    // before the change keeps the full width to its end.
+    for (const auto& [text, wideUntil, wideEnd, message] :
+         {Case{&code, code.find(L"```text"), false, "a panel that ends with a code block in the second column closes under that block"},
+          Case{&prose, prose.find(L"Closing"), false, "a panel that ends with text in the second column closes under that text"},
+          Case{&code, code.find(L"row", code.find(L"row") + 1u), true, "a panel that ends with a full-width code block closes across the full width"}})
+    {
+        const auto& source  = *text;
+        const auto document = RichSemanticDocumentTests::Build(source, MarkdownProfile::RichMarkdown);
+        LayoutOptions options;
+        options.fontSizeDip          = 14.f;
+        options.markdownPresentation = MarkdownPresentationStyle::Subtle;
+        options.paper                = PaperLayout{.widthDip     = 290.f,
+                                                   .heightDip    = wideEnd ? 480.f : 280.f,
+                                                   .leftDip      = 20.f,
+                                                   .topDip       = 20.f,
+                                                   .rightDip     = 20.f,
+                                                   .bottomDip    = 20.f,
+                                                   .columnGapDip = 10.f,
+                                                   .columns      = 2u,
+                                                   .wideUntil    = wideUntil};
+        options.widthDip             = options.paper->WidthFor(false);
+        PreparedSemanticGeometry geometry;
+        geometry.Begin(write.get(), document, options);
+        RichSemanticGeometryTests::Complete(geometry);
+        const auto last = geometry.SourceCaret(source.find(L"last"));
+        const auto end  = last.y + last.height;
+        Require((last.x > 150.f) != wideEnd && end + 34.f < options.paper->heightDip - 20.f, "the panel ends on the first page with room for its bottom edge");
+        picture.Paint([&] { geometry.Draw(picture.target.get(), picture.text.get(), picture.decoration.get(), {}, 0.f, 480.f); });
+        // Seen at the right of the second column, clear of the text. A code block has a trailing empty line and its own
+        // bottom edge above the edge of the panel.
+        Require(picture.StrokeRows(240.f, end + 3.f, end + 34.f) != 0u, message);
+    }
+}
+
+void TestRichPaperOutlinesRefuseAnUnusableViewport()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    const auto initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (initialized != RPC_E_CHANGED_MODE)
+        THROW_IF_FAILED(initialized);
+    const auto apartment = wil::scope_exit([&]() noexcept
+    {
+        if (SUCCEEDED(initialized))
+            CoUninitialize();
+    });
+    PaperPicture picture;
+    const auto write    = RichSemanticGeometryTests::Factory();
+    const auto document = RichSemanticDocumentTests::Build(L"One page.\n");
+    LayoutOptions options;
+    options.paper    = PaperLayout{.widthDip = 290.f, .heightDip = 400.f, .leftDip = 20.f, .topDip = 20.f, .rightDip = 20.f, .bottomDip = 20.f};
+    options.widthDip = options.paper->WidthFor(false);
+    PreparedSemanticGeometry geometry;
+    geometry.Begin(write.get(), document, options);
+    RichSemanticGeometryTests::Complete(geometry);
+    const auto outlines = [&](float top, float bottom)
+    { picture.Paint([&] { geometry.DrawPageOutlines(*picture.target.get(), picture.decoration.get(), {2.f, 2.f}, top, bottom); }); };
+    outlines(0.f, 400.f);
+    Require(! picture.Blank(), "an ordinary viewport draws the outline of its page");
+    constexpr auto nan      = std::numeric_limits<float>::quiet_NaN();
+    constexpr auto infinity = std::numeric_limits<float>::infinity();
+    // A top that is a number with a bottom that is not walked page numbers without end before the function refused it.
+    for (const auto& [top, bottom] :
+         {std::pair{nan, nan}, std::pair{nan, 400.f}, std::pair{0.f, nan}, std::pair{400.f, 0.f}, std::pair{0.f, infinity}, std::pair{-infinity, 400.f}})
+    {
+        outlines(top, bottom);
+        Require(picture.Blank(), "a viewport that is not finite, or is reversed, draws no page outline");
+    }
 }
 void TestRichPaperGeneratedBibliographyReprepares()
 {
@@ -802,6 +977,52 @@ void TestRichSemanticQuoteInsets()
             Require(geometry.Height() > 0.0f && std::isfinite(narrow.x) && std::isfinite(narrow.y) && narrow.height > 0.0f &&
                         geometry.Document().Syntax()->Source() == source,
                     "narrow quote padding retains finite positive text geometry and exact source");
+        }
+}
+void TestRichPaperWideQuoteInsets()
+{
+    using namespace DxUi::RichText;
+    using namespace DxUi::RichText::Detail;
+    const auto write          = RichSemanticGeometryTests::Factory();
+    const std::wstring source = L"> A useful notebook keeps the observation beside its explanation.\n\n> Outer body\n>\n> > Nested body\n\n"
+                                L"> | Field | Value |\n> | --- | --- |\n> | Name | Lantern |\n\n";
+    const auto body           = source.size();
+    const auto document       = RichSemanticDocumentTests::Build(source + L"> A quote of the column that wraps over some lines.\n");
+    for (const auto style : {MarkdownPresentationStyle::Default, MarkdownPresentationStyle::Subtle})
+        for (const bool rtl : {false, true})
+        {
+            LayoutOptions options;
+            options.fontSizeDip          = 16.f;
+            options.markdownPresentation = style;
+            options.readingDirection     = rtl ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+            options.paper                = PaperLayout{.widthDip     = 500.f,
+                                                       .heightDip    = 2000.f,
+                                                       .leftDip      = 20.f,
+                                                       .topDip       = 20.f,
+                                                       .rightDip     = 20.f,
+                                                       .bottomDip    = 20.f,
+                                                       .columnGapDip = 20.f,
+                                                       .columns      = 2u,
+                                                       .wideUntil    = body};
+            options.widthDip             = options.paper->WidthFor(false);
+            PreparedSemanticGeometry geometry;
+            geometry.Begin(write.get(), document, options);
+            RichSemanticGeometryTests::Complete(geometry);
+            std::size_t children{};
+            const auto elements = document->Elements();
+            for (std::size_t child = 0u; child < elements.size(); ++child)
+            {
+                const auto parent = elements[child].parent;
+                if (parent == MarkdownNoNode || elements[parent].role != SemanticRole::Quote)
+                    continue;
+                const auto frame  = geometry.ElementBounds(parent);
+                const auto bounds = geometry.ElementBounds(child);
+                Require(frame && bounds, "a quote of the paper and its content have prepared frames");
+                ++children;
+                Require(bounds->left >= frame->left + 5.9f && bounds->right <= frame->right - 5.9f,
+                        "a quote leaves six DIP on both sides of its content at the full width and in a column");
+            }
+            Require(children >= 5u, "fixture exercises full-width, nested, table and column quotes");
         }
 }
 void TestRichSemanticInsetsAndCompletedTasks()
@@ -2066,6 +2287,41 @@ void TestRichSemanticNativeRenderingAdmissionFallback()
         });
     });
 }
+void TestRichSemanticNativePaperReferenceText()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&] {
+        RichSemanticEditorTests::PaperReferenceText(window.Host(),
+                                                    [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
+void TestRichSemanticNativePaperCitationStyles()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::PaperCitationStyles(window.Host(),
+                                                     [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
+void TestRichSemanticNativePaperReferenceOrder()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::PaperReferenceOrder(window.Host(),
+                                                     [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
+void TestRichSemanticNativePaperHeadingChangeRetriesSemantics()
+{
+    AttachedHostWindow window;
+    RichSemanticTests::Run([&]
+    {
+        RichSemanticEditorTests::PaperHeadingChangeRetriesSemantics(
+            window.Host(), [&] { Require(PrepareNativeContentForTests(window.Host()), "prepare native paper heading"); });
+    });
+}
 void TestRichSemanticScriptColorTargetCapability()
 {
     RichSemanticTests::Run([] { RichSemanticGeometryTests::ScriptColorTargetCapability(); });
@@ -2083,6 +2339,10 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestRichPaperNativeLineSpacingAndJustification);
     DXUI_RUN_TEST(TestRichPaperGeneratedBibliographyReprepares);
     DXUI_RUN_TEST(TestRichPaperVisibleCodeUsesPageViewport);
+    DXUI_RUN_TEST(TestRichPaperWideQuoteInsets);
+    DXUI_RUN_TEST(TestPaperFlowWideBandStartsBelowBothColumns);
+    DXUI_RUN_TEST(TestRichPaperCalloutBottomEdgeFollowsItsLastLine);
+    DXUI_RUN_TEST(TestRichPaperOutlinesRefuseAnUnusableViewport);
 #if DXUI_ENABLE_DIAGNOSTICS
     DXUI_RUN_TEST(TestRichSemanticNativeTitleTooltips);
     DXUI_RUN_TEST(TestRichHoverIndexNativeGate);
@@ -2127,4 +2387,8 @@ void RunRichSemanticGeometryTests()
 #endif
     DXUI_RUN_TEST(TestRichSemanticNativeRetainedRendering);
     DXUI_RUN_TEST(TestRichSemanticNativeRenderingAdmissionFallback);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperReferenceText);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperCitationStyles);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperReferenceOrder);
+    DXUI_RUN_TEST(TestRichSemanticNativePaperHeadingChangeRetriesSemantics);
 }

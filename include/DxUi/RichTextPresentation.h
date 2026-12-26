@@ -59,7 +59,10 @@ enum class PaperCitationStyle
 
 struct PaperReference
 {
-    std::wstring key, author, year, entry;
+    std::wstring key                                      = std::wstring(0u, L' ');
+    std::wstring author                                   = std::wstring(0u, L' ');
+    std::wstring year                                     = std::wstring(0u, L' ');
+    std::wstring entry                                    = std::wstring(0u, L' ');
     bool operator==(const PaperReference&) const noexcept = default;
 };
 
@@ -72,7 +75,11 @@ struct PaperHeading
     std::wstring runningTitle        = std::wstring(0u, L' ');
     std::wstring runningFontFamily   = std::wstring(0u, L' ');
     PaperCitationStyle citationStyle = PaperCitationStyle::None;
-    std::shared_ptr<const std::vector<PaperReference>> references; // Sorted by exact key.
+    // In ascending order of exact key; of records with equal keys, the first is used. RichTextEditor::TrySetAppearance
+    // refuses another order, a string that is not valid UTF-16 or holds a NUL, and an unknown citationStyle with
+    // SourceResult::InvalidSource. A direct user of SemanticBuilder::SetPaperHeading must supply a valid table: a
+    // malformed string that the text cites is a contract failure there.
+    std::shared_ptr<const std::vector<PaperReference>> references;
     bool appendReferences{};
     bool operator==(const PaperHeading&) const noexcept = default;
 };

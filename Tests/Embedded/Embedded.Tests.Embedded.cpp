@@ -115,11 +115,18 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.ControlMotionCatalog.h"
 #include "Embedded.Tests.CrispGeometry.h"
 #include "Embedded.Tests.Fx8KeystrokeTiming.h"
+#include "Embedded.Tests.HighContrastColors.h"
 #include "Embedded.Tests.IncrementalPublication.h"
+#include "Embedded.Tests.MenuPopupHighlight.h"
 #include "Embedded.Tests.MotionValueFx11.h"
 #include "Embedded.Tests.PageTransitions.h"
 #include "Embedded.Tests.PaintRegions.h"
+#include "Embedded.Tests.ReducedMotionFx11.h"
 #include "Embedded.Tests.RenderEffects.h"
+#include "Embedded.Tests.ResetModelCalls.h"
+// W5.5: a Grid's rows glide after a data change (after the accessibility build cost tests, whose client it uses).
+#include "Embedded.Tests.GridRowGlide.h"
+#include "Embedded.Tests.LandingDrops.h"
 #include "Embedded.Tests.RetainedTextLayouts.h"
 #include "Embedded.Tests.RichDocumentStorageResources.h"
 #include "Embedded.Tests.RichGeometryResources.h"
@@ -135,10 +142,12 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Embedded.Tests.SelectionMotion.h"
 #include "Embedded.Tests.SemanticConcurrentReads.h"
 #include "Embedded.Tests.SemanticProjection.h"
+#include "Embedded.Tests.SmallBoundsPaint.h"
 #include "Embedded.Tests.TextFieldPaint.h"
 #include "Embedded.Tests.TextHistory.h"
 #include "Embedded.Tests.TraceProvider.h"
 #include "Embedded.Tests.TreeDataPaths.h"
+#include "Embedded.Tests.TreeReorderGlide.h"
 #include "Embedded.Tests.UiaTextProvider.h"
 #include "Embedded.Tests.UnseenMotion.h"
 #include "Embedded.Tests.WorkCounters.h"
@@ -148,7 +157,12 @@ static HRESULT PrepareRichEmbeddedContent(DxUi::EmbeddedHost& view, UINT width, 
 #include "Support.Tests.RichSemanticGeometry.h"
 
 // After the Tree data path tests, whose allocation stacks it uses.
+#include "Embedded.Tests.AttachParentDestroyed.h"
+#include "Embedded.Tests.Expander.h"
 #include "Embedded.Tests.PanelGlide.h"
+#include "Embedded.Tests.TabReorderGlide.h"
+#include "Embedded.Tests.TabTravel.h"
+#include "Embedded.Tests.TagPickerFrame.h"
 
 #if defined(DXUI_HAS_INTRINSIC_LAYOUT)
 #include "Embedded.Tests.FormLayoutBenchmark.h"
@@ -762,7 +776,10 @@ __declspec(noinline) static void TestTickDirtying(GraphicsFixture& gpu)
     fieldPtr->SetBounds(D2D1::RectF(8, 8, 300, 48));
     view.Controls().SetRoot(std::move(field));
     // The caret blinks only with motion on, at the user's blink time: both pinned, never read from this desktop.
+    // In High Contrast the field's focus look lands at once (W5.4: elsewhere it moves under spring.micro and its ticks
+    // repaint the field until it lands), so the caret's phase is the only thing a tick can change here.
     auto motion          = view.Controls().GetTheme();
+    motion.highContrast  = true;
     motion.reducedMotion = false;
     view.Controls().SetTheme(motion);
     view.Controls().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{530u, 0u});
@@ -1986,6 +2003,279 @@ struct Report final
 } // namespace VerifyEveryPublication
 #endif
 
+// A size a hover or press wash carries (the RadioButton's dot, the Toggle's knob) counts as a paint away from its place while the
+// wash is in flight, and not at rest.
+static void TestWashedSizesCountOnlyInFlight()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "washed sizes WARP device");
+    for (const bool radio : {true, false})
+    {
+        const std::string name = radio ? "W5.14 RadioButton dot: " : "W5.14 Toggle knob: ";
+        PageTransitionTests::PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 100.0f));
+        DxUi::Control* control = nullptr;
+        if (radio)
+        {
+            auto* const button = view.root->AddChild<DxUi::RadioButton>(L"Radio");
+            button->SetChecked(true);
+            control = button;
+        }
+        else
+            control = view.root->AddChild<DxUi::Toggle>(L"Toggle");
+        control->SetBounds(D2D1::RectF(10.0f, 120.0f, 200.0f, 152.0f));
+        for (size_t frame = 0u; frame < 100u; ++frame)
+            view.Advance(16u);
+        const auto paints = [&](size_t frames)
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            for (size_t frame = 0u; frame < frames; ++frame)
+            {
+                view.view.Controls().Invalidate();
+                view.Advance(16u);
+            }
+            return scope.Delta().frame.motionOffsetPaints;
+        };
+        const auto shown = [&](std::string_view what)
+        {
+            const uint64_t moving = paints(5u);
+            for (size_t frame = 0u; frame < 100u; ++frame)
+                view.Advance(16u);
+            const uint64_t rest = paints(5u);
+            std::cout << name << what << ": " << moving << " of 5 paints counted in flight, " << rest << " of 5 at rest\n";
+            Check(moving >= 3u, (name + std::string(what) + " counts in flight").c_str());
+            Check(rest == 0u, (name + std::string(what) + " counts nothing at rest").c_str());
+        };
+        Check(paints(5u) == 0u, (name + "nothing counts before a change").c_str());
+        const D2D1_POINT_2F point = D2D1::Point2F(30.0f, 136.0f);
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Move, point.x, point.y}));
+        shown("hover");
+        Check(control->OnMouseDown(view.view.Controls(), point, false, 0u), (name + "takes the press").c_str());
+        shown("press");
+    }
+    std::cout << "PASS W5.14 a size carried by a wash counts in flight only\n";
+}
+
+// One paint resolves the styles its drawing needs and none for the motion counter: one at rest, the two ends of the hover wash in
+// flight, one in the first frame of a press (the look it starts from) and, later in it, the look at each end twice (as shown, and with
+// the hover and focus washes at their ends, which choose the colors' space).
+static void TestPaintResolvesNoStyleForTheCounter()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "style resolutions WARP device");
+    std::string failures;
+    for (const std::string_view kind : {"Button", "Toggle", "RadioButton"})
+    {
+        PageTransitionTests::PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 100.0f));
+        DxUi::ControlHost& host = view.view.Controls();
+        view.pages->SetVisible(false); // its page's own buttons
+        DxUi::Control* control = nullptr;
+        if (kind == "Button")
+            control = view.root->AddChild<DxUi::Button>(L"Button");
+        else if (kind == "Toggle")
+            control = view.root->AddChild<DxUi::Toggle>(L"Toggle");
+        else
+        {
+            auto* const radio = view.root->AddChild<DxUi::RadioButton>(L"Radio");
+            radio->SetChecked(true);
+            control = radio;
+        }
+        control->SetBounds(D2D1::RectF(10.0f, 120.0f, 200.0f, 152.0f));
+        host.SetFocusControl(control);
+        const auto settle = [&view]
+        {
+            for (size_t frame = 0u; frame < 100u; ++frame)
+                view.Advance(16u);
+        };
+        const auto paint = [&](std::string_view what, uint64_t stepMs, uint64_t styles, bool moves)
+        {
+            const DxUi::Detail::WorkCounterScope scope;
+            host.Invalidate();
+            view.Advance(stepMs);
+            const auto delta = scope.Delta().frame;
+            std::cout << "W5.14 " << kind << ", " << what << ": " << delta.styleResolutions << " styles, " << delta.motionOffsetPaints << " counted\n";
+            if (delta.styleResolutions != styles || (delta.motionOffsetPaints != 0u) != moves)
+                failures += "\n  " + std::string(kind) + ", " + std::string(what) + ": " + std::to_string(delta.styleResolutions) + " styles for " +
+                            std::to_string(styles) + ", " + std::to_string(delta.motionOffsetPaints) + " counted";
+        };
+        settle();
+        paint("at rest", 16u, 1u, false);
+        const D2D1_POINT_2F point = D2D1::Point2F(30.0f, 136.0f);
+        static_cast<void>(view.view.DispatchPointer({DxUi::PointerAction::Move, point.x, point.y}));
+        paint("a hover's first frame", 0u, 1u, kind != "Button");
+        paint("a hover in flight", 32u, 2u, kind != "Button"); // a Button's hover moves colors alone
+        settle();
+        Check(control->OnMouseDown(host, point, false, 0u), "the control takes the press");
+        paint("a press's first frame", 0u, 1u, true);
+        paint("a press in flight", 32u, 4u, true);
+        settle();
+        paint("pressed", 16u, 1u, false);
+    }
+    Check(failures.empty(), ("a paint resolves no style that only the motion counter reads:" + failures).c_str());
+    std::cout << "PASS W5.14 a paint resolves no style for the motion counter\n";
+}
+
+// The motions FX11 does not hold, and the two ends of one it does: each counts in flight, from the frame of the change on where the
+// thing is drawn at its old place, and not at rest, nor where nothing is seen to move.
+static void TestMovingThingsCountOnlyInFlight()
+{
+    GraphicsFixture gpu;
+    Hr(gpu.Create(true), "moving things WARP device");
+    const D2D1_RECT_F bounds = D2D1::RectF(0.0f, 0.0f, 300.0f, 100.0f);
+    const D2D1_RECT_F place  = D2D1::RectF(10.0f, 110.0f, 290.0f, 190.0f);
+    using PageTransitionTests::PageView;
+    const auto painted = [](PageView& view, uint64_t stepMs)
+    {
+        const DxUi::Detail::WorkCounterScope scope;
+        view.view.Controls().Invalidate();
+        view.Advance(stepMs);
+        return scope.Delta().frame.motionOffsetPaints;
+    };
+    const auto settle = [](PageView& view)
+    {
+        for (size_t frame = 0u; frame < 100u; ++frame)
+            view.Advance(16u);
+    };
+    // `change` moves one thing: `expected` paints in the frame of the change and in each of the next three, none before and at rest.
+    const auto counts = [&](PageView& view, const std::string& name, uint64_t expected, const std::function<void()>& change)
+    {
+        settle(view);
+        const uint64_t before = painted(view, 16u);
+        change();
+        const std::array<uint64_t, 4u> moving{painted(view, 0u), painted(view, 16u), painted(view, 16u), painted(view, 16u)};
+        settle(view);
+        const uint64_t rest = painted(view, 16u);
+        std::cout << "W5.14 " << name << ": " << before << " before, " << moving[0] << " " << moving[1] << " " << moving[2] << " " << moving[3]
+                  << " in flight, " << rest << " at rest\n";
+        Check(before == 0u && rest == 0u, ("W5.14 " + name + " counts nothing at rest").c_str());
+        Check(std::ranges::all_of(moving, [expected](uint64_t paints) { return paints == expected; }), ("W5.14 " + name + " counts in flight").c_str());
+    };
+    {
+        PageView view(gpu, bounds);
+        auto* const dots = view.root->AddChild<DxUi::PageIndicator>();
+        dots->SetBounds(place);
+        dots->SetPageCount(4u);
+        counts(view, "PageIndicator dots", 1u, [&] { dots->SetSelectedIndex(2u); });
+    }
+    {
+        PageView view(gpu, bounds);
+        auto* const tabs = view.root->AddChild<DxUi::TabControl>();
+        tabs->SetBounds(place);
+        for (const wchar_t* const title : {L"One", L"Two", L"Three"})
+            static_cast<void>(tabs->AddTab<DxUi::Panel>(title));
+        tabs->SetSelectedIndex(0u);
+        counts(view, "TabControl indicator", 1u, [&] { tabs->SetSelectedIndex(2u); });
+    }
+    // The newest value moves the line of two samples. One sample draws no line: nothing is seen to move.
+    for (const size_t samples : {size_t{2u}, size_t{1u}})
+    {
+        PageView view(gpu, bounds);
+        auto* const graph = view.root->AddChild<DxUi::ThroughputGraph>();
+        graph->SetBounds(place);
+        std::array<DxUi::ThroughputGraphSample, 2u> values{};
+        values[0].value = 10.0;
+        values[1].value = 10.0;
+        graph->SetSamples(std::span(values).first(samples));
+        counts(view,
+               samples == 2u ? "ThroughputGraph line" : "ThroughputGraph with one sample",
+               samples == 2u ? 1u : 0u,
+               [&]
+        {
+            values[samples - 1u].value = 80.0;
+            graph->SetSamples(std::span(values).first(samples));
+        });
+    }
+    // Two things may move: the panel's height and its chevron, the text of a pressed button.
+    const auto countsSome = [&](PageView& view, const std::string& name, uint64_t expected)
+    {
+        const uint64_t inFlight = painted(view, 16u) + painted(view, 16u) + painted(view, 16u);
+        settle(view);
+        const uint64_t rest = painted(view, 16u);
+        std::cout << "W5.14 " << name << ": " << inFlight << " in three frames, " << rest << " at rest\n";
+        Check(inFlight == expected && rest == 0u, ("W5.14 " + name + " counts in flight only").c_str());
+    };
+    {
+        PageView view(gpu, bounds);
+        auto* const button = view.root->AddChild<DxUi::Button>(L"Press");
+        button->SetBounds(D2D1::RectF(10.0f, 120.0f, 200.0f, 152.0f));
+        settle(view);
+        Check(button->OnMouseDown(view.view.Controls(), D2D1::Point2F(30.0f, 136.0f), false, 0u), "W5.14 Button takes the press");
+        countsSome(view, "Button text", 3u); // the first at the place it leaves
+    }
+    {
+        PageView view(gpu, bounds);
+        auto* const expander = view.root->AddChild<DxUi::Expander>(L"More");
+        expander->SetBounds(place);
+        static_cast<void>(expander->SetContent<DxUi::Label>(L"Text"));
+        expander->SetExpanded(false);
+        settle(view);
+        expander->SetExpanded(true);
+        countsSome(view, "Expander", 4u); // both in two of the three
+    }
+    {
+        // The angle is held at the ends of its turn: a spring past one draws the chevron at rest.
+        class Chevron final : public DxUi::Control
+        {
+        public:
+            Chevron()                          = default;
+            Chevron(const Chevron&)            = delete;
+            Chevron& operator=(const Chevron&) = delete;
+            Chevron(Chevron&&)                 = delete;
+            Chevron& operator=(Chevron&&)      = delete;
+            ~Chevron() override                = default;
+            float progress                     = 0.0f;
+            void Paint(DxUi::ControlHost& host) const override
+            {
+                DxUi::DrawDisclosureChevron(
+                    host, GetBounds(), D2D1::SizeF(16.0f, 16.0f), progress, D2D1::ColorF(D2D1::ColorF::White), DxUi::ChevronDirection::Right);
+            }
+        };
+        PageView view(gpu, bounds);
+        auto* const chevron = view.root->AddChild<Chevron>();
+        chevron->SetBounds(D2D1::RectF(10.0f, 120.0f, 42.0f, 152.0f));
+        settle(view);
+        for (const auto& [progress, expected] : {std::pair{0.0f, 0u}, std::pair{0.5f, 1u}, std::pair{1.0f, 0u}, std::pair{1.02f, 0u}, std::pair{-0.02f, 0u}})
+        {
+            chevron->progress = progress;
+            Check(painted(view, 16u) == expected, ("W5.14 a chevron at " + std::to_string(progress) + " counts by the angle it is drawn at").c_str());
+        }
+    }
+    {
+        // A connected element that flies to another place counts beside the pages; one whose two places are the same does not. A page
+        // counts only while it shows.
+        const auto flight = [&](size_t to, bool connected)
+        {
+            PageView view(gpu, D2D1::RectF(0.0f, 0.0f, 300.0f, 180.0f));
+            settle(view);
+            view.Change(to, connected);
+            const std::array<uint64_t, 4u> paints{painted(view, 0u), painted(view, 16u), painted(view, 16u), painted(view, 16u)};
+            settle(view);
+            Check(painted(view, 16u) == 0u, "W5.14 a page change counts nothing at rest");
+            std::cout << "W5.14 page change to " << to << (connected ? " connected: " : ": ") << paints[0] << " " << paints[1] << " " << paints[2] << " "
+                      << paints[3] << "\n";
+            return paints;
+        };
+        const auto plain = flight(1u, false), flies = flight(1u, true), stays = flight(0u, true);
+        Check(plain[0] == 0u, "W5.14 the first frame of a page change shows the page that leaves at its place, and no other page");
+        for (size_t frame = 1u; frame < plain.size(); ++frame)
+        {
+            Check(plain[frame] >= 1u && stays[frame] == plain[frame], "W5.14 a connected element that stays at its place does not count");
+            Check(flies[frame] == plain[frame] + 1u, "W5.14 a connected element that flies counts");
+        }
+    }
+    std::cout << "PASS W5.14 moving things count in flight only\n";
+}
+
+// W5.14 over FX11 on the embedded host (Embedded.Tests.ReducedMotionFx11.h).
+static void TestReducedMotionOverFx11()
+{
+    const auto check = [](bool passed, const std::string& what) { Check(passed, what.c_str()); };
+    const auto run   = [](const PerformanceFixtures::Definition& definition, const PerformanceFixtures::Variant& variant)
+    { return PerformanceFixtures::RunEmbedded(definition, variant); };
+    ReducedMotionFx11::TestMotionOffsetPaintsCount(run(PerformanceFixtures::Fx11::kDefinition, PerformanceFixtures::Fx11::kVariants[0]), check);
+    ReducedMotionFx11::TestReducedFormsOverFx11(run, check);
+    std::cout << "PASS W5.14 over FX11 on the embedded host\n";
+}
+
 // Keep unrelated functional-test locals out of the benchmark entry stack, even under LTCG.
 __declspec(noinline) static int RunFunctionalTests()
 {
@@ -2355,6 +2645,9 @@ __declspec(noinline) static int RunFunctionalTests()
         TestPreparedTreeUnfocusedExpansionAction(gpu);
 #endif
         TestPreparedTreeRootDoesNotRetainSupersededSource(gpu);
+        TestPreparedTreeWithLoadingRowsIsPublishedFromItsSourceAlone(gpu);
+        TestPreparedTreeRowArrivalPublishesTheReplacedSource(gpu);
+        TestPreparedTreeRowArrivalRaisesAStructureChangeAndNoNameChange(gpu);
         return 0;
 #else
         Check(false, "prepared Tree semantics requires the optional source API");
@@ -2510,6 +2803,39 @@ __declspec(noinline) static int RunFunctionalTests()
         GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
         return 0;
     }
+    // W5.5: a Grid's rows glide after a data change, one test by name or "all" (WARP, no window); a trailing --setter-off runs
+    // them with the layout transition left off.
+    if ((__argc == 3 || (__argc == 4 && std::wstring_view(__wargv[3]) == L"--setter-off")) && std::wstring_view(__wargv[1]) == L"--test-grid-rows-glide")
+    {
+        GridRowGlideTests::g_setterOff = __argc == 4;
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "Grid rows glide WARP device");
+        return GridRowGlideTests::Run(gpu, __wargv[2]);
+    }
+    // The application destroys a Grid or a ComboBox inside a landing, or a Grid as its pointer gesture ends: one case by name,
+    // "grid", "gesture", "combo", "all" or "list" (WARP).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-landing-drops")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "landing drops WARP device");
+        std::string name;
+        for (const wchar_t* at = __wargv[2]; *at; ++at)
+            name.push_back(static_cast<char>(*at));
+        return LandingDropTests::Run(gpu, name);
+    }
+    // W5.5: a Tree's rows glide after a reorder drop, one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tree-reorder-glide")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "Tree reorder glide WARP device");
+        return TreeReorderGlideTests::Run(gpu, __wargv[2]);
+    }
+    // W10.3: the FX9 asynchronous rows gate alone.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-fx9-async-rows")
+    {
+        GridDataPathTests::TestFx9AsyncRowsGate();
+        return 0;
+    }
     // W2.6: the Tree data path gates alone, and the frame hashes its receipt compares before and after the change.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-tree-data-paths")
     {
@@ -2599,6 +2925,15 @@ __declspec(noinline) static int RunFunctionalTests()
         UnseenMotionTests::RunAll(gpu);
         return 0;
     }
+    // Plan W5.14 alone: the paints drawn away from their place over FX11, and the Reduce and Remove forms (a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reduced-motion")
+    {
+        TestWashedSizesCountOnlyInFlight();
+        TestPaintResolvesNoStyleForTheCounter();
+        TestMovingThingsCountOnlyInFlight();
+        TestReducedMotionOverFx11();
+        return 0;
+    }
     // Plans W5.1 and W5.2 alone: the allocation clauses over FX11 (the core without a device; animated assignment on a WARP view, no window).
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-motion-allocations")
     {
@@ -2606,14 +2941,33 @@ __declspec(noinline) static int RunFunctionalTests()
         MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
         return 0;
     }
-    // Plan W5.4 alone: the control motion catalog (its rows over FX11's rates on a WARP view, no window).
+    // Plan W5.14 alone: High Contrast shows no color between two system colors (pictures of the catalog's rows on a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-high-contrast-colors")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "High Contrast colors WARP device");
+        HighContrastColorTests::RunAll(gpu);
+        return 0;
+    }
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-control-motion")
     {
         GraphicsFixture gpu;
         Hr(gpu.Create(true), "control motion WARP device");
         ControlMotionCatalog::TestControlMotionCatalog(gpu);
         ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+        ControlMotionCatalog::TestDroppedTabPictureTravel(gpu);
+        ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
+        ControlMotionCatalog::TestTooltipFadeLandsOnAViewNotShown(gpu);
+        ControlMotionCatalog::TestTooltipFadeLandsWhenAViewLosesItsSize(gpu);
         SelectionMotionTests::RunAll(gpu);
+        return 0;
+    }
+    // Plan W5.4 alone: the menu popup's row highlight tests and their figures (a WARP view, no window).
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-menu-popup-highlight")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "menu popup highlight WARP device");
+        MenuPopupHighlightTests::RunAll(gpu);
         return 0;
     }
     // Plan W5.4: the catalog's pictures frozen at progress 0, 0.5 and 1, written as PNG files plus tiles.tsv under the directory
@@ -2641,6 +2995,34 @@ __declspec(noinline) static int RunFunctionalTests()
         GraphicsFixture gpu;
         Hr(gpu.Create(true), "panel glide WARP device");
         return PanelGlideTests::Run(gpu, __wargv[2]);
+    }
+    // Plan W5.15 alone: the Expander control, one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-expander")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "expander WARP device");
+        return ExpanderTests::Run(gpu, __wargv[2]);
+    }
+    // Plan W5.4, the TagPicker's frame motion alone: one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tagpicker-frame")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "tagpicker frame WARP device");
+        return TagPickerFrameTests::Run(gpu, __wargv[2]);
+    }
+    // Plan W5.5, the TabControl reorder glide alone: one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-tab-reorder-glide")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "tab reorder glide WARP device");
+        return TabReorderGlideTests::Run(gpu, __wargv[2]);
+    }
+    // A parent destroyed by the application while a child attaches, alone: one test by name or "all" (WARP, no window).
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-attach-parent-destroyed")
+    {
+        GraphicsFixture gpu;
+        Hr(gpu.Create(true), "attach parent destroyed WARP device");
+        return AttachParentDestroyedTests::Run(gpu, __wargv[2]);
     }
     // Plan W5.3 part F (point 1), measurement only: the cost of the effect census per pointer dispatch and of the paint extents
     // of a deep, wide tree (no window; run it in Release).
@@ -2683,6 +3065,7 @@ __declspec(noinline) static int RunFunctionalTests()
         EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();
         EmbeddedPointerHit::TestPointerHitEmbeddedDifferentialMatchesTheUncachedHitTest(gpu);
         EmbeddedPointerHit::TestPointerHitEmbeddedResultNeverOutlivesItsControl(gpu);
+        EmbeddedPointerHit::TestPointerHitEmbeddedMoveReachesItsControlOnce(gpu);
         EmbeddedPointerHit::TestPointerHitEmbeddedEverySiteMovesTheRevision(gpu);
         return 0;
     }
@@ -2768,6 +3151,20 @@ __declspec(noinline) static int RunFunctionalTests()
         PaintRegionTests::RunAll(gpu);
         return 0;
     }
+    // A Tree and a Grid ask their model nothing while their host resets its interaction state.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-reset-model-calls")
+    {
+        ResetModelCallTests::RunAll(gpu);
+        return 0;
+    }
+    // A control laid out smaller than its inner margins draws inside its bounds grown by the paint reach: all, or one by name.
+    if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-small-bounds-paint")
+    {
+        SmallBoundsPaintTests::RunAll(gpu);
+        return 0;
+    }
+    if (__argc == 3 && std::wstring_view(__wargv[1]) == L"--test-small-bounds-paint")
+        return SmallBoundsPaintTests::Run(gpu, __wargv[2]);
     // W10.1 review H2, M1 and M2 alone: the Grid a viewport or the view's edge cuts.
     if (__argc == 2 && std::wstring_view(__wargv[1]) == L"--test-grid-cut-regions")
     {
@@ -2850,6 +3247,14 @@ __declspec(noinline) static int RunFunctionalTests()
                                                                 [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "shared embedded object contract"); });
             RichSemanticEditorTests::InlineBoundaryEraseContract(view.Controls(),
                                                                  [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded inline boundary"); });
+            RichSemanticEditorTests::PaperReferenceText(view.Controls(),
+                                                        [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
+            RichSemanticEditorTests::PaperCitationStyles(view.Controls(),
+                                                         [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
+            RichSemanticEditorTests::PaperReferenceOrder(view.Controls(),
+                                                         [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
+            RichSemanticEditorTests::PaperHeadingChangeRetriesSemantics(
+                view.Controls(), [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "prepare embedded paper heading"); });
             RichSemanticEditorTests::PendingSourceWindowTransport(view.Controls());
             RichSemanticEditorTests::PendingRichSourceWindowTransport(view.Controls());
             RichSemanticEditorTests::UrlOnSelectionPaste(view.Controls(), [&] { Hr(PrepareRichEmbeddedContent(view, 480u, 240u), "URL paste"); });
@@ -2951,6 +3356,9 @@ __declspec(noinline) static int RunFunctionalTests()
     TestPreparedTreeUnfocusedExpansionAction(gpu);
 #endif
     TestPreparedTreeRootDoesNotRetainSupersededSource(gpu);
+    TestPreparedTreeWithLoadingRowsIsPublishedFromItsSourceAlone(gpu);
+    TestPreparedTreeRowArrivalPublishesTheReplacedSource(gpu);
+    TestPreparedTreeRowArrivalRaisesAStructureChangeAndNoNameChange(gpu);
     TestInteractionLayoutWithoutPaint(gpu);
     TestEmbeddedUiaEventHarness(gpu);
     TestPreparedTreeSourceReplacementNotifiesReentrantEmbeddedClient(gpu);
@@ -3010,18 +3418,38 @@ __declspec(noinline) static int RunFunctionalTests()
     GridDataPathTests::TestFx3GridDataPathGate(gpu);
     GridDataPathTests::TestFx9GridHoverAllocatesNothingOfItsOwn();
     GridDataPathTests::TestFx9GridHoverRepaintsOnlyItsRows();
+    GridDataPathTests::TestFx9AsyncRowsGate();
+    GridRowGlideTests::RunAll(gpu);
+    TreeReorderGlideTests::RunAll(gpu);
+    static_cast<void>(LandingDropTests::Run(gpu, "grid"));
+    static_cast<void>(LandingDropTests::Run(gpu, "gesture"));
+    static_cast<void>(LandingDropTests::Run(gpu, "combo"));
     PerformanceFixtures::TestCaretClockGatesOnFx1();
     EmbeddedAnimationRequestTests::Run();
     PerformanceFixtures::TestApplicationWakeGatesOnFixtures();
     UnseenMotionTests::RunAll(gpu);
+    TestWashedSizesCountOnlyInFlight();
+    TestPaintResolvesNoStyleForTheCounter();
+    TestMovingThingsCountOnlyInFlight();
+    TestReducedMotionOverFx11();
     MotionValueFx11::TestMotionCoreAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedAssignmentAllocatesNothingOverFx11();
     MotionValueFx11::TestAnimatedFramesMarkNoAccessibilityGeometry();
     ControlMotionCatalog::TestControlMotionCatalog(gpu);
     ControlMotionCatalog::TestProgressBarSweepLoop(gpu);
+    ControlMotionCatalog::TestDroppedTabPictureTravel(gpu);
+    ControlMotionCatalog::TestTooltipFadeOnTheEmbeddedHost(gpu);
+    ControlMotionCatalog::TestTooltipFadeLandsOnAViewNotShown(gpu);
+    ControlMotionCatalog::TestTooltipFadeLandsWhenAViewLosesItsSize(gpu);
+    HighContrastColorTests::RunAll(gpu);
     SelectionMotionTests::RunAll(gpu);
+    MenuPopupHighlightTests::RunAll(gpu);
     RenderEffectsTests::RunAll(gpu);
     PanelGlideTests::RunAll(gpu);
+    ExpanderTests::RunAll(gpu);
+    TagPickerFrameTests::RunAll(gpu);
+    TabReorderGlideTests::RunAll(gpu);
+    AttachParentDestroyedTests::RunAll(gpu);
     PageTransitionTests::RunAll(gpu);
     CrispGeometryTests::RunAll(gpu);
     SemanticProjectionFx8::TestFx8RebuildsOnlyTheEditedBlock();
@@ -3043,11 +3471,14 @@ __declspec(noinline) static int RunFunctionalTests()
     TextFieldPaintTests::Run(gpu);
     RetainedTextLayoutTests::Run(gpu);
     PaintRegionTests::RunAll(gpu);
+    ResetModelCallTests::RunAll(gpu);
+    SmallBoundsPaintTests::RunAll(gpu);
     CaretFlipRegionTests::Run(gpu);
     EmbeddedPointerHit::TestPointerHitFx14AndFx2HitTestOncePerMove();
     EmbeddedPointerHit::TestPointerHitFx10PreparesNoPlainLabelAndSearchesNoTree();
     EmbeddedPointerHit::TestPointerHitEmbeddedDifferentialMatchesTheUncachedHitTest(gpu);
     EmbeddedPointerHit::TestPointerHitEmbeddedResultNeverOutlivesItsControl(gpu);
+    EmbeddedPointerHit::TestPointerHitEmbeddedMoveReachesItsControlOnce(gpu);
     EmbeddedPointerHit::TestPointerHitEmbeddedEverySiteMovesTheRevision(gpu);
     FormatBrushCacheTests::RunAll(gpu);
     AssignSetterGate::TestAssignEqualityOnEmbeddedSuite();
@@ -3639,7 +4070,7 @@ __declspec(noinline) static int RunFunctionalTests()
         gpu.Bind();
         Check(a.Composite(gpu.context.get(), gpu.Viewport()) == S_OK, "catalog draws every concrete control without suppression");
     }
-    Check(DxUi::GetControlCatalog().size() == 35, "catalog contains all 35 controls");
+    Check(DxUi::GetControlCatalog().size() == 36, "catalog contains all 36 controls");
     b.Controls().SetRoot(std::make_unique<DxUi::Toggle>(L"Second view"));
     Hr(b.Prepare(320, 160, 144), "independent second layout");
     Check(a.GetStatistics().surfaceBytes != b.GetStatistics().surfaceBytes, "shared pool has independent surfaces");
@@ -4388,5 +4819,7 @@ static bool RegisterEmbeddedFatalCases() noexcept
 }
 // Routed before main runs, so that Embedded.Tests.BenchmarkMain.h, a fingerprinted benchmark input, stays as it is.
 const bool g_failureReportsRouted = (DxUiTestFailureReports::RouteAwayFromDialogs(), RegisterEmbeddedFatalCases());
+// The tests lay controls out tiny on purpose and compare pictures: a Debug build marks none of them but where a test asks for it.
+const bool g_paintBoundsMarkOff = (DxUi::Diagnostics::paintBoundsMark.store(false), true);
 
 #include "Embedded.Tests.BenchmarkMain.h"

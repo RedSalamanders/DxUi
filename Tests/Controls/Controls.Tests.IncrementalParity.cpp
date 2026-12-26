@@ -56,9 +56,12 @@ constexpr uint64_t kClockStartMs = 1'000'000u;
 
 struct NativeParityScene final
 {
-    static constexpr uint32_t kKnownDifferences = kNoKnownDifference;
+    // The window is attached on WARP, where the tail of a retained popup shadow differs by one level (W5.12): exempted
+    // only for a script that declares it too and names its open surface (ParityKnownDifference).
+    static constexpr bool kForceWarp            = true;
+    static constexpr uint32_t kKnownDifferences = kForceWarp ? kWarpRetainedPopupShadowTail : kNoKnownDifference;
     static constexpr bool kCrossStepCapture     = false;
-    AttachedHostWindow window{WindowHost::PresentationMode::HwndSwapChain, true};
+    AttachedHostWindow window{WindowHost::PresentationMode::HwndSwapChain, kForceWarp};
     std::array<Control*, kParitySlots> slots{};
     std::vector<std::shared_ptr<void>> models;
     bool dragging  = false;
@@ -275,6 +278,150 @@ void TestNativeIncrementalParityRichObjectsDetectsAWrongCarry()
             "a formula carried under a wrong key differs from a fresh preparation at the edit inside it");
 }
 
+// W5.12: the one known difference the oracle exempts (kWarpRetainedPopupShadowTail) is narrow. On synthetic frames with an
+// open surface of 40 x 40 DIP whose corners have a radius of 4 DIP, at 96 and at 192 DPI: pixels one level apart are
+// exempted and reported next to each edge of the surface, in its rounded corners and up to the shadow's reach on each side,
+// up to the pixel limit. The same difference fails on each edge and inside each corner of the surface, one pixel beyond the
+// reach on each side, at two levels, on one pixel more than the limit, when it is not declared and without an open surface;
+// and an exempted pixel difference hides no difference of the controls.
+void TestParityShadowTailExemptionIsNarrow()
+{
+    struct Pixel
+    {
+        UINT x;
+        UINT y;
+    };
+    struct Refused
+    {
+        Pixel at;
+        const char* reason;
+    };
+    for (const UINT scale : {1u, 2u})
+    {
+        const UINT side  = 160u * scale;
+        const auto frame = [&]
+        {
+            ParityFrame made;
+            made.widthPx  = side;
+            made.heightPx = side;
+            made.dpi      = 96.0f * static_cast<float>(scale);
+            made.bgra.assign(size_t{side} * side * 4u, uint8_t{0x80});
+            return made;
+        };
+        const auto touch = [&](ParityFrame& made, Pixel at, int levels)
+        { made.bgra[(size_t{at.y} * side + at.x) * 4u + 1u] = static_cast<uint8_t>(0x80 + levels); };
+        const auto where = [&](Pixel at) { return std::format("({},{}) at scale {}", at.x, at.y, scale); };
+        // The surface is (first,first)-(end,end); the shadow reaches 40 DIP further on each side: (reachFirst,reachFirst)-(reachEnd,reachEnd).
+        const UINT first = 60u * scale, end = 100u * scale, reachFirst = 20u * scale, reachEnd = 140u * scale, middle = 80u * scale;
+        const float radius              = 4.0f * static_cast<float>(scale);
+        const D2D1_ROUNDED_RECT surface = D2D1::RoundedRect(
+            D2D1::RectF(static_cast<float>(first), static_cast<float>(first), static_cast<float>(end), static_cast<float>(end)), radius, radius);
+        // On the surface's first row, the last pixel whose centre is outside the rounded corner. At radius 4 the centre (1.5,0.5)
+        // from the corner is 1.08 radii from the arc's centre and (2.5,0.5) is 0.95; at radius 8, (4.5,0.5) is 1.03 and
+        // (5.5,0.5) is 0.99.
+        const UINT corner       = scale == 1u ? 1u : 4u;
+        const UINT last         = end - 1u;
+        const Pixel accepted[]  = {{first - 1u, middle},
+                                   {end, middle},
+                                   {middle, first - 1u},
+                                   {middle, end},
+                                   {first, first},
+                                   {first + corner, first},
+                                   {last, first},
+                                   {last - corner, first},
+                                   {first, last},
+                                   {first + corner, last},
+                                   {last, last},
+                                   {last - corner, last},
+                                   {reachFirst, middle},
+                                   {reachEnd - 1u, middle},
+                                   {middle, reachFirst},
+                                   {middle, reachEnd - 1u}};
+        const Refused refused[] = {{{first, middle}, "on the open surface"},
+                                   {{last, middle}, "on the open surface"},
+                                   {{middle, first}, "on the open surface"},
+                                   {{middle, last}, "on the open surface"},
+                                   {{first + corner + 1u, first}, "on the open surface"},
+                                   {{last - corner - 1u, first}, "on the open surface"},
+                                   {{first + corner + 1u, last}, "on the open surface"},
+                                   {{last - corner - 1u, last}, "on the open surface"},
+                                   {{reachFirst - 1u, middle}, "beyond the shadow's reach"},
+                                   {{reachEnd, middle}, "beyond the shadow's reach"},
+                                   {{middle, reachFirst - 1u}, "beyond the shadow's reach"},
+                                   {{middle, reachEnd}, "beyond the shadow's reach"}};
+        const ParityFrame fresh = frame();
+        const auto compare      = [&](const ParityFrame& incremental, uint32_t declared, const D2D1_ROUNDED_RECT* open, std::string& reported)
+        { return FirstDifference(incremental, fresh, 0u, declared, &reported, open); };
+
+        ParityFrame all = frame();
+        for (const Pixel at : accepted)
+        {
+            touch(all, at, 1);
+            ParityFrame one = frame();
+            touch(one, at, 1);
+            std::string reported;
+            const std::string difference = compare(one, kWarpRetainedPopupShadowTail, &surface, reported);
+            Require(difference.empty() && ! reported.empty(),
+                    std::format("a shadow pixel one level apart is exempted, {}: [{}]", where(at), difference).c_str());
+        }
+        std::string together;
+        const std::string none = compare(all, kWarpRetainedPopupShadowTail, &surface, together);
+        Require(none.empty() && together.find("16 BGRA pixels differ by one level") == 0u,
+                std::format("the sixteen shadow pixels are exempted and reported together: [{}] [{}]", none, together).c_str());
+        std::cout << "  exempted: " << together << '\n';
+        std::string silent;
+        Require(compare(all, kNoKnownDifference, &surface, silent).find("16 BGRA pixels differ") == 0u && silent.empty(),
+                "not declared: the shadow pixels fail");
+        Require(compare(all, kWarpRetainedPopupShadowTail, nullptr, silent).find("no open surface") != std::string::npos && silent.empty(),
+                "no open surface: the shadow pixels fail");
+        {
+            ParityFrame moved = all;
+            moved.controls.push_back({"root", "Panel", D2D1::RectF(0.0f, 0.0f, 1.0f, 1.0f), true, true, false, false});
+            ParityFrame freshWithControl = fresh;
+            freshWithControl.controls.push_back({"root", "Panel", D2D1::RectF(0.0f, 0.0f, 2.0f, 1.0f), true, true, false, false});
+            std::string exempted;
+            const std::string controls = FirstDifference(moved, freshWithControl, 0u, kWarpRetainedPopupShadowTail, &exempted, &surface);
+            Require(controls.find("control root") == 0u, std::format("an exempted pixel difference hides no control difference: [{}]", controls).c_str());
+        }
+
+        const auto fails = [&](const std::string& what, const char* reason, const auto& change)
+        {
+            ParityFrame incremental = frame();
+            change(incremental);
+            std::string reported;
+            const std::string difference = compare(incremental, kWarpRetainedPopupShadowTail, &surface, reported);
+            Require(reported.empty() && difference.find(reason) != std::string::npos, std::format("{}: [{}] [{}]", what, difference, reported).c_str());
+        };
+        for (const Refused& probe : refused)
+            fails(std::format("a pixel {} fails, {}", probe.reason, where(probe.at)), probe.reason, [&](ParityFrame& made) { touch(made, probe.at, 1); });
+        fails("two levels fail", "more than one level", [&](ParityFrame& made) { touch(made, accepted[0], 2); });
+        // The limit: 128 pixels above the surface are exempted, one more is not, and one of 128 two levels apart is not.
+        const auto block = [&](ParityFrame& made, UINT pixels)
+        {
+            for (UINT index = 0u; index < pixels; ++index)
+                touch(made, {first + index % 16u, 30u * scale + index / 16u}, 1);
+        };
+        {
+            ParityFrame limit = frame();
+            block(limit, static_cast<UINT>(kWarpShadowTailMaxPixels));
+            std::string reported;
+            const std::string difference = compare(limit, kWarpRetainedPopupShadowTail, &surface, reported);
+            Require(difference.empty() && reported.find("128 BGRA pixels differ by one level") == 0u,
+                    std::format("as many pixels as the limit are exempted: [{}] [{}]", difference, reported).c_str());
+        }
+        fails("one pixel more than the limit fails", "too many pixels differ", [&](ParityFrame& made) {
+            block(made, static_cast<UINT>(kWarpShadowTailMaxPixels) + 1u);
+        });
+        fails("the limit with one pixel two levels apart fails",
+              "more than one level",
+              [&](ParityFrame& made)
+        {
+            block(made, static_cast<UINT>(kWarpShadowTailMaxPixels));
+            touch(made, {first + 15u, 30u * scale + 7u}, 2);
+        });
+    }
+}
+
 // W2.2: the ComboBox popup's retained widths and placement against a fresh measurement, on the window host (where the
 // popup is painted into the host window as an overlay).
 void TestNativeIncrementalParityComboPopup()
@@ -489,6 +636,11 @@ void TestNativePageTransitionFirstFrameOnClearTypeHost()
 void TestNativeIncrementalParityRenderEffectsScaledScroll()
 {
     RunParityScript(RenderEffectsScript::ScaledScrollScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
+}
+// W5.13: a ScrollPanel scrolling between device pixels at 100, 125, 150 and 175%, a region frame against a whole one.
+void TestNativeIncrementalParityScrollDevicePixels()
+{
+    RunParityScript(RenderEffectsScript::ScrollDevicePixelsScript<NativeParityScene>(), MakeNativeScene, "native", kReplay);
 }
 void TestNativeIncrementalParityRenderEffectsSlideIn()
 {
@@ -1097,7 +1249,8 @@ template <const PerformanceFixtures::Definition& Fixture> void RunFixtureParity(
             boundsOnlyA.uia         = boundsOnlyB.uia;
             Fail(std::format("bounds oracle, {} {}, step {} ({}): {}", Fixture.id, variantName, step, g_lastStep, FirstDifference(boundsOnlyA, boundsOnlyB)));
         }
-        if (std::string difference = FirstDifference(a, b, 0u, NativeParityScene::kKnownDifferences); ! difference.empty())
+        // No script here, so no known difference is declared by both the scene and a script: none is exempted.
+        if (std::string difference = FirstDifference(a, b); ! difference.empty())
         {
             Fail(std::format("incremental-versus-fresh oracle, {} {}, step {} ({}): {}", Fixture.id, variantName, step, g_lastStep, difference));
         }
@@ -1195,6 +1348,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityRichObjectsDetectsAWrongCarry);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichChunks);
     DXUI_RUN_TEST(TestNativeIncrementalParityRichChunksDetectsAWrongOffset);
+    DXUI_RUN_TEST(TestParityShadowTailExemptionIsNarrow);
     DXUI_RUN_TEST(TestNativeIncrementalParityComboPopup);
     DXUI_RUN_TEST(TestFx10LiveResizeArrangesEveryBodyChild);
     DXUI_RUN_TEST(TestNativeIncrementalParityFx10LiveResize);
@@ -1208,6 +1362,7 @@ void RunIncrementalParityTests()
     DXUI_RUN_TEST(TestNativeIncrementalParityUnseenMotion);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffects);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsScaledScroll);
+    DXUI_RUN_TEST(TestNativeIncrementalParityScrollDevicePixels);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsSlideIn);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedChildFirst);
     DXUI_RUN_TEST(TestNativeIncrementalParityRenderEffectsNestedParentFirst);

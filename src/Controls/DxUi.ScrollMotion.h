@@ -268,6 +268,15 @@ struct ScrollFeel final
     ScrollPan pan;
 };
 
+// Whether the scroller moves by itself: a wheel glide, a fling or the spring back from an overscroll (W5.14). A pan follows the
+// pointer and is none.
+[[nodiscard]] inline bool ScrollGlides(const ScrollFeel* feel) noexcept
+{
+    using Phase       = ScrollAxisMotion::Phase;
+    const Phase phase = feel ? feel->vertical.GetPhase() : Phase::Rest;
+    return phase == Phase::Wheel || phase == Phase::Fling || phase == Phase::Bounce;
+}
+
 using ScrollFeelPtr = std::unique_ptr<ScrollFeel, ScrollFeelDeleter>;
 // The scroller's feel, allocated on first use (a failed allocation is fatal, as any other).
 [[nodiscard]] ScrollFeel& EnsureScrollFeel(ScrollFeelPtr& feel);
@@ -285,9 +294,14 @@ struct ScrollFeelAccess final
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const Tree& tree) noexcept;
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const ScrollPanel& panel) noexcept;
     [[nodiscard]] static VerticalRoom GetVerticalRoom(const RichTextEditor& editor) noexcept;
-    // Where the panel's content is drawn: the offset the rubber band moves past the range. Geometry (painting, hit testing,
-    // popup placement, accessibility bounds) reads this; ScrollPanel::GetScrollOffset reports the offset inside the range.
+    // Where the panel's content is drawn: the offset the rubber band moves past the range, rounded to whole device pixels of
+    // the panel's host (W5.13: ControlHost::GetPaintScale; unrounded without a host, where nothing is drawn). Geometry
+    // (painting, the overlay pass, hit testing, popup placement, accessibility bounds, paint regions) reads this and nothing
+    // else; ScrollPanel::GetScrollOffset and the scroll callback report the logical offset inside the range, unrounded.
+    [[nodiscard]] static bool Glides(const ScrollPanel& panel) noexcept;
     [[nodiscard]] static float DrawnScrollOffset(const ScrollPanel& panel) noexcept;
+    // The drawn offset of a logical offset of the panel (the rounding above): what a previous offset was drawn at.
+    [[nodiscard]] static float DrawnScrollOffsetAt(const ScrollPanel& panel, float offsetDip) noexcept;
     // W5.7 re-review M-a: a scroller that leaves its host, is hidden or is disabled (itself or through an ancestor) ends its
     // pan, pending or started, at once and without animation, and lands an overscroll (a pan's, a bounce's) inside its range:
     // the capture that carried the pan is dropped later without telling it. EndGesture handles `control` alone (a subtree

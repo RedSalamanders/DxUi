@@ -364,6 +364,7 @@ struct YamlMetadataNode
 {
     YamlMetadataKind kind{};
     MarkdownRange source;
+    // Counted text: a YAML escape can put U+0000 in it, where a reader of c_str() would stop.
     std::wstring scalar;
     // Mapping children alternate key and value. Aliases refer to the original
     // node and can form cycles. There is no recursive expansion.
@@ -394,8 +395,10 @@ private:
 // Read the complete leading YAML already admitted by the Markdown parser.
 // No YAML block clears output. A malformed or refused block preserves output.
 // Source ranges refer to the exact syntax snapshot, including UTF-16 offsets
-// after non-ASCII text. A collection with an implicit start uses the YAML body
-// range. Scalars have decoded text and their YAML core type.
+// after non-ASCII text. A collection's range runs from its first key, entry
+// indicator or bracket to the end of its last entry or closing bracket, without
+// the blanks and comments after it. Scalars have decoded text and their YAML
+// core type; the range of a quoted scalar is the text between its quotes.
 [[nodiscard]] SourceResult TryReadYamlFrontMatter(const MarkdownSyntax& syntax, std::optional<YamlFrontMatter>& output);
 
 enum class MarkdownPreparationStatus

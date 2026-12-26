@@ -2,17 +2,17 @@
 #define NOMINMAX
 #endif
 
+#include "DxUi.ControlMotion.h"
 #include "DxUi.Internal.h"
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace DxUi
 {
 namespace
 {
-constexpr uint64_t kScrollbarInteractionAnimationDurationMs = 140u;
-
 [[nodiscard]] float ClampUnit(float value) noexcept
 {
     return std::clamp(value, 0.0f, 1.0f);
@@ -34,8 +34,9 @@ constexpr uint64_t kScrollbarInteractionAnimationDurationMs = 140u;
     visuals.track = theme.scrollbarTrack;
     visuals.thumb = theme.scrollbarThumb;
 
-    const float resolvedTrackStrength = ClampUnit(theme.reducedMotion ? targets.track : trackHotStrength);
-    const float resolvedThumbStrength = ClampUnit(theme.reducedMotion ? targets.thumb : thumbHotStrength);
+    const bool hotColorsFade          = ! Detail::ColorChangesLand(theme);
+    const float resolvedTrackStrength = ClampUnit(hotColorsFade ? trackHotStrength : targets.track);
+    const float resolvedThumbStrength = ClampUnit(hotColorsFade ? thumbHotStrength : targets.thumb);
 
     if (resolvedTrackStrength > 0.0f)
     {
@@ -59,111 +60,47 @@ constexpr uint64_t kScrollbarInteractionAnimationDurationMs = 140u;
     return targets;
 }
 
-void UpdateScrollbarAnimation(
-    ControlHost& host, const Control& owner, ScrollbarAnimationState& animation, bool trackHovered, bool thumbHovered, bool thumbDragging) noexcept
+namespace
 {
-    constexpr float epsilon                 = 0.0001f;
-    const ScrollbarAnimationTargets targets = ResolveScrollbarAnimationTargets(trackHovered, thumbHovered, thumbDragging);
-    const bool targetTrackChanged           = std::fabs(animation.targetTrack - targets.track) > epsilon;
-    const bool targetThumbChanged           = std::fabs(animation.targetThumb - targets.thumb) > epsilon;
-    // A transition retargeted while it runs is first brought to where the clock puts it, as Button and Slider do: one held
-    // while unseen was not ticked (W3.4).
-    if ((targetTrackChanged || targetThumbChanged) && animation.active && animation.anchored && ! host.GetTheme().reducedMotion)
-        static_cast<void>(AdvanceScrollbarAnimation(host, animation, host.GetAnimationTickMs()));
-    animation.targetTrack = targets.track;
-    animation.targetThumb = targets.thumb;
-
-    const bool trackAtTarget = std::fabs(animation.trackProgress - animation.targetTrack) <= epsilon;
-    const bool thumbAtTarget = std::fabs(animation.thumbProgress - animation.targetThumb) <= epsilon;
-    if (host.GetTheme().reducedMotion || (trackAtTarget && thumbAtTarget))
-    {
-        animation.trackProgress = animation.targetTrack;
-        animation.thumbProgress = animation.targetThumb;
-        animation.lastTickMs    = 0u;
-        animation.anchored      = false;
-        animation.active        = false;
-        return;
-    }
-
-    if (! targetTrackChanged && ! targetThumbChanged && animation.active)
-    {
-        return;
-    }
-
-    // Anchored now on the host's clock (W3.4): a transition that waits unseen lands where the clock says, not later.
-    animation.lastTickMs = host.GetAnimationTickMs();
-    animation.anchored   = true;
-    animation.active     = true;
-    MotionScheduleAccess::Request(host, owner, ScrollbarAnimationSettleTickMs(host, animation));
+// One field toward `to`: a field at rest shows `from` (the targets the last change left) and starts there.
+bool MoveScrollbarHotField(Control& owner, Detail::AnimatedFloat& field, float from, float to, bool land) noexcept
+{
+    if (field.IsAtRest())
+        field.Snap(from);
+    return Detail::MoveAnimated(owner, field, to, Detail::MotionToken::SpringMicro, land, Control::Affects::None);
 }
+} // namespace
 
-uint64_t ScrollbarAnimationSettleTickMs(const ControlHost& host, const ScrollbarAnimationState& animation) noexcept
+bool MoveScrollbarHot(Control& owner,
+                      Detail::AnimatedFloat& track,
+                      Detail::AnimatedFloat& thumb,
+                      ScrollbarAnimationTargets from,
+                      ScrollbarAnimationTargets to,
+                      bool land) noexcept
 {
-    // Linear at one full span per duration from its last tick: it settles when the longer distance left has run, a
-    // millisecond later for rounding.
-    if (! animation.active)
-        return host.GetAnimationTickMs();
-    const float distance   = (std::max)(std::fabs(animation.targetTrack - animation.trackProgress), std::fabs(animation.targetThumb - animation.thumbProgress));
-    const auto remainingMs = static_cast<uint64_t>(std::ceil(distance * static_cast<float>(kScrollbarInteractionAnimationDurationMs))) + 1u;
-    const uint64_t fromMs  = animation.anchored ? animation.lastTickMs : host.GetAnimationTickMs();
-    return fromMs + remainingMs;
-}
-
-[[nodiscard]] bool AdvanceScrollbarAnimation(const ControlHost& host, ScrollbarAnimationState& animation, uint64_t nowTickMs) noexcept
-{
-    constexpr float epsilon = 0.0001f;
-    if (host.GetTheme().reducedMotion || ! animation.active)
-    {
+    // A start asks the host for its wake, which can run the application's code (W5.4 review A, M-A1): the owner's lifetime is
+    // taken before, and the second field is not touched once the owner is gone. The owner's block is freed in its Tick only.
+    const std::weak_ptr<int> lifetime = AssignAccess::Lifetime(owner);
+    static_cast<void>(MoveScrollbarHotField(owner, track, from.track, to.track, land));
+    if (lifetime.expired())
         return false;
-    }
+    static_cast<void>(MoveScrollbarHotField(owner, thumb, from.thumb, to.thumb, land));
+    return ! lifetime.expired();
+}
 
-    if (! animation.anchored)
-    {
-        animation.lastTickMs = nowTickMs;
-        animation.anchored   = true;
-        return true;
-    }
+void NoteScrollbarHotLandings(const Control& owner, ScrollbarAnimationTargets from, ScrollbarAnimationTargets to) noexcept
+{
+    if (from.track != to.track)
+        Detail::NoteMotionLanding(owner, Detail::MotionToken::SpringMicro);
+    if (from.thumb != to.thumb)
+        Detail::NoteMotionLanding(owner, Detail::MotionToken::SpringMicro);
+}
 
-    const uint64_t elapsedMs = nowTickMs > animation.lastTickMs ? (nowTickMs - animation.lastTickMs) : 0u;
-    animation.lastTickMs     = nowTickMs;
-    if (elapsedMs == 0u)
-    {
-        return animation.active;
-    }
-
-    const float step                  = static_cast<float>(elapsedMs) / static_cast<float>(kScrollbarInteractionAnimationDurationMs);
-    const float previousTrackProgress = animation.trackProgress;
-    const float previousThumbProgress = animation.thumbProgress;
-    if (animation.trackProgress < animation.targetTrack)
-    {
-        animation.trackProgress = (std::min)(animation.trackProgress + step, animation.targetTrack);
-    }
-    else
-    {
-        animation.trackProgress = (std::max)(animation.trackProgress - step, animation.targetTrack);
-    }
-
-    if (animation.thumbProgress < animation.targetThumb)
-    {
-        animation.thumbProgress = (std::min)(animation.thumbProgress + step, animation.targetThumb);
-    }
-    else
-    {
-        animation.thumbProgress = (std::max)(animation.thumbProgress - step, animation.targetThumb);
-    }
-
-    const bool changedThisTick =
-        std::fabs(animation.trackProgress - previousTrackProgress) > epsilon || std::fabs(animation.thumbProgress - previousThumbProgress) > epsilon;
-    if (std::fabs(animation.trackProgress - animation.targetTrack) <= epsilon && std::fabs(animation.thumbProgress - animation.targetThumb) <= epsilon)
-    {
-        animation.trackProgress = animation.targetTrack;
-        animation.thumbProgress = animation.targetThumb;
-        animation.active        = false;
-        animation.anchored      = false;
-        animation.lastTickMs    = 0u;
-    }
-
-    return animation.active || changedThisTick;
+float ShownScrollbarHot(const ControlHost* host, const Detail::AnimatedFloat* field, float target) noexcept
+{
+    if (! field || field->IsAtRest())
+        return target;
+    return Detail::ShownValue(host, *field);
 }
 
 [[nodiscard]] float ComputeScrollbarPageStepDip(const D2D1_RECT_F& trackRect,
@@ -286,6 +223,19 @@ void PaintScrollbar(ControlHost& host, const D2D1_RECT_F& trackRect, const D2D1_
     {
         dc->FillRoundedRectangle(&rounded, brush);
     }
+}
+
+void PaintScrollbar(ControlHost& host,
+                    const D2D1_RECT_F& trackRect,
+                    const D2D1_RECT_F& thumbRect,
+                    const ResolvedScrollbarVisuals& visuals,
+                    const ResolvedScrollbarVisuals& rest) noexcept
+{
+    const bool moving = ! Detail::SameColor(visuals.track, rest.track) || ! Detail::SameColor(visuals.thumb, rest.thumb);
+    const TransitionBrushScope transition(host, moving, TransitionBrushScope::NotedColors{});
+    Detail::NoteMovingColor(visuals.track, rest.track);
+    Detail::NoteMovingColor(visuals.thumb, rest.thumb);
+    PaintScrollbar(host, trackRect, thumbRect, visuals);
 }
 
 } // namespace DxUi

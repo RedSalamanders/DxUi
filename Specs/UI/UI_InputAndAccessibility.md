@@ -1066,6 +1066,17 @@ providers. Native and embedded lifetime/acknowledgement tests qualify this imple
 [final native receipts](../../Measurements/LocalizedAdaptiveLayout/2026-09-20/native-ci-main-78b3/README.md)
 for all six x64/ARM64 configurations. ARM64 Menu foreground capability skips remain explicit.
 
+The `Expander` (W5.15) header is a Group element named from its title that exposes ExpandCollapse only (no Invoke).
+Expand and Collapse go through the same request path as a click: idempotent against the current state, refused with
+`UIA_E_ELEMENTNOTENABLED` while disabled (or when the request is not accepted), and in the caller-acknowledged mode they
+report the request and change nothing until the application sets the state. A state change raises the
+ExpandCollapseState property change once (a toggle made from inside another, from the focus move, included); a refused
+request raises none. The library's tree is flat below the window: the content's elements follow the
+header's element while expanded and leave the tree at the toggle (a whole publication follows, as for a structure change);
+focus inside a content that collapses moves to the header first, or, when the application made the header not focusable,
+leaves the content at the toggle (no element keeps it). Enter and Space toggle at the key press and at each repeat, as a
+`Toggle`; a key pressed with Alt is left unhandled for the system (Alt+Space opens the window menu).
+
 A RadioButton is a RadioButton element with SelectionItem, selected while it is checked, and no Invoke. Select chooses
 it as its mnemonic does, focus included. RemoveFromSelection of the chosen one, and AddToSelection while its group holds
 another choice, return `UIA_E_INVALIDOPERATION`. A RadioButtons group is a Group element with single,
@@ -1145,6 +1156,16 @@ editing shortcut and types its character. Alt alone types nothing in an editor; 
 mnemonics and leaves one that names none to `DefWindowProc`, so Alt+Space opens the window menu and a menu bar takes its
 access keys, as over a Win32 edit control.
 
+A control that a key press invokes leaves a press with Alt held to the system and the application. Button, Toggle,
+Checkbox, RadioButton and ColorSwatch act on Space and Enter (Checkbox on Space only; Toggle and Checkbox also on Left
+and Right) only while Alt is not held, and report the press not handled otherwise: Alt+Space opens the window menu
+without invoking the focused control, and Alt+Enter and Alt+Left reach the application. A ComboBox that is not
+editable opens and closes its list at Space and Enter the same way, only while Alt is not held. AltGr is Ctrl+Alt and is
+left alone the same way. Ctrl and Shift change nothing: the press acts as without them. The drop-down keys pressed with
+Alt held stay the control's: Alt+Down on a Button with a drop-down, Alt+Down and Alt+Up on a ComboBox. F4 opens a
+Button's drop-down, and opens and closes a ComboBox's list (editable or not), only while Alt is not held: Alt+F4 is
+reported not handled, so the window closes.
+
 Wheel scrolling honours the user's lines per notch, `WHEEL_PAGESCROLL` included, in Grid, Tree and a multiline
 TextField through one shared reading. A window host refreshes it on `WM_SETTINGCHANGE`, which it leaves to the
 application's window procedure as well; an embedded host refreshes it before each wheel event it dispatches. Grid sums fractional precision-touchpad deltas without losing or rounding them up (see
@@ -1152,7 +1173,11 @@ application's window procedure as well; an embedded host refreshes it before eac
 never by changing the user's setting.
 
 EmbeddedHost dispatches pointer Down/Move/Up/Wheel/Leave/Cancel, keyboard down/up and character events to its retained
-tree, with stale-focus/capture pruning. A second Down on the same control within the system double-click interval and a
+tree, with stale-focus/capture pruning. A `Move` reaches a control once, as a window host's `WM_MOUSEMOVE` does: with no
+captured control, the hover update delivers it to the hovered control and the dispatch does not deliver it again, and
+`DispatchPointer` returns that control's `OnMouseMove` result, false when no control received the move (none under the
+pointer, one not enabled, or a hover callback that changed the tree first); a captured control receives it through the
+dispatch alone. A move on a control a contact's capture slot holds is consumed and returns true. A second Down on the same control within the system double-click interval and a
 16 DIP slop calls `OnMouseDoubleClick` (word selection, row activation) instead of `OnMouseDown`. Pointer Down/Move/Up/Wheel switch the host to pointer modality so keyboard-only
 focus chrome does not appear on a touch. They also record the event's `PointerEvent::pointer` (the mouse when the
 application names none), which `ControlHost::GetPointerDetails` reports to the control that handles it (see
@@ -1193,7 +1218,9 @@ previous HWND before the initiating input handler returns. The previous owner's 
 the initiating host's root and retire the control that requested capture. Controls MUST publish pending capture
 state before transfer, retain a weak lifetime across it, and revalidate both lifetime and current host ownership
 before later member access or callbacks. A retired requester consumes the original input without continuing against
-the replacement tree. This does not extend to destroying the owning host during its own callback.
+the replacement tree. This does not extend to destroying the owning host during its own callback: a host that is
+dispatching an input still reads itself after the control returns, also when the control has moved to another host
+meanwhile. The application MUST keep that host alive until its dispatch has returned.
 An embedded invalidation may synchronously request preparation and retire or rebind the Tree. A Tree input handler
 that continues to a reorder or invoke delegate MUST revalidate its lifetime and model/host binding after that wake.
 Native mouse-leave contains ordinary hover and leave callback failures before clearing the old tooltip; if a callback
@@ -1215,7 +1242,10 @@ hovered shows the hover look only once a mouse or pen moves over it. The 48 DIP 
 band and 24 DIP grab radius do not change with hover, press or the halo. Keyboard steps and
 RequestValue ease the painted thumb to the committed value, then stop requesting ticks; so does a press on the track that
 jumps the thumb. From the first pointer move of a drag, and on a SetValue that changes the value, the painted position snaps
-so neither the pointer nor live acknowledgement can lag. Reduced motion snaps every visual and requests no slider ticks.
+so neither the pointer nor live acknowledgement can lag. Under the `Remove` form of reduced motion every visual snaps and
+no slider tick is requested; under `Reduce` the inner thumb's and the chrome disc's colors and the focus ring's
+opacity still fade, the touch halo fades in at its full size at a touch press and is gone at once at the release, and the
+thumb's size and place snap.
 The halo's 48 DIP target is clipped to the Slider bounds and any active ancestor viewport and host clips; hit testing stays
 within the declared control bounds, and popup/menu overlay layers paint above it. Give the Slider 48 DIP of cross-axis room
 to show the full halo while keeping neighboring content outside its bounds.
@@ -1931,7 +1961,9 @@ visible item count or it is discarded in favor of that same fallback. `GetItem(v
 contains visible index, ID, borrowed text, depth, `hasChildren`, `expanded`, and optional borrowed `badgeText`.
 DxUi exposes `badgeText` as that TreeItem's UI Automation `ItemStatus`; an omitted or empty value is the empty
 status and does not change the stable row `Name`. Badge text storage follows the same retained source lifetime as
-row text.
+row text. The source is the only origin of an item's Name and ItemStatus, also when the model is an
+`ITreeRowAvailability`: DxUi adds no pending-state or failed-state text to a prepared row (see the Tree's row
+availability below).
 
 The source's shared identity is the semantic epoch used by accessibility snapshot comparison. Preserve identity only
 while the ordered visible-row sequence and each row's ID, text, depth, child presence, expanded state, and badge
@@ -2156,11 +2188,31 @@ through `GetItem`, or a cell's action. The Name of a Pending row is the Grid's p
 (`SetPendingStateText`, by default "Loading"); the Name of a Failed row is its failed-state text
 (`SetFailedStateText`, by default "Unavailable"). Each of its cells has an empty Name, its row's text as its
 ItemStatus, and no Toggle, Value or RangeValue pattern, since what its column offers is unknown without its content.
-When rows in view change state (`NotifyRowStatesChanged`), the next publication reads them. If the focused row's name
-changed between two publications and the row was not Ready in at least one of them (it arrived, failed, or is pending
-again after a failure), its Name change is raised from the row's element; nothing else is raised: no event for the
-other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because the
-list scrolled raise nothing either.
+When rows change state (`NotifyRowStatesChanged`), in view or not, the next publication reads every row it publishes
+again, from the previous generation, so a selected row out of view or a row a client asked for is never left with its
+old state. If the focused row's name changed between two publications and the row was not Ready in at least one of
+them (it arrived, failed, is pending again after a failure, or a ready row went back to pending or failed: the Name
+says what the screen shows), its Name change is raised from the row's element; nothing else is raised: no event for
+the other rows, no structure change (the rows existed), no focus or selection change. Rows that become pending because
+the list scrolled raise nothing either.
+
+A Tree whose model is also an `ITreeRowAvailability` treats its rows the same way. A Pending or Failed tree item keeps its
+id, level, expansion and selection; its Name and its ItemStatus are both the Tree's pending-state text (`Tree::SetPendingStateText`,
+"Loading") or failed-state text (`SetFailedStateText`, "Unavailable"), and none of its content is read. A tree item whose
+state changed between two publications (not Ready in at least one of them) raises its Name change alone, as the Grid's
+focused row, so a screen reader speaks once (its ItemStatus keeps its value for a client that reads it), and only when it
+is the focused item of a focused Tree; any other item raises nothing and does not count toward the item-change limit that
+turns many changes into a structure change.
+
+A Tree model that is an `ITreeRowAvailability` and also supplies prepared accessibility rows
+(`CapturePreparedAccessibilityRows()`, "Optional prepared Tree row source") is published from the prepared source alone.
+The snapshot asks the model for no row state and adds neither state text: a Pending or Failed item's Name is the source's
+row text and its ItemStatus the source's `badgeText`, as for any prepared row. Saying the state is the model's work. It
+writes into the source what a client must hear for a row that is not ready (the state as the row's text, or the row's name
+with the state as its `badgeText`), and when a row's state changes it replaces the source, since a row's text or status
+changed, before it notifies the Tree (`Tree::NotifyRowStatesChanged`, as for any arrival). The replacement is published
+as any replacement of a prepared source, the Tree's children changed; the focused item's Name change above is not raised.
+Paint, the tooltip, type-ahead and the other readers follow `ITreeRowAvailability` with or without a prepared source.
 
 For a native HWND host, a foreign-thread `GetItem` that needs an uncached row dispatches a bounded request
 to the window thread, which must pump messages. In an embedded host, snapshot-backed requests for rows

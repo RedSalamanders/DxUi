@@ -392,10 +392,11 @@ void EmbeddedHost::Detach() noexcept
     _host._embeddedContext    = nullptr;
     PaintTreeAccess::AdvanceAttachmentEpoch(_host);
     _host.Detach();
-    _host._embedded              = false;
-    _host._embeddedPublishedWake = {};
-    _host._embeddedNowTickMs     = nullptr;
-    _host._embeddedClockContext  = nullptr;
+    _host._embedded                  = false;
+    _host._embeddedViewHiddenOrEmpty = false;
+    _host._embeddedPublishedWake     = {};
+    _host._embeddedNowTickMs         = nullptr;
+    _host._embeddedClockContext      = nullptr;
     _textInputRevision += attachedState->revision + 1;
     const DWORD sharedStackThreadId = attachedState->sharedStackThreadId;
     _state.reset();
@@ -561,6 +562,7 @@ void EmbeddedHost::SetVisible(bool visible) noexcept
     const auto attachmentIsCurrent    = [&]() noexcept { return _state.get() == attachedState && _attachmentRevision == attachmentRevision && ! _detaching; };
     const auto operationIsCurrent     = [&]() noexcept { return attachmentIsCurrent() && _operationRevision == operationRevision; };
     attachedState->visible            = visible;
+    _host._embeddedViewHiddenOrEmpty  = ! visible || attachedState->zeroSized;
     if (! visible)
     {
         if (attachedState->wakeSchedule == State::WakeSchedule::RecoveryPending)
@@ -1040,8 +1042,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
     // Leaves ContentPending and, since W10.2, ContentWaiting: this preparation decides again whether a control still waits.
     if (s.IsContentPending())
         s.ResetSurfaceReadiness();
-    const bool wasZeroSized = s.zeroSized;
-    s.zeroSized             = ! width || ! height;
+    const bool wasZeroSized          = s.zeroSized;
+    s.zeroSized                      = ! width || ! height;
+    _host._embeddedViewHiddenOrEmpty = ! s.visible || s.zeroSized;
     if (s.zeroSized != wasZeroSized)
         _host._animationTimelineRebase = true;
     if (! s.visible || s.zeroSized)
@@ -1054,6 +1057,13 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
             _host._root->OnHidden();
         if (! preparationIsCurrent())
             return E_ABORT;
+        // W5.4: a tooltip's fade in flight lands with the size, as when the view is hidden, and the schedule forgets the frames
+        // it asked for. A tooltip still waiting to show is kept: the view is paused, and its delay goes on at the next size.
+        if (s.zeroSized && ! wasZeroSized && _host._tooltipLayer.IsFading())
+        {
+            _host._tooltipLayer.LandFade();
+            _host.OnTooltipScheduleChanged();
+        }
         return S_FALSE;
     }
     if (! std::isfinite(dpi) || dpi < 48 || dpi > 768 || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
@@ -1246,6 +1256,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
         // W4.10: the paint region this preparation repaints, taken now (after layout, whose moves joined it); invalidations from
         // here on belong to the next preparation. One that does not complete leaves the next one a whole repaint.
         // W4.9: a rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
+#if defined(_DEBUG)
+        PaintExtentAccess::RefreshPaintMarks(_host); // a mark that moved or went makes the region the whole view
+#endif
         PaintExtentAccess::GrowRegionForClipDependentDraws(_host);
         ControlHost::PaintRegion region = _host._paintRegion;
         _host._paintRegion              = ControlHost::PaintRegion{.rects = {}, .count = 0u, .full = false};
@@ -1313,12 +1326,16 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 if (! treeStillCurrent())
                     return false;
             }
-            if (_host._tooltipLayer.HasTooltip())
+            // W5.4: while its picture shows: its state, or a fade out drawing the picture its hide kept.
+            if (_host._tooltipLayer.HasPicture())
             {
                 _host._tooltipLayer.Paint(_host);
                 if (! treeStillCurrent())
                     return false;
             }
+#if defined(_DEBUG)
+            PaintExtentAccess::DrawPaintMarks(_host);
+#endif
             return true;
         };
         const D2D1_RECT_F surfaceDip = D2D1::RectF(0.0f, 0.0f, float(width) * 96.0f / dpi, float(height) * 96.0f / dpi);
@@ -1344,10 +1361,18 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 ++Detail::Work().frame.paintRegionRects;
                 if (_host._paintInkEscapedNew || _host._paintClipDependentCut)
                     break;
+#if defined(_DEBUG)
+                if (PaintExtentAccess::PaintMarksChanged(_host))
+                    break;
+#endif
             }
             // Text that newly escaped its control's extent may reach outside the region, and a region rectangle may have cut a
             // clip-dependent drawing (W4.9): the surface repaints whole.
             paintedWhole = _host._paintInkEscapedNew || _host._paintClipDependentCut;
+#if defined(_DEBUG)
+            // The paint added, removed or moved a mark, which lies anywhere in the view.
+            paintedWhole = paintedWhole || PaintExtentAccess::PaintMarksChanged(_host);
+#endif
         }
         if (paintedWhole)
         {
@@ -1357,6 +1382,9 @@ HRESULT EmbeddedHost::Prepare(UINT width, UINT height, float dpi) noexcept
                 return E_ABORT;
             pixelsPainted += uint64_t(width) * height;
             ++Detail::Work().frame.paintRegionFull;
+#if defined(_DEBUG)
+            PaintExtentAccess::PaintMarksShown(_host);
+#endif
         }
         SurfaceBackdropAccess::EndFrame(_host); // W5.12: released once no blurred pane is left on the surface
         _host.EndTransitionBrushFrame(paintedWhole);
@@ -1861,15 +1889,20 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         }
         // A captured control receives its event once through the dispatch below. A synthetic hover Move here
         // would advance the same draft twice and could mutate pane geometry before the actual captured event.
+        // An uncaptured Move is delivered once, by the hover update, as a window host's WM_MOUSEMOVE is: the dispatch below
+        // does not deliver it again, and DispatchPointer reports whether the hovered control handled it.
+        std::optional<bool> hoverMoveHandled;
         if (! _host._capturedControl)
         {
-            _host.UpdateHover(point, modifiers);
+            const bool handled = _host.UpdateHover(point, modifiers);
+            if (event.action == PointerAction::Move)
+                hoverMoveHandled = handled;
             if (! InputIsCoherent(true))
-                return false;
+                return hoverMoveHandled.value_or(false); // a move delivered and handled is reported so
         }
         auto* target = _host._capturedControl ? _host._capturedControl : _host.HitTestControl(point);
         if (! InputIsCoherent(true) || ! target)
-            return false;
+            return hoverMoveHandled.value_or(false);
         // One control serves one pointer at a time (W5.8): the mouse's or a new primary contact's press, move or release on a
         // control a contact's capture slot holds is consumed.
         if (! _host._capturedControl && _host.HoldsAnyPointerCapture(target) &&
@@ -1902,7 +1935,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
         // W5.3: a position in the target's own coordinates (a singular transform on its way delivers nothing).
         const auto local = RenderEffectsAccess::PointFor(target, point);
         if (! local && event.action != PointerAction::Cancel && event.action != PointerAction::Leave)
-            return false;
+            return hoverMoveHandled.value_or(false);
         switch (event.action)
         {
             case PointerAction::MiddleDown:
@@ -1974,7 +2007,7 @@ bool EmbeddedHost::DispatchPointer(const PointerEvent& event) noexcept
                 }
                 return handled;
             }
-            case PointerAction::Move: return target->OnMouseMove(_host, *local, modifiers);
+            case PointerAction::Move: return hoverMoveHandled ? *hoverMoveHandled : target->OnMouseMove(_host, *local, modifiers);
             case PointerAction::Up:
             {
                 // The gesture ends with its last button: a middle button still held keeps the capture for its release.
@@ -2761,6 +2794,16 @@ struct RetainedResourceAccess final
             stats.retainedBitmaps += bytes != 0u ? 1u : 0u;
             stats.retainedBitmapBytes += bytes;
         }
+        else if (const auto* tabs = dynamic_cast<const TabControl*>(&control)) // the same snapshot, for two pictures
+        {
+            // W5.4: the page that leaves, while the page change fades. W5.9: a dragged tab. Both can be held at once.
+            for (const uint64_t bytes : {PageTransitionAccess::TabPagePictureBytes(*tabs), PageTransitionAccess::TabLiftedPictureBytes(*tabs)})
+            {
+                stats.pageSnapshotBytes += bytes;
+                stats.retainedBitmaps += bytes != 0u ? 1u : 0u;
+                stats.retainedBitmapBytes += bytes;
+            }
+        }
         for (size_t index = 0u, count = control.GetLogicalChildCount(); index < count; ++index)
             if (const Control* child = control.GetLogicalChild(index))
                 Add(stats, *child);
@@ -2768,6 +2811,10 @@ struct RetainedResourceAccess final
     static void AddTooltip(EmbeddedStatistics& stats, const TooltipLayer& tooltip) noexcept
     {
         AddLayout(stats, tooltip._layoutCache.layout.get(), tooltip._text.size());
+        // W5.4: a fade out's picture, held until the fade lands.
+        size_t leavingTextLength = 0u;
+        if (IDWriteTextLayout* const leaving = tooltip.LeavingLayout(leavingTextLength))
+            AddLayout(stats, leaving, leavingTextLength);
     }
 };
 uint64_t EmbeddedHost::PreparationCount() const noexcept

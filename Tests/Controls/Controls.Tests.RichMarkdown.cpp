@@ -1046,6 +1046,96 @@ void TestReadYamlFrontMatterForNativeLayout()
     const auto ordinary = parse(L"## Abstract\n\nThe **paper** key is only mentioned in prose.\n");
     Require(TryReadYamlFrontMatter(*ordinary, metadata) == SourceResult::Success && ! metadata, "ordinary Markdown has no front matter");
 }
+void TestReadYamlFrontMatterCollectionRanges()
+{
+    struct Expected
+    {
+        std::wstring_view yaml;
+        // The source of every collection, in the order of the nodes: the root first.
+        std::vector<std::wstring_view> collections;
+    };
+    const Expected cases[] = {
+        {L"title: x\nauthor:\n  - y\n", {L"title: x\nauthor:\n  - y", L"- y"}},
+        {L"title: \"\u6771\U0001f600\"\r\nauthor:\r\n  - name: \"Mira Vale\"\r\n    mail: 'm'\r\npaper: {columns: 2, notes: [a, 'b']}\r\n",
+         {L"title: \"\u6771\U0001f600\"\r\nauthor:\r\n  - name: \"Mira Vale\"\r\n    mail: 'm'\r\npaper: {columns: 2, notes: [a, 'b']}",
+          L"- name: \"Mira Vale\"\r\n    mail: 'm'",
+          L"name: \"Mira Vale\"\r\n    mail: 'm'",
+          L"{columns: 2, notes: [a, 'b']}",
+          L"[a, 'b']"}},
+        // Blank lines and comments after the last value belong to no collection; a comment between two values does.
+        {L"\n# before\na:\n  b: 1 # one\n  # inside\n  c: 2 # two\n\n# after\n\"d\": 3\n\n# end\n",
+         {L"a:\n  b: 1 # one\n  # inside\n  c: 2 # two\n\n# after\n\"d\": 3", L"b: 1 # one\n  # inside\n  c: 2"}},
+        // A sequence at the indentation of its key, before a key that starts with a quote or an anchor.
+        {L"a:\n- 1\n- \"2\"\n\"b\":\n- 3\n&k c: 4\n", {L"a:\n- 1\n- \"2\"\n\"b\":\n- 3\n&k c: 4", L"- 1\n- \"2\"", L"- 3"}},
+        // Collections that end without a scalar of their own: an empty value, an alias, an anchor, a '#' in a value.
+        {L"a:\n  b:\nc: &n [x]\nd:\n  e: *n\nf:\n  - &o\ng: h#i\n",
+         {L"a:\n  b:\nc: &n [x]\nd:\n  e: *n\nf:\n  - &o\ng: h#i", L"b:", L"[x]", L"e: *n", L"- &o"}},
+        {L"a: {}\nb: [ ]\nc: [d: 1, e]\nf: { g: [1], # note\n  h: }\n",
+         {L"a: {}\nb: [ ]\nc: [d: 1, e]\nf: { g: [1], # note\n  h: }", L"{}", L"[ ]", L"[d: 1, e]", L"d: 1", L"{ g: [1], # note\n  h: }", L"[1]"}},
+        {L"{a: [1, 2]}\n", {L"{a: [1, 2]}", L"[1, 2]"}},
+        // The one-pair mappings of a flow sequence, after every kind of entry.
+        {L"a: &n [\"x\", \"b, c\": 1, # , no\n  &k d: *n , *n , [e]: {f: g}, ? h : i, j: ]\n",
+         {L"a: &n [\"x\", \"b, c\": 1, # , no\n  &k d: *n , *n , [e]: {f: g}, ? h : i, j: ]",
+          L"[\"x\", \"b, c\": 1, # , no\n  &k d: *n , *n , [e]: {f: g}, ? h : i, j: ]",
+          L"\"b, c\": 1",
+          L"&k d: *n",
+          L"[e]: {f: g}",
+          L"[e]",
+          L"{f: g}",
+          L"? h : i",
+          L"j:"}},
+        // Explicit keys, first keys that start with a quote or an anchor, and an empty value at the end of the text.
+        {L"? a\n:\n- 1\n? \"b\"\n: 'c': 2\nd:\n  &e f: |\n    text\n\n# end\ng:\n",
+         {L"? a\n:\n- 1\n? \"b\"\n: 'c': 2\nd:\n  &e f: |\n    text\n\n# end\ng:", L"- 1", L"'c': 2", L"&e f: |\n    text"}},
+        {L"a:\n  b: | # empty\n\nc: [\"\", ' ', \"#\": 1]\n",
+         {L"a:\n  b: | # empty\n\nc: [\"\", ' ', \"#\": 1]", L"b: |", L"[\"\", ' ', \"#\": 1]", L"\"#\": 1"}},
+        {L"a: [&o , !!str , b: \" c \"]\nd: \"e \"\n", {L"a: [&o , !!str , b: \" c \"]\nd: \"e \"", L"[&o , !!str , b: \" c \"]", L"b: \" c \""}},
+    };
+    std::string failures;
+    for (const auto& item : cases)
+    {
+        const auto source = L"---\n" + std::wstring(item.yaml) + L"---\nBody.\n";
+        MarkdownParser parser;
+        Require(parser.TryBegin(source, 1u, MarkdownProfile::RichMarkdown) == MarkdownResult::Success, "begin the collection range source");
+        const auto syntax = CompleteMarkdown(parser);
+        std::optional<YamlFrontMatter> metadata;
+        Require(TryReadYamlFrontMatter(*syntax, metadata) == SourceResult::Success && metadata, "read the collection range source");
+        std::size_t collection = 0u;
+        for (std::size_t index = 0u; const auto* node = metadata->Node(index); ++index)
+        {
+            if (node->kind != YamlMetadataKind::Mapping && node->kind != YamlMetadataKind::Sequence)
+                continue;
+            const auto expected = collection < item.collections.size() ? item.collections[collection] : std::wstring_view();
+            const auto actual   = std::wstring_view(source).substr(node->source.first, node->source.last - node->source.first);
+            if (actual != expected)
+            {
+                const auto first = source.find(expected);
+                failures += "\n  case " + std::to_string(&item - cases) + " collection " + std::to_string(collection) + ": range " +
+                            std::to_string(node->source.first) + ".." + std::to_string(node->source.last) + ", expected " + std::to_string(first) + ".." +
+                            std::to_string(first + expected.size());
+            }
+            ++collection;
+        }
+        Require(collection == item.collections.size(), "every collection of the front matter is compared");
+    }
+    Require(failures.empty(), ("a YAML collection's range runs from its first character to its last" + failures).c_str());
+}
+// A guard for a documented property, not a corrected fault: an escaped NUL is valid YAML 1.2.2 and the text is counted.
+void TestReadYamlFrontMatterScalarHoldsNul()
+{
+    MarkdownParser parser;
+    Require(parser.TryBegin(L"---\nshort: \"a\\0b\"\nlong: \"a\\u0000b\"\n---\n", 1u, MarkdownProfile::RichMarkdown) == MarkdownResult::Success,
+            "begin the escaped NUL source");
+    const auto syntax = CompleteMarkdown(parser);
+    std::optional<YamlFrontMatter> metadata;
+    Require(TryReadYamlFrontMatter(*syntax, metadata) == SourceResult::Success && metadata, "an escaped NUL is valid YAML");
+    for (const auto* name : {L"short", L"long"})
+    {
+        const auto* value = metadata->Member(metadata->Root(), name);
+        Require(value && value->kind == YamlMetadataKind::String && value->scalar == std::wstring_view(L"a\0b", 3u),
+                "a scalar keeps an escaped NUL and the text after it");
+    }
+}
 void TestMetadataIndependentValidityCorpora()
 {
     using DxUi::RichText::Detail::MetadataIssue;
@@ -2614,6 +2704,8 @@ void RunRichMarkdownTests()
     DXUI_RUN_TEST(TestLosslessMarkdownFrontMatterFencesAndProfileIsolation);
     DXUI_RUN_TEST(TestYamlFrontMatterValidationAndSourcePreservation);
     DXUI_RUN_TEST(TestReadYamlFrontMatterForNativeLayout);
+    DXUI_RUN_TEST(TestReadYamlFrontMatterCollectionRanges);
+    DXUI_RUN_TEST(TestReadYamlFrontMatterScalarHoldsNul);
     DXUI_RUN_TEST(TestYamlMetadataBoundaries);
     DXUI_RUN_TEST(TestTomlFrontMatterValidationAndSourcePreservation);
     DXUI_RUN_TEST(TestMetadataIndependentValidityCorpora);

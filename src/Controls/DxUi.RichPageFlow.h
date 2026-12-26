@@ -1,4 +1,5 @@
 #pragma once
+#include "Support/CountedCreation.h"
 #include <DxUi/RichTextLayout.h>
 #include <algorithm>
 #include <array>
@@ -65,8 +66,8 @@ public:
             }
         }
         wil::com_ptr<IDWriteTextFormat> format;
-        RETURN_IF_FAILED(factory.CreateTextFormat(
-            family, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", format.put()));
+        RETURN_IF_FAILED(CountedCreateTextFormat(
+            &factory, family, nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", format.put()));
         RETURN_IF_FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         auto header     = std::make_shared<Header>();
         header->factory = &factory;
@@ -82,7 +83,7 @@ public:
             for (std::size_t i = 0u; i < header->digits.size(); ++i)
             {
                 const wchar_t digit = static_cast<wchar_t>(L'0' + i);
-                RETURN_IF_FAILED(factory.CreateTextLayout(&digit, 1u, format.get(), width, height, header->digits[i].put()));
+                RETURN_IF_FAILED(CountedCreateTextLayout(&factory, &digit, 1u, format.get(), width, height, header->digits[i].put()));
                 DWRITE_TEXT_METRICS metrics{};
                 RETURN_IF_FAILED(header->digits[i]->GetMetrics(&metrics));
                 header->advances[i] = metrics.widthIncludingTrailingWhitespace;
@@ -91,8 +92,8 @@ public:
         }
         header->titleWidth = (std::max)(1.f, width - numberRoom * 7.f);
         if (! title.empty())
-            RETURN_IF_FAILED(
-                factory.CreateTextLayout(title.data(), static_cast<UINT32>(title.size()), format.get(), header->titleWidth, height, header->title.put()));
+            RETURN_IF_FAILED(CountedCreateTextLayout(
+                &factory, title.data(), static_cast<UINT32>(title.size()), format.get(), header->titleWidth, height, header->title.put()));
         _header = std::move(header);
         return S_OK;
     }
@@ -144,7 +145,12 @@ public:
             const auto pageTop = PageTop(_pages.size() - 1u);
             if (spanOpen && wasWide != band.wide)
             {
-                columnStart = _spans.back().bounds.bottom - pageTop + (std::max)(6.f, band.top - _spans.back().bottom);
+                // The new region starts below every column of the page, at its first column.
+                float lowest{};
+                for (const auto& span : SpansAt(_pages.size() - 1u))
+                    lowest = (std::max)(lowest, span.bounds.bottom);
+                columnStart = lowest - pageTop + (std::max)(6.f, band.top - _spans.back().bottom);
+                column      = 0u;
                 spanOpen    = false;
             }
             wasWide              = band.wide;
@@ -348,7 +354,8 @@ private:
     struct Header
     {
         wil::com_ptr<IDWriteFactory> factory;
-        std::wstring caption, family;
+        std::wstring caption = std::wstring(0u, L' ');
+        std::wstring family  = std::wstring(0u, L' ');
         wil::com_ptr<IDWriteTextLayout> title;
         std::array<wil::com_ptr<IDWriteTextLayout>, 10u> digits;
         std::array<float, 10u> advances{};

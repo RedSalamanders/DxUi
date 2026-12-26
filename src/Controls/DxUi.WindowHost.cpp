@@ -2,6 +2,7 @@
 
 #include "DxUi.CompositionLayers.h"
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.RetainedCaches.h"
 #include "TextClipboard.h"
 #include "TextStoreTarget.h"
@@ -38,6 +39,7 @@
 
 #include "DxUi.FramePacer.h"
 #include "DxUi.GridGlyphRuns.h"
+#include "DxUi.PageTransition.h"
 #include "DxUi.PointerContacts.h"
 #include "DxUi.ScrollMotion.h"
 #include "DxUi.Typography.h"
@@ -1897,6 +1899,7 @@ ControlHost::~ControlHost()
     // In a render catch-up, Detach leaves device and tree retirement to the frame. The abandoned frame cannot run it.
     if (_frameInFlight)
         EndFrameInFlight();
+    Detail::ReleaseHostChanges(*this);
 }
 
 bool ControlHost::Attach(HWND hwnd) noexcept
@@ -2136,6 +2139,7 @@ void ControlHost::Detach(bool processExit) noexcept
         _rootDetachedInFrame = std::move(_root);
     _root.reset();
     _tooltipLayer.Clear();
+    _tooltipLayer.LandFade(); // W5.4: a detached host draws nothing; a fade out's picture goes now
     DiscardSizeDependentResources(L"detach");
     DiscardDeviceResources();
     // W9.2: the last window of the thread holding a chain closes while another is unseen: that one's skipped trim is given now.
@@ -2166,7 +2170,7 @@ void ControlHost::Detach(bool processExit) noexcept
 void ControlHost::SetTheme(const ThemePalette& palette) noexcept
 {
     const bool densityChanged       = _palette.density != palette.density;
-    const bool reducedMotionChanged = _palette.reducedMotion != palette.reducedMotion;
+    const bool reducedMotionChanged = Detail::ThemeMotionPolicy(_palette).Mode() != Detail::ThemeMotionPolicy(palette).Mode();
     // Density changes hit geometry. A theme assigned while painting also invalidates that mixed-palette frame;
     // ordinary color-only changes keep paint-dirty pointer dispatch available until preparation.
     if (densityChanged || IsRenderStageActive())
@@ -2700,6 +2704,15 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
         DropPendingTooltipShowWhileHidden();
         TextLayoutCacheAccess::Release(*this);
         SurfaceBackdropAccess::Release(*this); // nor any overlay backdrop scratch (W5.12, review L1)
+        // W10.1: nor the picture of a motion in flight (a page transition or change, a panel's glide, a Tree collapse): it lands
+        // through its control's own landing. That can run application code: a host it destroyed or detached touches nothing more.
+        {
+            const NativeHostCall hostCall(*this);
+            const uint64_t attachment = _nativeAttachmentRevision;
+            PageTransitionAccess::LandUnseenPictures(*this);
+            if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment || ! _hwnd || _nativePresentationVisible)
+                return S_OK;
+        }
         // It presents no frame now: a deferred geometry-only accessibility publication is published, not held (W8.2).
         SettleAccessibilityGeometry(*this, GetAnimationTickMs(), true);
         OnFrameScheduleChanged();
@@ -2711,6 +2724,11 @@ HRESULT ControlHost::SetNativePresentationVisible(bool visible) noexcept
         Invalidate();
     }
     return S_OK;
+}
+
+bool ControlHost::IsNativeWindowNotShown() const noexcept
+{
+    return ! _embedded && (! _nativePresentationVisible || _nativeRedrawSuppressed || (_hwnd && ! IsHostWindowEffectivelyVisible(_hwnd)));
 }
 
 bool ControlHost::IsNativePresentationVisible() const noexcept
@@ -2757,8 +2775,13 @@ bool ControlHost::RenderInitialFrameForShow() noexcept
     // W2.4: read before the render, so an invalidation the render itself raises leaves the frame not current.
     const uint64_t invalidationEpoch = _frameInvalidationEpoch;
     const uint64_t presentsBefore    = _presentsSucceeded;
+    const uint64_t hiddenRelease     = _hiddenReleaseRequest;
     Render(nullptr, true);
     const bool current = _nativeAttachmentRevision == attachment && _nativePresentationVisible && _nativePresentationRevision == presentationRevision;
+    // W9.2: the release a hide posted before this render would discard the frame just presented for the show. A hide made
+    // during the render keeps its own request.
+    if (current && _presentsSucceeded != presentsBefore && _hiddenReleaseRequest == hiddenRelease)
+        _hiddenReleaseRequest = 0u;
     // A whole frame presented (S_OK, so it spent the credit and is what the window will show): the show needs no other.
     if (current && _presentsSucceeded != presentsBefore && _swapChain && _compositionContent == CompositionContent::None)
         _frameReadyForShow = {true, invalidationEpoch, _swapChain.get(), _widthPx, _heightPx, _dpi};
@@ -3008,6 +3031,10 @@ bool ControlHost::MarkTooltipTargetStale() noexcept
 
 void ControlHost::DropPendingTooltipShowWhileHidden() noexcept
 {
+    // W5.4: every way a host is seen hidden ends here; the tooltip picture's fade lands with it (no tick for a picture nobody
+    // sees; each caller reads its schedule after this), and the frame that shows the host again is whole. An embedded view
+    // that loses its size is paused, not hidden: EmbeddedHost::Prepare lands the fade there and keeps the pending show.
+    _tooltipLayer.LandFade();
     const auto deadline = _tooltipLayer.GetPendingDeadline();
     if (! deadline || ! deadline->show)
         return;
@@ -3022,7 +3049,10 @@ ControlHost::FrameScheduleWake ControlHost::GetFrameScheduleWake() const noexcep
     using Kind = FrameScheduleWake::Kind;
     if (_tickTreeRequested)
         return {Kind::Continuous, 0u};
-    // The tooltip waits for one deadline and never for every frame.
+    // W5.4: the tooltip picture's fade takes every frame while it moves (a host that presents no frame has landed it).
+    if (_tooltipLayer.IsFading())
+        return {Kind::Continuous, 0u};
+    // The tooltip's state waits for one deadline and never for every frame.
     const std::optional<uint64_t> tooltipDue = GetTooltipWakeDueTickMs();
     bool hasDeadline                         = tooltipDue.has_value();
     uint64_t earliestDue                     = tooltipDue.value_or(0u);
@@ -3126,12 +3156,15 @@ struct FrameScheduleAccess final
         return ToDispatcher(self->OnScheduledWake(wakeTickMs));
     }
 
-    // The schedule's own view of whether a window host presents frames: the conditions under which OnScheduledWake and
-    // OnFrameScheduleChanged hold the schedule instead of running it.
+    // The schedule's own view of whether a host presents frames. Window host: the conditions under which OnScheduledWake and
+    // OnFrameScheduleChanged hold the schedule instead of running it. Embedded view: hidden or of no size, where its request
+    // is None and AdvanceAnimation ticks nothing.
     [[nodiscard]] static bool PresentsNoFrame(const ControlHost& host) noexcept
     {
-        return ! host._embedded && (! host._hwnd || host.IsScheduleSuspended() || host._hiddenThroughAncestor || ! IsHostWindowEffectivelyVisible(host._hwnd) ||
-                                    ! Ui::AnimationDispatcher::TryGetInstance());
+        if (host._embedded)
+            return host._embeddedViewHiddenOrEmpty;
+        return ! host._hwnd || host.IsScheduleSuspended() || host._hiddenThroughAncestor || ! IsHostWindowEffectivelyVisible(host._hwnd) ||
+               ! Ui::AnimationDispatcher::TryGetInstance();
     }
 };
 
@@ -3165,9 +3198,10 @@ void ControlHost::OnFrameScheduleChanged() noexcept
                 _animationTimelineRebase = true;
             _embeddedPublishedWake = wake;
             // The wake changes nothing UI Automation reads (what moves declares its own repaint): declared, so a motion
-            // that starts from idle (a wheel notch's spring) keeps the next publication incremental (W5.7 re-review).
+            // that starts from idle (a wheel notch's spring) keeps the next publication incremental (W5.7 re-review). For the
+            // same reason it asks for a frame without marking a region: the whole view is not repainted for a motion's start.
             const AttestedInvalidation wakeOnly(this);
-            Invalidate();
+            RequestRegionFrame();
         }
         else if (wake.kind == FrameScheduleWake::Kind::None)
             // Emptied outside a wake (a cancel, a forgotten control): the next request is a new start that rebases the
@@ -3342,7 +3376,7 @@ bool ControlHost::IsCaretOwner(const Control& control) const noexcept
 bool ControlHost::CaretBlinks() const noexcept
 {
     const CaretClock& clock = _caretClock;
-    return clock.editable && clock.blinkTimeMs != 0u && clock.blinkTimeMs != INFINITE && ! _palette.reducedMotion;
+    return clock.editable && clock.blinkTimeMs != 0u && clock.blinkTimeMs != INFINITE && Detail::ThemeMotionPolicy(_palette).Allows(MotionClass::Loop);
 }
 
 namespace
@@ -4960,7 +4994,7 @@ ControlHost::DebugFrameScheduleWake ControlHost::DebugGetFrameScheduleWakeForTes
 
 size_t ControlHost::DebugGetTickRequestCountForTest() const noexcept
 {
-    return _tickRequests.size() + (_tickTreeRequested ? 1u : 0u) + (GetTooltipWakeDueTickMs().has_value() ? 1u : 0u);
+    return _tickRequests.size() + (_tickTreeRequested ? 1u : 0u) + (GetTooltipWakeDueTickMs().has_value() ? 1u : 0u) + (_tooltipLayer.IsFading() ? 1u : 0u);
 }
 
 bool ControlHost::DebugScheduleHoldsControlForTest(const void* controlAddress) const noexcept
@@ -5441,7 +5475,8 @@ try
     if (WndMsg::WindowHostHiddenRelease().Matches(msg))
     {
         // W9.2: the release a hide posted. Only the request still pending releases, and only while the window is still hidden:
-        // a show in between keeps the chain, a minimize meanwhile has released already, a detach or WM_DESTROY cancelled it.
+        // a show in between, or a frame presented for one, cancelled it, as did a detach or WM_DESTROY; a minimize meanwhile has
+        // released already.
         handled = true;
         if (wp == 0u || static_cast<uint64_t>(wp) != _hiddenReleaseRequest || _hwnd != hwnd)
             return 0;
@@ -5596,6 +5631,10 @@ try
     switch (msg)
     {
         case WM_WINDOWPOSCHANGED:
+            // W9.2: a show cancels the release its hide posted, before anything is asked about visibility: a redraw block or an
+            // ancestor's hide after this show makes the window read as not visible at the message, and releases nothing.
+            if (const auto* shown = reinterpret_cast<const WINDOWPOS*>(lp); shown && (shown->flags & SWP_SHOWWINDOW) != 0u)
+                _hiddenReleaseRequest = 0u;
             // Shown (also through SetWindowPos alone): a hidden-host latch is re-examined at the next wake.
             if (const auto* position = reinterpret_cast<const WINDOWPOS*>(lp);
                 position && (position->flags & SWP_SHOWWINDOW) != 0u && IsHostWindowEffectivelyVisible(hwnd))
@@ -7616,6 +7655,16 @@ void ControlHost::ReleaseUnseenVideoMemoryNow(std::wstring_view reason) noexcept
         DiscardSizeDependentResources(reason);
         ++Detail::Work().memory.swapChainsReleasedUnseen;
     }
+    // W10.1: a motion that holds a picture (a page transition or change, a panel's glide, a Tree collapse) lands now, through its
+    // control's own landing, so the trim below returns the picture's memory too. A landing can run application code (a page
+    // that leaves is detached): a host it destroyed or detached touches nothing more.
+    {
+        const NativeHostCall hostCall(*this);
+        const uint64_t attachment = _nativeAttachmentRevision;
+        PageTransitionAccess::LandUnseenPictures(*this);
+        if (! hostCall.IsAlive() || _nativeAttachmentRevision != attachment || ! _hwnd)
+            return;
+    }
     // Direct3D destroys a released object only once its immediate context is flushed, and the flush inside
     // DiscardSizeDependentResources runs before the chain is released. The trim flushes after the release; where it does not run
     // (another host of the thread holds a chain) this flush submits the destruction, so the chain's video memory returns now and
@@ -7670,7 +7719,13 @@ void ControlHost::EndFrameInFlight() noexcept
     const bool releaseWasDeferred = (work & (FrameEndWork::kReleaseHidden | FrameEndWork::kReleaseMinimized)) != 0u;
     const bool stillUnseen        = _hwnd && (IsIconic(_hwnd) != FALSE || IsWindowVisible(_hwnd) == FALSE);
     if (releaseWasDeferred && stillUnseen)
+    {
+        // W10.1: the release lands the motions that hold a picture, which can run application code.
+        const NativeHostCall hostCall(*this);
         ReleaseVideoMemoryWhileUnseen((work & FrameEndWork::kReleaseMinimized) != 0u ? L"minimized" : L"hidden");
+        if (! hostCall.IsAlive())
+            return;
+    }
     if ((work & FrameEndWork::kDiscardSize) != 0u && (_swapChain || _targetBitmap))
         DiscardSizeDependentResources(L"after-frame");
     if ((work & FrameEndWork::kDiscardDevice) != 0u)
@@ -7723,9 +7778,8 @@ void ControlHost::CommitPendingCompositionContent() noexcept
 }
 
 // The thread's shared native device stack is DxUi's own device: nothing of an application lives on it. It is trimmed only
-// when no native host of the thread holds a swap chain (every window minimized, hidden or closed), so a visible host or an
-// open popup never loses Direct2D's caches between two of its frames. What a popup retains (W2.4) holds its own references
-// and survives; ClearResources releases only what nothing references.
+// when no native host of the thread holds a swap chain (every window minimized, hidden or closed). It flushes and trims the
+// Direct3D device and keeps Direct2D's caches (TrimNativeDeviceStack).
 bool ControlHost::TrimSharedDeviceStackWhileUnseen() noexcept
 {
     const DWORD thread = GetCurrentThreadId();
@@ -7748,10 +7802,14 @@ namespace
 void TrimNativeDeviceStackParts(bool clearResources, bool flush, bool trim) noexcept;
 }
 
-// Product code: the unseen path above. The parts are tests-only (TrimNativeDeviceStackSteps).
+// Product code: the unseen path above. The parts are tests-only (TrimNativeDeviceStackSteps). The trim makes no Direct2D
+// ClearResources: on the AMD Radeon measured, every ClearResources followed by the next shown frame left 2,097,152 B of video
+// memory (and as much private memory) on the device until it was released, so a window hidden and shown again grew without
+// end; what the clear returned while unseen was at most 2,883,584 B, on a scene that filled Direct2D's caches (Rendering_Win32Host.md,
+// "Video memory").
 void TrimNativeDeviceStack() noexcept
 {
-    TrimNativeDeviceStackParts(true, true, true);
+    TrimNativeDeviceStackParts(false, true, true);
 }
 
 #if DXUI_ENABLE_DIAGNOSTICS
@@ -10231,6 +10289,9 @@ try
     });
     // The region this frame repaints, taken now (after layout, whose moves joined it); invalidations from here on belong to the
     // next frame. A frame that presents nothing leaves the next one whole.
+#if defined(_DEBUG)
+    PaintExtentAccess::RefreshPaintMarks(*this); // a mark that moved or went makes the region the whole view
+#endif
     // A rectangle that meets a clip-dependent drawing (a shadow drawn for each paint) grows to it first.
     PaintExtentAccess::GrowRegionForClipDependentDraws(*this);
     const PaintRegion region = _paintRegion;
@@ -10414,10 +10475,14 @@ try
             }
             if (! treeStillCurrent())
                 return false;
-            if (_tooltipLayer.HasTooltip())
+            // W5.4: while its picture shows: its state, or a fade out drawing the picture its hide kept.
+            if (_tooltipLayer.HasPicture())
             {
                 _tooltipLayer.Paint(*this);
             }
+#if defined(_DEBUG)
+            PaintExtentAccess::DrawPaintMarks(*this);
+#endif
             return treeStillCurrent();
         };
         const auto abortFrame = [&]() noexcept
@@ -10453,6 +10518,10 @@ try
                 pixelsPainted += static_cast<uint64_t>(rect.right - rect.left) * static_cast<uint64_t>(rect.bottom - rect.top);
                 if (_paintInkEscapedNew || _paintClipDependentCut)
                     break;
+#if defined(_DEBUG)
+                if (PaintExtentAccess::PaintMarksChanged(*this))
+                    break;
+#endif
             }
             // Text that newly escaped its control's extent may reach outside the region: the frame repaints and presents whole.
             if (_paintInkEscapedNew)
@@ -10466,6 +10535,11 @@ try
                 paintedWhole = true;
                 ++Detail::Work().frame.wholeFramesClipDependent;
             }
+#if defined(_DEBUG)
+            // The paint added, removed or moved a mark, which lies anywhere: whole, counted under no reason of a Release build.
+            else if (PaintExtentAccess::PaintMarksChanged(*this))
+                paintedWhole = true;
+#endif
         }
         if (paintedWhole)
         {
@@ -10477,6 +10551,11 @@ try
                 return;
             }
             pixelsPainted += static_cast<uint64_t>(_widthPx) * _heightPx;
+#if defined(_DEBUG)
+            // A capture shows nothing: the window still owes the change a whole frame.
+            if (! captureOnly)
+                PaintExtentAccess::PaintMarksShown(*this);
+#endif
         }
         Detail::Work().frame.pixelsPainted += pixelsPainted;
         SurfaceBackdropAccess::EndFrame(*this); // W5.12: released once no blurred pane is left on the surface
@@ -10680,7 +10759,9 @@ try
         const HRESULT renderHr = FAILED(hrBatchFlush) ? hrBatchFlush : (FAILED(hrDraw) ? hrDraw : (FAILED(hrPresent) ? hrPresent : hrLayers));
         paintPerf.SetHr(renderHr);
         EmitPendingNativeTextInputPaintMetric(renderHr);
-        EndFrameInFlight(); // the frame is over: its own discards below run now
+        EndFrameInFlight();       // the frame is over: its own discards below run now
+        if (! hostCall.IsAlive()) // W10.1: an unseen release at the frame's end can run application code
+            return;
         DiscardSizeDependentResources(L"render-device-lost");
         DiscardDeviceResources();
         ResetSharedWindowHostGraphicsResources();
@@ -11474,7 +11555,7 @@ void ControlHost::AskEffectHoverWake() noexcept
         OnFrameScheduleChanged();
 }
 
-void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
+bool ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
 {
     _supplementalTooltipModifiers    = modifiers;
     _supplementalTooltipNeedsResolve = false;
@@ -11494,14 +11575,14 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
     };
     PruneStaleInteractionState();
     if (! current())
-        return;
+        return false;
     Control* target = _capturedControl;
     if (! target)
     {
         target = HitTestControl(pointDip);
     }
     if (! current())
-        return;
+        return false;
     const std::weak_ptr<int> targetLifetime = target ? target->GetLifetimeToken() : std::weak_ptr<int>{};
     const bool hoverChanged                 = _hoveredControl != target;
     const auto requestHoverFrame            = wil::scope_exit([&]() noexcept
@@ -11525,13 +11606,13 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
             static_cast<void>(TryControlCallback([&] { oldHover->OnHoverChanged(*this, false); }));
             revalidateHover(oldHover, oldHoverLifetime);
             if (! current())
-                return;
+                return false;
             if (Control* const liveOldHover = RevalidateDispatchedControl(oldHoverLifetime, _root.get(), oldHover))
             {
                 static_cast<void>(TryControlCallback([&] { liveOldHover->OnMouseLeave(*this); }));
                 revalidateHover(oldHover, oldHoverLifetime);
                 if (! current())
-                    return;
+                    return false;
             }
         }
         _hoveredControl = RevalidateInteractiveDispatchedControl(targetLifetime, _root.get(), target);
@@ -11543,9 +11624,11 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
             static_cast<void>(TryControlCallback([&] { newHover->OnHoverChanged(*this, true); }));
             revalidateHover(newHover, newHoverLifetime);
             if (! current())
-                return;
+                return false;
         }
     }
+    // The move's one delivery: whether the hovered control handled it is what an embedded host's DispatchPointer reports.
+    bool moveHandled = false;
     // A control a contact's capture slot holds moves only with that contact (W5.8): another pointer's hover move over it (the
     // mouse, a hovering pen, a consumed press) changes its hover but never drives its gesture.
     if (_hoveredControl && (_capturedControl || ! HoldsAnyPointerCapture(_hoveredControl)))
@@ -11553,12 +11636,13 @@ void ControlHost::UpdateHover(D2D1_POINT_2F pointDip, UINT modifiers) noexcept
         Control* const moveTarget                   = _hoveredControl;
         const std::weak_ptr<int> moveTargetLifetime = moveTarget->GetLifetimeToken();
         if (const auto local = RenderEffectsAccess::PointFor(moveTarget, pointDip)) // W5.3: in the target's own coordinates
-            static_cast<void>(TryControlCallback([&] { moveTarget->OnMouseMove(*this, *local, modifiers); }));
+            static_cast<void>(TryControlCallback([&] { moveHandled = moveTarget->OnMouseMove(*this, *local, modifiers); }));
         revalidateHover(moveTarget, moveTargetLifetime);
         if (! current())
-            return;
+            return moveHandled;
     }
     UpdateSupplementalTooltipTarget(pointDip);
+    return moveHandled;
 }
 
 std::wstring_view ControlHost::SupplementalTooltipText(Control* target, D2D1_POINT_2F pointDip, bool* richTitle) noexcept
@@ -12760,6 +12844,26 @@ bool ControlHost::RunScheduledTicks(uint64_t nowTickMs) noexcept
         UpdateHover(_restingMousePointDip, _restingMouseModifiers);
         if (frame.abandoned)
             return false;
+    }
+
+    // W5.4: the tooltip picture's fade, before its deadline (a fade the deadline starts is first advanced by the next wake). One
+    // advance per wake while it moves, counted apart from the deadlines, and none once it has landed. Its frame repaints the
+    // picture's rectangle as a region, never the view: only the drawn opacity moved, which UI Automation does not read.
+    if (_tooltipLayer.IsFading())
+    {
+        ++Detail::Work().frame.tooltipFadeTicks;
+        const D2D1_RECT_F pictureDip = _tooltipLayer.AdvanceFade(*this, nowTickMs);
+        if (pictureDip.right > pictureDip.left && pictureDip.bottom > pictureDip.top)
+        {
+            const AttestedInvalidation drawnOnly(this);
+            if (Detail::PaintRegionsEnabled())
+                PaintExtentAccess::AddDip(*this, pictureDip);
+            else
+                PaintExtentAccess::MarkFull(*this);
+            RequestRegionFrame();
+            if (frame.abandoned)
+                return false;
+        }
     }
 
     // The tooltip's deadline, read now rather than at the start of the wake: a Tick above may have dismissed, replaced or

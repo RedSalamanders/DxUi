@@ -10,6 +10,8 @@
 #include "Controls.Tests.PerformanceFixtures.h"
 #include "Controls.Tests.PresentedFrame.h"
 #include "Controls/DxUi.Internal.h"
+#include "Controls/DxUi.LayoutTransition.h"
+#include "Controls/DxUi.PageTransition.h"
 #include "GraphicsFixture.h"
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027)
@@ -332,7 +334,10 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
     });
 }
 
-// What a 1080p FX13 window leaves on the retained stack after its first present and close.
+// What a 1080p FX13 window leaves on the retained stack after its first present and close. No message is pumped after the
+// close, and there (measured on the AMD Radeon) only a Direct2D clear returned the window's last 10 MiB, so the reference's
+// trim keeps the clear that the unseen trim no longer makes: the reference holds none of Direct2D's caches, and an unseen
+// window is compared with it before and after the same clear (RequireUnseenHoldsTheClosedLevel).
 [[nodiscard]] uint64_t ClosedWindowLeaves(Mode mode)
 {
     uint64_t left = 0u;
@@ -341,7 +346,7 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
         {
             Application application(mode, false);
         }
-        DxUi::TrimNativeDeviceStack();
+        DxUi::TrimNativeDeviceStackSteps(true, true, true);
         CompositorFrames(5, nullptr);
         left = Video().localUsageBytes;
     });
@@ -349,12 +354,245 @@ void OnCleanThreadWithRetainedNativeStack(const std::function<void()>& measureme
 }
 
 constexpr uint64_t kAllocationSlack = 64u * 1024u; // one allocation granule of the driver
+
+// What Direct2D's caches of the FX13 window may hold on the shared stack while the window is minimized or hidden: the unseen
+// trim keeps them (no ClearResources; Rendering_Win32Host.md, "Video memory"), the closed window's reference does not. Measured
+// at 1920x1080: nothing on the AMD Radeon (19 December 2026), 262,144 B on the NVIDIA RTX 5080 (20 December 2026, Release and
+// Debug). The bound is four times the larger: far below the 2,883,584 B a 1080p scene that fills Direct2D's caches kept on the
+// Radeon and below the stack's 32 MiB texture cap, so a window that kept anything near those, or a chain, still fails.
+constexpr uint64_t kFx13Direct2DCacheBound = kMiB;
+
+// The probe of what an unseen window holds above its closed window's reference: Direct2D's clear with a flush and a trim through
+// the seam (the reference's own trim), the same 5 compositor frames, then the reading.
+[[nodiscard]] uint64_t LocalAfterDirect2DClear(Application* application, bool defaultAdapter)
+{
+    DxUi::TrimNativeDeviceStackSteps(true, true, true);
+    CompositorFrames(5, application);
+    return defaultAdapter ? DefaultAdapterLocal() : Video().localUsageBytes;
+}
+
+// A minimized or hidden window holds its closed window's level plus Direct2D's cache, which the unseen trim keeps: once that
+// cache is cleared through the seam it holds no more than its closed window leaves (the chain and everything else are returned),
+// and before, no more than that level plus kFx13Direct2DCacheBound. `beside` is what other devices of the process hold on the
+// adapter (an application's own device), 0 when nothing else does.
+void RequireUnseenHoldsTheClosedLevel(bool minimized, uint64_t unseen, uint64_t cleared, uint64_t closed, uint64_t beside)
+{
+    const uint64_t cache = unseen > cleared ? unseen - cleared : 0u;
+    std::cout << std::format("  [VIDEO] {} window: {} B local, {} B after a Direct2D clear and trim through the seam (Direct2D's cache {} B, bound {} B); "
+                             "a closed window leaves {} B{}\n",
+                             minimized ? "minimized" : "hidden",
+                             unseen,
+                             cleared,
+                             cache,
+                             kFx13Direct2DCacheBound,
+                             closed,
+                             beside != 0u ? std::format(", beside {} B of the application's device", beside) : std::string{});
+    Require(cleared <= beside + closed + kAllocationSlack,
+            minimized ? "a minimized window, once Direct2D's cache is cleared, holds no more video memory than its closed window leaves"
+                      : "a hidden window, once Direct2D's cache is cleared, holds no more video memory than its closed window leaves");
+    Require(unseen <= beside + closed + kFx13Direct2DCacheBound + kAllocationSlack,
+            minimized ? "a minimized window holds no more video memory than its closed window leaves plus Direct2D's bounded cache"
+                      : "a hidden window holds no more video memory than its closed window leaves plus Direct2D's bounded cache");
+}
+
+// G1: nothing is armed and nothing wakes while minimized.
+void RequireMinimizedHostIdle(Application& application)
+{
+    const auto pacer = application.Host().DebugGetFramePacerStateForTest();
+    Require(! pacer.waitArmed && ! pacer.skipTimerArmed && application.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u &&
+                application.Host().DebugGetFrameScheduleWakeForTest().kind == 0u,
+            "a minimized host arms no wait, timer or wake");
+    const WorkCounterScope idle;
+    const ULONGLONG until = GetTickCount64() + 250u;
+    while (GetTickCount64() < until)
+    {
+        static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 50u, QS_ALLINPUT));
+        application.Pump();
+    }
+    const WorkCounters idleWork = idle.Delta();
+    Require(idleWork.frame.renders == 0u && idleWork.frame.presents == 0u && idleWork.frame.pacedFrames == 0u && idleWork.wakes.paintMessage == 0u,
+            "a minimized host renders, presents and wakes for nothing");
+}
+
+// The unseen spells a CompositionSwapChain window goes through, each a minimize or hide followed by its restore or show: enough
+// for a growth per spell to pass the one-time step several times over.
+constexpr int kCompositionSpells = 6;
+
+// What the spells may leave on the device, all of them together (Rendering_Win32Host.md, "Video memory"): on the AMD Radeon
+// measured, the first spell's trim and show left 503,808 B once and the later ones nothing. A trim that called
+// ID2D1Device::ClearResources left 2,097,152 B more at every spell (2,600,960 B the first time), so 6 spells left 13 MB. On the
+// NVIDIA RTX 5080 the first spell left -49,152 B and the later ones nothing, with that clear or without it (20 spells).
+constexpr uint64_t kTrimResidue = kMiB;
+
+// The process's local video memory once the compositor has had 5 frames.
+[[nodiscard]] uint64_t SettledLocal(Application& application)
+{
+    CompositorFrames(5, &application);
+    return Video().localUsageBytes;
+}
+
+// One unseen spell of a CompositionSwapChain window and its show (Rendering_Win32Host.md, "Video memory": the compositor may
+// keep a released chain until the window's next show). Required, the library's part: the minimize or hide releases the chain,
+// flushes and trims once; the host holds no chain while unseen; the process's video memory while unseen is not above `before`,
+// this spell's shown level; after the restore or show it is within kTrimResidue of `shown`, the level before the first spell, so
+// the spells do not add up (what this spell left since `before` is reported). Reported,
+// the system's part, with the closed window's reference: whether the chain's memory came back while unseen
+// ("returned": at least half of surfaceBytes below this spell's shown level) or the compositor kept it until the show. No verdict reads `closed`.
+void RequireCompositionSpell(Application& application, bool minimize, uint64_t shown, uint64_t closed, int spell, const std::function<void()>& whileUnseen)
+{
+    const uint64_t before = Video().localUsageBytes; // this spell's shown level (settled: the first spell's is `shown`)
+    const WorkCounterScope unseenScope;
+    if (minimize)
+        application.Minimize();
+    else
+        application.Hide();
+    const WorkCounters work = unseenScope.Delta();
+    const bool holdsChain   = application.Host().DebugGetSwapChainSizeForTest().cx != 0;
+    const uint64_t unseen   = SettledLocal(application);
+    if (whileUnseen)
+        whileUnseen();
+    if (minimize)
+        static_cast<void>(application.Restore());
+    else
+        application.Show();
+    const uint64_t shownAgain = SettledLocal(application);
+    const uint64_t returned   = before > unseen ? before - unseen : 0u;
+    std::cout << std::format(
+        "  [VIDEO] {} hardware 1920x1080, spell {} of {}: shown {} B (first spell {} B), {} {} B local, a closed window leaves {} B; "
+        "returned {} B while unseen: {}; shown again {} B (left {} B, {} B since the first spell); released {} trims {} clears {} flushes {}{}\n",
+        ModeName(Mode::CompositionSwapChain),
+        spell,
+        kCompositionSpells,
+        before,
+        shown,
+        minimize ? "minimized" : "hidden",
+        unseen,
+        closed,
+        returned,
+        returned * 2u >= SurfaceBytes(kClient) ? "returned" : "kept by the compositor",
+        shownAgain,
+        static_cast<int64_t>(shownAgain) - static_cast<int64_t>(before),
+        static_cast<int64_t>(shownAgain) - static_cast<int64_t>(shown),
+        work.memory.swapChainsReleasedUnseen,
+        work.memory.deviceTrims,
+        work.memory.direct2dClears,
+        work.memory.immediateContextFlushes,
+        minimize ? std::format("; G13 minimized line {} B: {}", kMinimizedBudget, unseen <= kMinimizedBudget ? "met" : "NOT MET") : std::string{});
+    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u &&
+                work.memory.immediateContextFlushes == 2u,
+            minimize ? "minimizing a composition window releases the swap chain, flushes and trims the native device stack once"
+                     : "hiding a composition window releases the swap chain, flushes and trims the native device stack once");
+    Require(! holdsChain, minimize ? "a minimized composition host holds no swap chain" : "a hidden composition host holds no swap chain");
+    Require(unseen <= before + kAllocationSlack,
+            minimize ? "a minimized composition window holds no more video memory than just before the minimize"
+                     : "a hidden composition window holds no more video memory than just before the hide");
+    Require(shownAgain <= shown + kTrimResidue + kAllocationSlack,
+            minimize ? "a composition window restored is back at its video memory before the first minimize, plus the one-time residue"
+                     : "a composition window shown again is back at its video memory before the first hide, plus the one-time residue");
+}
+
+// HwndSwapChain: the hide releases the chain and trims once, and the hidden window returns its surface, judged against what
+// its closed window leaves.
+void RequireHiddenWindowReturnsItsSurface(Application& application, uint64_t closed)
+{
+    // Keep the memory comparison free of the staging allocation used by the pixel oracle.
+    const DxUi::NativeVideoMemory shown = Video();
+    const WorkCounterScope hide;
+    application.Hide();
+    const WorkCounters work = hide.Delta();
+    CompositorFrames(5, &application); // Use the same compositor interval as the closed window.
+    const DxUi::NativeVideoMemory hidden = Video();
+    const uint64_t returned              = shown.localUsageBytes > hidden.localUsageBytes ? shown.localUsageBytes - hidden.localUsageBytes : 0u;
+    const uint64_t surface               = SurfaceBytes(kClient);
+    const uint64_t above                 = shown.localUsageBytes > closed ? shown.localUsageBytes - closed : 0u;
+    std::cout << std::format("  [VIDEO] {} hardware 1920x1080: shown {} B, hidden {} B local; returned {} B = {:.1f}% of surfaceBytes {} B ({}); "
+                             "{:.1f}% of the {} B the window held above what its closed window leaves ({} B)\n",
+                             ModeName(Mode::HwndSwapChain),
+                             shown.localUsageBytes,
+                             hidden.localUsageBytes,
+                             returned,
+                             100.0 * static_cast<double>(returned) / static_cast<double>(surface),
+                             surface,
+                             returned * 10u >= surface * 9u ? "met" : "NOT MET",
+                             above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
+                             above,
+                             closed);
+    Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u,
+            "hiding releases the swap chain and trims the native device stack once");
+    Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
+    RequireUnseenHoldsTheClosedLevel(false, hidden.localUsageBytes, LocalAfterDirect2DClear(&application, false), closed, 0u);
+}
+
+// The number of spells DXUI_TEST_UNSEEN_SPELLS_REPORT asks for (the report below), 0 when it is not set.
+[[nodiscard]] int UnseenSpellsToReport() noexcept
+{
+    std::array<wchar_t, 8u> value{};
+    const DWORD length = GetEnvironmentVariableW(L"DXUI_TEST_UNSEEN_SPELLS_REPORT", value.data(), static_cast<DWORD>(value.size()));
+    if (length == 0u || length >= value.size())
+        return 0;
+    int spells = 0;
+    for (DWORD index = 0u; index < length && value[index] >= L'0' && value[index] <= L'9'; ++index)
+        spells = spells * 10 + (value[index] - L'0');
+    return spells;
+}
+
+// Report only, run alone by name with DXUI_TEST_UNSEEN_SPELLS_REPORT=<spells>: does a trim that makes Direct2D's clear leave
+// video memory behind at every hide or minimize on this adapter (Rendering_Win32Host.md, "Video memory": the unseen trim made
+// one until 19 December 2026)? In both modes, the FX13 window goes through <spells> minimizes (or hides), each restored (or
+// shown), once as the library trims and once with a Direct2D clear, flush and trim through the seam after each minimize or
+// hide. Prints each spell's levels; asserts nothing.
+void ReportUnseenSpells(bool minimize, int spells)
+{
+    for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
+        for (const bool clear : {false, true})
+            OnCleanThread([&]
+            {
+                Application application(mode, false);
+                const uint64_t first = SettledLocal(application);
+                uint64_t previous    = first;
+                for (int spell = 1; spell <= spells; ++spell)
+                {
+                    if (minimize)
+                        application.Minimize();
+                    else
+                        application.Hide();
+                    if (clear)
+                        DxUi::TrimNativeDeviceStackSteps(true, true, true);
+                    const uint64_t unseen = SettledLocal(application);
+                    if (minimize)
+                        static_cast<void>(application.Restore());
+                    else
+                        application.Show();
+                    const uint64_t shown = SettledLocal(application);
+                    std::cout << std::format("  [SPELLS] {} {} {} the clear, spell {} of {}: shown before {} B; {} {} B; shown again {} B "
+                                             "(this spell {} B, since before the first {} B)\n",
+                                             ModeName(mode),
+                                             minimize ? "minimize" : "hide",
+                                             clear ? "with" : "without",
+                                             spell,
+                                             spells,
+                                             previous,
+                                             minimize ? "minimized" : "hidden",
+                                             unseen,
+                                             shown,
+                                             static_cast<int64_t>(shown) - static_cast<int64_t>(previous),
+                                             static_cast<int64_t>(shown) - static_cast<int64_t>(first));
+                    previous = shown;
+                }
+            });
+}
 } // namespace
 
 // Gate clause 1 (hardware FX13): "minimized native window <= 8 MiB local video memory", in both modes. Judged as worded and
-// reported (NOT MET on the hardware measured: the device keeps a floor once it has presented). Asserted: a minimized window
-// holds nothing more than its closed window would leave on the device, its chain is released and the stack trimmed once, and
-// the minimize arms nothing and wakes nothing (G1). A window created and never shown costs no video memory.
+// reported (NOT MET on the hardware measured: the device keeps a floor once it has presented). Asserted in both modes: the
+// minimize releases the chain and trims the stack once, the host holds no chain, and the minimize arms nothing and wakes
+// nothing (G1). HwndSwapChain: a minimized window holds nothing more than its closed window would leave on the device once
+// Direct2D's cache, which the unseen trim keeps, is cleared through the seam, and at most kFx13Direct2DCacheBound more before.
+// CompositionSwapChain: the compositor may keep the released chain until the restore (Rendering_Win32Host.md, "Video
+// memory"), so over kCompositionSpells minimizes, each restored, a minimized window holds no more than just before its minimize
+// and every restore is back at the level before the first minimize plus at most the one-time residue (kTrimResidue), so the
+// spells do not add up; whether the chain came back while minimized is reported, not required. A window
+// created and never shown costs no video memory.
 void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
 {
     if (! Desktop())
@@ -362,6 +600,11 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
     if (! HardwareAvailable())
     {
         SkipDxUiTest("the minimized video memory budget is judged on a hardware adapter (WARP reports no video memory)");
+        return;
+    }
+    if (const int spells = UnseenSpellsToReport(); spells > 0)
+    {
+        ReportUnseenSpells(true, spells);
         return;
     }
     OnCleanThread([&]
@@ -381,6 +624,13 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
         OnCleanThread([&]
         {
             Application application(mode, false);
+            if (application.Composition())
+            {
+                const uint64_t shown = SettledLocal(application);
+                for (int spell = 1; spell <= kCompositionSpells; ++spell)
+                    RequireCompositionSpell(application, true, shown, closed, spell, [&] { RequireMinimizedHostIdle(application); });
+                return;
+            }
             const DxUi::NativeVideoMemory shown = Video();
             const WorkCounterScope minimize;
             application.Minimize();
@@ -396,33 +646,26 @@ void TestVideoMemoryMinimizedWindowWithinBudgetOnHardware()
                                      shown.localUsageBytes - minimized.localUsageBytes,
                                      kMinimizedBudget,
                                      minimized.localUsageBytes <= kMinimizedBudget ? "met" : "NOT MET");
-            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
+            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 0u,
                     "minimizing releases the swap chain and trims the native device stack once");
             Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a minimized host holds no swap chain");
-            Require(minimized.localUsageBytes <= closed + kAllocationSlack, "a minimized window holds no more video memory than its closed window leaves");
-            // G1: nothing is armed and nothing wakes while minimized.
-            const auto pacer = application.Host().DebugGetFramePacerStateForTest();
-            Require(! pacer.waitArmed && ! pacer.skipTimerArmed && application.Host().DebugGetArmedRecoveryRetryDelayMs() == 0u &&
-                        application.Host().DebugGetFrameScheduleWakeForTest().kind == 0u,
-                    "a minimized host arms no wait, timer or wake");
-            const WorkCounterScope idle;
-            const ULONGLONG until = GetTickCount64() + 250u;
-            while (GetTickCount64() < until)
-            {
-                static_cast<void>(MsgWaitForMultipleObjects(0u, nullptr, FALSE, 50u, QS_ALLINPUT));
-                application.Pump();
-            }
-            const WorkCounters idleWork = idle.Delta();
-            Require(idleWork.frame.renders == 0u && idleWork.frame.presents == 0u && idleWork.frame.pacedFrames == 0u && idleWork.wakes.paintMessage == 0u,
-                    "a minimized host renders, presents and wakes for nothing");
+            RequireMinimizedHostIdle(application);
+            RequireUnseenHoldsTheClosedLevel(true, minimized.localUsageBytes, LocalAfterDirect2DClear(&application, false), closed, 0u);
         });
     }
 }
 
 // Gate clause 2: "hiding returns at least 90% of surfaceBytes on an owned device". surfaceBytes is the window's swap chain,
 // 2 x 4 bytes per client pixel (16,588,800 B at 1920x1080). Both readings are reported: the return against surfaceBytes as
-// worded, and the return against what the window held above what its closed window leaves. Asserted: a hidden window holds no
-// more than its closed window leaves, and shown again it presents a whole frame equal to its image before the hide.
+// worded, and the return against what the window held above what its closed window leaves. Asserted in HwndSwapChain mode: the
+// hide releases the chain and trims the stack once, the host holds no chain, and a hidden window holds no more than its closed
+// window leaves once Direct2D's cache is cleared through the seam (kFx13Direct2DCacheBound more before). In
+// CompositionSwapChain mode the compositor may keep the released chain until the show (Rendering_Win32Host.md,
+// "Video memory"), so over kCompositionSpells hides, each shown again, the same release and the absence of a chain are asserted,
+// a hidden window holds no more than just before its hide and every show is back at the level before the first hide plus at most
+// the one-time residue (kTrimResidue), so the spells do not add up; whether the chain came back while hidden is reported, not
+// required. In both modes, shown again, the window
+// presents a whole frame equal to its image before the hide.
 void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
 {
     if (! Desktop())
@@ -432,38 +675,25 @@ void TestVideoMemoryHiddenWindowReturnsItsSurfaceOnHardware()
         SkipDxUiTest("the hidden video memory return is judged on a hardware adapter (WARP reports no video memory)");
         return;
     }
+    if (const int spells = UnseenSpellsToReport(); spells > 0)
+    {
+        ReportUnseenSpells(false, spells);
+        return;
+    }
     for (const Mode mode : {Mode::HwndSwapChain, Mode::CompositionSwapChain})
     {
         const uint64_t closed = ClosedWindowLeaves(mode);
         OnCleanThread([&]
         {
             Application application(mode, false);
-            // Keep the memory comparison free of the staging allocation used by the pixel oracle below.
-            const DxUi::NativeVideoMemory shown = Video();
-            const WorkCounterScope hide;
-            application.Hide();
-            const WorkCounters work = hide.Delta();
-            CompositorFrames(5, &application); // Use the same compositor interval as the closed window.
-            const DxUi::NativeVideoMemory hidden = Video();
-            const uint64_t returned              = shown.localUsageBytes > hidden.localUsageBytes ? shown.localUsageBytes - hidden.localUsageBytes : 0u;
-            const uint64_t surface               = SurfaceBytes(kClient);
-            const uint64_t above                 = shown.localUsageBytes > closed ? shown.localUsageBytes - closed : 0u;
-            std::cout << std::format("  [VIDEO] {} hardware 1920x1080: shown {} B, hidden {} B local; returned {} B = {:.1f}% of surfaceBytes {} B ({}); "
-                                     "{:.1f}% of the {} B the window held above what its closed window leaves ({} B)\n",
-                                     ModeName(mode),
-                                     shown.localUsageBytes,
-                                     hidden.localUsageBytes,
-                                     returned,
-                                     100.0 * static_cast<double>(returned) / static_cast<double>(surface),
-                                     surface,
-                                     returned * 10u >= surface * 9u ? "met" : "NOT MET",
-                                     above ? 100.0 * static_cast<double>(returned) / static_cast<double>(above) : 0.0,
-                                     above,
-                                     closed);
-            Require(work.memory.swapChainsReleasedUnseen == 1u && work.memory.deviceTrims == 1u && work.memory.direct2dClears == 1u,
-                    "hiding releases the swap chain and trims the native device stack once");
-            Require(application.Host().DebugGetSwapChainSizeForTest().cx == 0, "a hidden host holds no swap chain");
-            Require(hidden.localUsageBytes <= closed + kAllocationSlack, "a hidden window holds no more video memory than its closed window leaves");
+            if (application.Composition())
+            {
+                const uint64_t shown = SettledLocal(application);
+                for (int spell = 1; spell <= kCompositionSpells; ++spell)
+                    RequireCompositionSpell(application, false, shown, closed, spell, nullptr);
+            }
+            else
+                RequireHiddenWindowReturnsItsSurface(application, closed);
 
             // Check the before and after pixels on a separate hide/show cycle, after collecting the memory measurements.
             application.Show();
@@ -865,7 +1095,8 @@ void TestVideoMemoryWarpReportsNoVideoMemory()
 
 // While an EmbeddedHost is attached on the thread (W2.4 keeps the native stack alive) a minimized native window still releases
 // its chain and the stack is trimmed. The application's own device (here a hardware GraphicsFixture with its 1080p target)
-// counts in the process's usage too: the number is reported with and without that share.
+// counts in the process's usage too: the number is reported with and without that share. Beside that device the minimized window
+// holds its closed window's level once Direct2D's cache is cleared through the seam, and at most kFx13Direct2DCacheBound more before.
 void TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware()
 {
     if (! Desktop())
@@ -902,8 +1133,9 @@ void TestVideoMemoryMinimizedWithEmbeddedHostAttachedOnHardware()
                                      closed,
                                      kMinimizedBudget,
                                      minimized <= kMinimizedBudget ? "met" : "NOT MET");
-            Require(minimized <= application + closed + kAllocationSlack,
-                    "with an EmbeddedHost attached a minimized window holds no more than its closed window leaves, beside the application's device");
+            // Beside the application's device, as without an EmbeddedHost: the closed window's level, plus Direct2D's bounded cache
+            // until that cache is cleared through the seam.
+            RequireUnseenHoldsTheClosedLevel(true, minimized, LocalAfterDirect2DClear(&window, true), closed, application);
         }
         view.Detach();
     });
@@ -1058,7 +1290,7 @@ struct SteadyRun
 #endif
         run.normalFrame     = WholeFrame(*session);
         run.localAfterSteps = Video().localUsageBytes;
-        DxUi::TrimNativeDeviceStack(); // what an idle trim of the shown window would do
+        DxUi::TrimNativeDeviceStackSteps(true, true, true); // an idle ClearResources and trim of the shown window
         run.localAfterTrim = Video().localUsageBytes;
         run.frameAfterTrim = WholeFrame(*session);
     });
@@ -1243,6 +1475,8 @@ void TestVideoMemoryReleaseStepsOnHardware()
             Row(name, "  + 5 compositor frames");
             CompositorFrames(25, &application);
             Row(name, "  + 30 compositor frames");
+            DxUi::TrimNativeDeviceStackSteps(false, true, false);
+            Row(name, "  + ClearState and Flush (a second flush, after the frames)");
             application.Host().DebugSimulateDeviceLoss(); // drops the host's device context and the whole stack
             application.Pump();
             CompositorFrames(5, &application);
@@ -1369,7 +1603,7 @@ private:
         Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), client), "the bisection window is shown off-screen");
         window.PumpMessages();
     }
-    DxUi::TrimNativeDeviceStack();
+    DxUi::TrimNativeDeviceStackSteps(true, true, true); // with the clear, as ClosedWindowLeaves
     CompositorFrames(5, nullptr);
     const uint64_t kept = DefaultAdapterLocal();
     Require(DxUi::ReleaseRetainedNativeDeviceStack(), "the kept stack is released between scenes");
@@ -1583,19 +1817,19 @@ void TestVideoMemoryUnseenTransitionsReleaseAndTrimOnce()
             Application application(mode, true, SIZE{640, 480});
             int mismatches = 0;
             //                                                                              released trims clears flushes chains
-            RunTransition(application, "minimize", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "minimize", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "hide of the minimized window", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "show minimized", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
-            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(
                 application, "SetWindowPos hide of the hidden window", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "show", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
-            RunTransition(application, "minimize (again)", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "minimize (again)", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "hide", [&] { ShowCommand(application, SW_HIDE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "show minimized", [&] { ShowCommand(application, SW_SHOWMINNOACTIVE); }, {0u, 0u, 0u, 0u, 0u}, mismatches);
             RunTransition(application, "restore", [&] { ShowCommand(application, SW_SHOWNOACTIVATE); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
-            RunTransition(application, "SetWindowPos hide", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {1u, 1u, 1u, 2u, 0u}, mismatches);
+            RunTransition(application, "SetWindowPos hide", [&] { PositionFlags(application, SWP_HIDEWINDOW); }, {1u, 1u, 0u, 2u, 0u}, mismatches);
             RunTransition(application, "SetWindowPos show", [&] { PositionFlags(application, SWP_SHOWWINDOW); }, {0u, 0u, 0u, 0u, 1u}, mismatches);
             Require(mismatches == 0, "every unseen transition releases and trims once, and a host already released does nothing more");
         });
@@ -1965,6 +2199,10 @@ void TestVideoMemoryMessageOrdersPresentWholeFrames()
         {"deferred damage, redraw suppression, targeted invalidation",
          [](SceneWindow& p)
     {
+        // The frame presented after the stalled object is removed is unpaced (no waitable object is left), and an unpaced
+        // present queues behind a frame the compositor has not taken yet (Rendering_Win32Host.md, "Frame pacing"). The scene's
+        // own first frame is retired first, so that the order's frame is the only one queued, as every paced frame is.
+        static_cast<void>(AwaitFrameCreditForTest(p.Host()));
         wil::unique_handle stalled(CreateSemaphoreW(nullptr, 0, 1, nullptr));
         Require(static_cast<bool>(stalled), "create a frame-latency object that withholds the next unit");
         p.Host().DebugSetFramePacerWaitableForTest(stalled.get());
@@ -2617,4 +2855,671 @@ void TestVideoMemoryUnseenWindowHoldsTheFloorOnHardware()
         });
     }
     Require(failures == 0u, "a minimized or hidden window holds at most 256 KiB above its device's floor, also after the last shown window closes");
+}
+
+// W10.1 (Rendering_Win32Host.md, "Video memory"): a motion that shows a picture made for it (a TabControl page change, a PageHost
+// transition, a StackPanel's layout glide, a Tree collapse) when its native window is hidden, minimized or has its presentation
+// turned off lands through its control's own landing, so the window holds no picture while unseen; nothing ticks or wakes while
+// it is unseen, and the first frame after the show is the frame of the motion at rest.
+namespace
+{
+enum class PictureHolder : uint8_t
+{
+    TabControl,
+    PageHost,
+    PanelGlide,
+    Tree,
+};
+
+[[nodiscard]] const char* HolderName(PictureHolder holder) noexcept
+{
+    switch (holder)
+    {
+        case PictureHolder::TabControl: return "TabControl page change";
+        case PictureHolder::PageHost: return "PageHost transition";
+        case PictureHolder::PanelGlide: return "StackPanel glide";
+        case PictureHolder::Tree: return "Tree collapse";
+    }
+    return "?";
+}
+
+// One folder of six rows, then two rows; the delegate applies a toggle and publishes it.
+class CollapsingTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeDelegate
+{
+public:
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return expanded ? 9u : 3u;
+    }
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& outItem) const override
+    {
+        outItem            = DxUi::TreeItemData{};
+        const size_t shown = expanded ? 6u : 0u;
+        if (visibleIndex == 0u)
+        {
+            outItem.id          = 1u;
+            outItem.text        = L"Folder";
+            outItem.hasChildren = true;
+            outItem.expanded    = expanded;
+        }
+        else if (visibleIndex <= shown)
+        {
+            outItem.id       = 100u + visibleIndex;
+            outItem.parentId = 1u;
+            outItem.depth    = 1u;
+            outItem.text     = std::format(L"Row {}", visibleIndex);
+        }
+        else
+        {
+            outItem.id   = 200u + visibleIndex - shown;
+            outItem.text = std::format(L"After {}", visibleIndex - shown);
+        }
+    }
+    void OnTreeToggleExpanded(uint64_t itemId, bool value) override
+    {
+        if (itemId != 1u)
+            return;
+        expanded = value;
+        if (tree)
+            tree->NotifyDataChanged();
+    }
+    bool expanded    = true;
+    DxUi::Tree* tree = nullptr;
+};
+
+#pragma warning(push)
+#pragma warning(disable : 4625 4626 5026 5027) // never copied
+// A page that runs the application's action when its PageHost lets it go (the transition's landing detaches it).
+class LeavingPage final : public DxUi::Panel
+{
+public:
+    std::function<void()> onDetach;
+    bool detached = false;
+
+protected:
+    void PropagateHost(DxUi::ControlHost* host) noexcept override
+    {
+        DxUi::Panel::PropagateHost(host);
+        if (host)
+            return;
+        detached = true;
+        if (auto action = std::exchange(onDetach, nullptr))
+            action();
+    }
+};
+#pragma warning(pop)
+
+[[nodiscard]] std::unique_ptr<DxUi::Panel> MakeTransitionPage(const wchar_t* text)
+{
+    auto page                = std::make_unique<DxUi::Panel>();
+    DxUi::Button* const hero = page->AddChild<DxUi::Button>(text);
+    hero->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+    hero->SetConnectedAnimationKey(L"hero"); // flies in a change that names it
+    page->AddChild<DxUi::Label>(text)->SetBounds(D2D1::RectF(20.0f, 70.0f, 300.0f, 94.0f));
+    return page;
+}
+
+// One picture holder on a WARP window of the test's own, motion on, shown off-screen without activation.
+class PictureScene final
+{
+public:
+    explicit PictureScene(PictureHolder holder, bool shown = true) : _window(Mode::HwndSwapChain, true), _holder(holder)
+    {
+        auto theme          = _window.Host().GetTheme();
+        theme.reducedMotion = false;
+        _window.Host().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        switch (holder)
+        {
+            case PictureHolder::TabControl:
+                _tabs = root->AddChild<DxUi::TabControl>();
+                for (int index = 0; index < 3; ++index)
+                {
+                    auto* const page = _tabs->AddTab<DxUi::Panel>(std::format(L"Tab {}", index));
+                    page->AddChild<DxUi::Button>(std::format(L"Page {}", index))->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+                }
+                _tabs->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 240.0f));
+                break;
+            case PictureHolder::PageHost:
+                _pageHost = root->AddChild<DxUi::PageHost>();
+                _pageHost->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 240.0f));
+                _pageHost->SetPage(MakeTransitionPage(L"First page"));
+                break;
+            case PictureHolder::PanelGlide:
+                _stack = root->AddChild<DxUi::StackPanel>();
+                _stack->SetBounds(D2D1::RectF(10.0f, 10.0f, 300.0f, 200.0f));
+                _stack->SetGap(6);
+                _stack->SetLayoutTransitionEnabled(true);
+                for (int index = 0; index < 4; ++index)
+                    _stack->SetChildExtent(_stack->AddChild<DxUi::Button>(std::format(L"Item {}", index + 1)), 22);
+                _stack->ApplyLayout();
+                break;
+            case PictureHolder::Tree:
+                _tree = root->AddChild<DxUi::Tree>();
+                _tree->SetModel(&_model);
+                _tree->SetDelegate(&_model);
+                _model.tree = _tree;
+                _tree->SetBounds(D2D1::RectF(0.0f, 0.0f, 300.0f, 300.0f));
+                break;
+        }
+        _window.Host().SetRoot(std::move(root));
+        if (! shown)
+            return;
+        Show();
+        if (_stack)
+        {
+            // The glide pictures a removed child only once its panel was laid out and painted with the glide on, in its host.
+            _stack->ApplyLayout();
+            _window.Host().Invalidate();
+            _window.PumpMessages();
+        }
+    }
+    PictureScene(const PictureScene&)            = delete;
+    PictureScene& operator=(const PictureScene&) = delete;
+    PictureScene(PictureScene&&)                 = delete;
+    PictureScene& operator=(PictureScene&&)      = delete;
+    ~PictureScene()
+    {
+        DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt);
+    }
+
+    [[nodiscard]] DxUi::WindowHost& Host() noexcept
+    {
+        return _window.Host();
+    }
+    [[nodiscard]] HWND Hwnd() const noexcept
+    {
+        return _window.Hwnd();
+    }
+    [[nodiscard]] AttachedHostWindow& Window() noexcept
+    {
+        return _window;
+    }
+    void Show()
+    {
+        Require(DxUi::TestSupport::PlacePresentedCaptureWindow(_window.Hwnd(), SIZE{480, 320}), "the picture scene is shown off-screen without activation");
+        _window.PumpMessages();
+    }
+    // Makes the scene's window a child of a plain top-level window, shown off-screen without activation, and returns that one.
+    HWND PutBelowParent()
+    {
+        _parent.reset(CreateWindowExW(
+            WS_EX_NOACTIVATE, L"STATIC", L"", WS_OVERLAPPEDWINDOW, -32000, -32000, 640, 480, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr));
+        Require(_parent != nullptr, "the scene's plain top-level window");
+        SetWindowLongPtrW(Hwnd(), GWL_STYLE, WS_CHILD | WS_VISIBLE);
+        SetParent(Hwnd(), _parent.get());
+        SetWindowPos(Hwnd(), nullptr, 0, 0, 480, 320, SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        ShowWindow(_parent.get(), SW_SHOWNOACTIVATE);
+        Host().Invalidate();
+        _window.PumpMessages();
+        Settle();
+        return _parent.get();
+    }
+    [[nodiscard]] HWND Parent() const noexcept
+    {
+        return _parent.get();
+    }
+    // Starts the motion; its picture is made at once (the change, or the frame painted next, for the PageHost). The PageHost's
+    // transition and the glide are held at half way by their diagnostics seams, so no frame before the hide lands them.
+    void Start()
+    {
+        switch (_holder)
+        {
+            case PictureHolder::TabControl: _tabs->SetSelectedIndex(1u); break;
+            case PictureHolder::PageHost:
+                _pageHost->SetPage(MakeTransitionPage(L"Second page"));
+                _pageHost->DebugFreezeTransitionProgress(0.5f);
+                for (int frame = 0; frame < 20 && Bytes() == 0u; ++frame)
+                    PumpFor(_window, 20u);
+                break;
+            case PictureHolder::PanelGlide:
+                DxUi::Detail::SetLayoutGlideFrozenForTest(0.5f);
+                _stack->TakeChild(0u).reset();
+                static_cast<void>(_stack->CompactChildren());
+                _stack->ApplyLayout();
+                break;
+            case PictureHolder::Tree: static_cast<void>(_tree->RequestExpandedState(0u, false)); break;
+        }
+    }
+    // The change Start makes, with no seam: the TabControl's next page or the PageHost's.
+    void ChangePage()
+    {
+        if (_tabs)
+            _tabs->SetSelectedIndex(1u);
+        else
+            _pageHost->SetPage(MakeTransitionPage(L"Second page"));
+    }
+    [[nodiscard]] DxUi::PageHost* Pages() const noexcept
+    {
+        return _pageHost;
+    }
+    [[nodiscard]] uint64_t Bytes() const noexcept
+    {
+        switch (_holder)
+        {
+            case PictureHolder::TabControl: return DxUi::PageTransitionAccess::TabPagePictureBytes(*_tabs);
+            case PictureHolder::PageHost: return DxUi::PageTransitionAccess::SnapshotBytes(*_pageHost);
+            case PictureHolder::PanelGlide: return DxUi::PaintExtentAccess::LayoutGlidePictureBytes(*_stack);
+            case PictureHolder::Tree: return DxUi::TreeTransitionAccess::GhostBytes(*_tree);
+        }
+        return 0u;
+    }
+    // Lets every motion of the scene land with no seam holding it, and waits until the host asks for no frame.
+    void Settle()
+    {
+        if (_pageHost)
+            _pageHost->DebugUnfreezeTransitionProgress();
+        DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt);
+        if (_stack)
+            _stack->ApplyLayout();
+        for (int step = 0; step < 400 && (Host().DebugHasActiveAnimationSubscription() || Bytes() != 0u || (_pageHost && _pageHost->HasActiveTransition()));
+             ++step)
+            PumpFor(_window, 25u);
+        PumpFor(_window, 50u);
+    }
+    [[nodiscard]] std::vector<uint8_t> WholeFrame()
+    {
+        DxUi::WindowHostBitmapCapture back;
+        Require(Host().DebugCaptureBitmap(back), "a whole frame of the picture scene is captured");
+        _window.PumpMessages();
+        return std::move(back.bgraPixels);
+    }
+
+private:
+    wil::unique_hwnd _parent; // outlives the scene's window, its child
+    AttachedHostWindow _window;
+    PictureHolder _holder;
+    CollapsingTreeModel _model;
+    DxUi::TabControl* _tabs   = nullptr;
+    DxUi::PageHost* _pageHost = nullptr;
+    DxUi::StackPanel* _stack  = nullptr;
+    DxUi::Tree* _tree         = nullptr;
+};
+
+struct UnseenWay
+{
+    const char* name;
+    std::function<void(PictureScene&)> unseen;
+    std::function<void(PictureScene&)> seen;
+};
+
+[[nodiscard]] std::vector<UnseenWay> UnseenWays()
+{
+    return {
+        {"hide", [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_HIDE); }, [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_SHOWNOACTIVATE); }},
+        {"minimize",
+         [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_SHOWMINNOACTIVE); },
+         [](PictureScene& scene) { ShowWindow(scene.Hwnd(), SW_SHOWNOACTIVATE); }},
+        {"presentation off",
+         [](PictureScene& scene) { Require(scene.Host().SetNativePresentationVisible(false) == S_OK, "the presentation is turned off"); },
+         [](PictureScene& scene) { Require(scene.Host().SetNativePresentationVisible(true) == S_OK, "the presentation is turned on"); }},
+    };
+}
+} // namespace
+
+void TestVideoMemoryUnseenWindowLandsTransitionPictures()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const UnseenWay& way : UnseenWays())
+        for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost, PictureHolder::PanelGlide, PictureHolder::Tree})
+            OnCleanThread([&]
+            {
+                PictureScene scene(holder);
+                scene.Start();
+                const uint64_t before = scene.Bytes();
+                // Unseen: the release a hide posts, and 600 ms more (a slower machine only waits longer: nothing may come).
+                const WorkCounterScope unseen;
+                way.unseen(scene);
+                scene.Window().PumpMessages();
+                const uint64_t after = scene.Bytes();
+                PumpFor(scene.Window(), 600u);
+                const WorkCounters idle  = unseen.Delta();
+                const uint64_t afterIdle = scene.Bytes();
+                // One WM_PAINT is tolerated (it renders nothing), and one paced frame already posted at the hide, as
+                // TestVideoMemoryIdleWhileUnseen tolerates them.
+                const uint64_t wakes = idle.wakes.animationTimer + idle.wakes.deadlineTimer + idle.wakes.pacerTimer + (idle.wakes.paintMessage > 1u ? 1u : 0u);
+                const bool quiet     = idle.frame.renders == 0u && idle.frame.presents == 0u && idle.frame.tickCalls == 0u && wakes == 0u &&
+                                       idle.wakes.pacedFrame <= 1u && ! scene.Host().DebugHasActiveAnimationSubscription();
+                // Shown again: the first frame is the frame of the scene at rest.
+                way.seen(scene);
+                scene.Window().PumpMessages();
+                const std::vector<uint8_t> shown = scene.WholeFrame();
+                scene.Settle();
+                const std::vector<uint8_t> rest = scene.WholeFrame();
+                const bool sameFrame            = ! shown.empty() && shown == rest;
+                const bool ok                   = before > 0u && after == 0u && afterIdle == 0u && quiet && sameFrame;
+                std::cout << std::format("  [PICTURE] {:<16} {:<22}: held {} B before, {} B after the release, {} B after 600 ms unseen; unseen renders {} "
+                                         "presents {} ticks {} animTimer {} deadline {} pacerTimer {} paced {} paint {}; first frame shown {} the frame "
+                                         "at rest{}\n",
+                                         way.name,
+                                         HolderName(holder),
+                                         before,
+                                         after,
+                                         afterIdle,
+                                         idle.frame.renders,
+                                         idle.frame.presents,
+                                         idle.frame.tickCalls,
+                                         idle.wakes.animationTimer,
+                                         idle.wakes.deadlineTimer,
+                                         idle.wakes.pacerTimer,
+                                         idle.wakes.pacedFrame,
+                                         idle.wakes.paintMessage,
+                                         sameFrame ? "is" : "is NOT",
+                                         ok ? "" : "  FAIL");
+                failures += ok ? 0 : 1;
+            });
+    Require(failures == 0, "a window hidden, minimized or with its presentation off lands its motions' pictures and holds none while unseen");
+}
+
+// A page change made while the window shows nothing (hidden, minimized, its presentation or its redraw off, hidden only through an
+// ancestor window, or never shown) lands at once: nothing is started, held or asked, the page that left a PageHost is gone when
+// SetPage returns, and the first frame shown again is the new page at rest. "hide", "minimize", "presentation off" and "redraw off"
+// are guards: they passed before the window was asked itself. "redraw off, shown" is a window made visible inside its redraw block.
+void TestVideoMemoryPageChangeWhileUnseenLandsAtOnce()
+{
+    if (! Desktop())
+        return;
+    int failures                = 0;
+    std::vector<UnseenWay> ways = UnseenWays();
+    ways.push_back({"redraw off", [](PictureScene& scene) { SendMessageW(scene.Hwnd(), WM_SETREDRAW, FALSE, 0); }, [](PictureScene& scene) {
+        SendMessageW(scene.Hwnd(), WM_SETREDRAW, TRUE, 0);
+    }});
+    ways.push_back({"redraw off, shown",
+                    [](PictureScene& scene)
+    {
+        SendMessageW(scene.Hwnd(), WM_SETREDRAW, FALSE, 0);
+        ShowWindow(scene.Hwnd(), SW_SHOWNOACTIVATE);
+        Require(IsWindowVisible(scene.Hwnd()) != FALSE, "a show inside a redraw block makes the window visible");
+    },
+                    [](PictureScene& scene) { SendMessageW(scene.Hwnd(), WM_SETREDRAW, TRUE, 0); }});
+    ways.push_back({"parent hidden", [](PictureScene& scene) { ShowWindow(scene.PutBelowParent(), SW_HIDE); }, [](PictureScene& scene) {
+        ShowWindow(scene.Parent(), SW_SHOWNOACTIVATE);
+    }});
+    ways.push_back({"parent minimized", [](PictureScene& scene) { ShowWindow(scene.PutBelowParent(), SW_SHOWMINNOACTIVE); }, [](PictureScene& scene) {
+        ShowWindow(scene.Parent(), SW_SHOWNOACTIVATE);
+    }});
+    ways.push_back({"never shown", [](PictureScene&) {}, [](PictureScene& scene) { scene.Show(); }});
+    for (const UnseenWay& way : ways)
+        for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost})
+        {
+            const bool neverShown = std::string_view(way.name) == "never shown";
+            // A TabControl never painted lands its page change for that reason alone, and a window never shown paints nothing.
+            if (neverShown && holder == PictureHolder::TabControl)
+                continue;
+            OnCleanThread([&]
+            {
+                PictureScene scene(holder, ! neverShown);
+                scene.Settle();
+                way.unseen(scene);
+                scene.Window().PumpMessages();
+                DxUi::PageHost* const pages     = scene.Pages();
+                const std::weak_ptr<int> leaves = pages ? DxUi::GetControlLifetimeToken(*pages->GetPage()) : std::weak_ptr<int>{};
+                scene.ChangePage();
+                const bool active    = pages && pages->HasActiveTransition();
+                const bool gone      = ! pages || leaves.expired();
+                const uint64_t bytes = scene.Bytes();
+                // The selected tab's chrome moves on its own: a window that gets no message when its parent goes still wakes for it.
+                const bool chromeMoves = ! pages && scene.Parent();
+                const bool asks        = ! chromeMoves && scene.Host().DebugHasActiveAnimationSubscription();
+                way.seen(scene);
+                scene.Window().PumpMessages();
+                const bool plays                 = pages && pages->HasActiveTransition();
+                const std::vector<uint8_t> shown = scene.WholeFrame();
+                scene.Settle();
+                const std::vector<uint8_t> rest = scene.WholeFrame();
+                // The rows of the page area: a TabControl's strip (32 DIP of the window's 320 pixels, at up to 175%) has its own motion.
+                const size_t first   = pages ? 0u : shown.size() / 5u;
+                const bool sameFrame = ! shown.empty() && shown.size() == rest.size() &&
+                                       std::equal(shown.begin() + static_cast<ptrdiff_t>(first), shown.end(), rest.begin() + static_cast<ptrdiff_t>(first));
+                const bool ok        = ! active && gone && bytes == 0u && ! asks && ! plays && sameFrame;
+                std::cout << std::format("  [PAGE CHANGE] {:<16} {:<12}: transition {}, page that left {}, {} B held, frames asked {}; shown again: transition "
+                                         "{}, its first frame {} the page at rest{}\n",
+                                         way.name,
+                                         HolderName(holder),
+                                         active,
+                                         gone ? "gone" : "held",
+                                         bytes,
+                                         asks,
+                                         plays,
+                                         sameFrame ? "is" : "is NOT",
+                                         ok ? "" : "  FAIL");
+                failures += ok ? 0 : 1;
+            });
+        }
+    Require(failures == 0, "a page changed in a window that shows nothing lands at once and holds nothing");
+}
+
+// A transition that began while the window was shown is held while the window is hidden only through its parent (it gets no message). A
+// page change made then lands it with everything it holds: its pages, its pictures and their context, a connected flight, the
+// composite a retarget left for the next paint, and the page a retarget keeps when no picture of it was made.
+void TestVideoMemoryPageChangeOverAHeldTransitionReleasesIt()
+{
+    if (! Desktop())
+        return;
+    enum class Held : uint8_t
+    {
+        Flight,
+        Composite,
+        LivePage,
+    };
+    int failures = 0;
+    for (const Held what : {Held::Flight, Held::Composite, Held::LivePage})
+        OnCleanThread([&]
+        {
+            PictureScene scene(PictureHolder::PageHost);
+            const HWND parent           = scene.PutBelowParent();
+            DxUi::PageHost* const pages = scene.Pages();
+            if (what == Held::LivePage)
+                DxUi::Detail::SetPageSnapshotBudgetForTest(1000u);
+            const auto budget = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
+            std::vector<std::weak_ptr<int>> leaving;
+            const auto change = [&](const wchar_t* text)
+            {
+                leaving.push_back(DxUi::GetControlLifetimeToken(*pages->GetPage()));
+                pages->SetPage(MakeTransitionPage(text), L"hero");
+            };
+            change(L"Second page");
+            pages->DebugFreezeTransitionProgress(0.5f);
+            static_cast<void>(scene.WholeFrame()); // painted: its pictures are made
+            const bool flies = pages->DebugGetTransitionState(0u).hasConnectedAnimation;
+            if (what != Held::Flight)
+                change(L"Third page"); // starts from what is shown, at a paint that does not come
+            ShowWindow(parent, SW_HIDE);
+            const uint64_t before = scene.Bytes();
+            const bool holds      = pages->HasActiveTransition() && ! leaving.back().expired() && (what != Held::LivePage || ! leaving.front().expired()) &&
+                                    (what == Held::LivePage ? before == 0u : before > 0u) && (what != Held::Flight || flies);
+            change(L"Last page");
+            const DxUi::Control* const last = pages->GetPage();
+            const bool gone                 = std::all_of(leaving.begin(), leaving.end(), [](const std::weak_ptr<int>& page) { return page.expired(); });
+            const bool clear = ! pages->HasActiveTransition() && ! pages->DebugGetTransitionState(0u).hasConnectedAnimation && scene.Bytes() == 0u &&
+                               DxUi::PageTransitionAccess::SnapshotCount(*pages) == 0u && ! DxUi::PageTransitionAccess::HoldsContext(*pages);
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            scene.Window().PumpMessages();
+            const bool plays                 = pages->HasActiveTransition();
+            const std::vector<uint8_t> shown = scene.WholeFrame();
+            scene.Settle();
+            const bool atRest = ! plays && pages->GetPage() == last && ! shown.empty() && shown == scene.WholeFrame();
+            const bool ok     = holds && gone && clear && atRest;
+            std::cout << std::format("  [PAGE CHANGE] over a held transition {}: held {} ({} B, flight {}), pages that left {}, {}; shown again {} at rest{}\n",
+                                     static_cast<int>(what),
+                                     holds,
+                                     before,
+                                     flies,
+                                     gone ? "gone" : "held",
+                                     clear ? "nothing held" : "something held",
+                                     atRest ? "is" : "is NOT",
+                                     ok ? "" : "  FAIL");
+            failures += ok ? 0 : 1;
+        });
+    Require(failures == 0, "a page change made while the window is hidden through its parent releases the transition held before it");
+}
+
+// The window is asked itself: a window noticed hidden through its parent, then shown again with it, animates the page change made at
+// once, before any message, wake or paint told its host.
+void TestVideoMemoryPageChangeAsTheParentIsShownAgainAnimates()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const PictureHolder holder : {PictureHolder::TabControl, PictureHolder::PageHost})
+        OnCleanThread([&]
+        {
+            PictureScene scene(holder);
+            const HWND parent = scene.PutBelowParent();
+            ShowWindow(parent, SW_HIDE);
+            scene.Host().RequestAnimation(*scene.Host().GetRoot()); // the host notices at a change of its schedule
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            scene.ChangePage();
+            const DxUi::PageHost* const pages = scene.Pages();
+            const uint64_t bytes              = scene.Bytes(); // a PageHost's picture is made by the next frame
+            const bool animates               = pages ? pages->HasActiveTransition() : bytes > 0u;
+            scene.Settle();
+            const bool landed = scene.Bytes() == 0u && (! pages || ! pages->HasActiveTransition());
+            const bool ok     = animates && landed;
+            std::cout << std::format("  [PAGE CHANGE] parent shown again {:<12}: animates {}, {} B held; then landed {}{}\n",
+                                     HolderName(holder),
+                                     animates,
+                                     bytes,
+                                     landed,
+                                     ok ? "" : "  FAIL");
+            failures += ok ? 0 : 1;
+        });
+    Require(failures == 0, "a page changed as the parent window is shown again animates");
+}
+
+// A picture held below an Expander whose collapse is in flight when the window goes unseen: the content left the logical tree at the
+// toggle and is still painted, so its picture is on the window's account until the release lands it.
+void TestVideoMemoryUnseenWindowLandsPicturesInACollapsingExpander()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const char* const way : {"hide", "minimize"})
+        OnCleanThread([&]
+        {
+            AttachedHostWindow window(Mode::HwndSwapChain, true);
+            auto theme          = window.Host().GetTheme();
+            theme.reducedMotion = false;
+            window.Host().SetTheme(theme);
+            auto root         = std::make_unique<DxUi::Panel>();
+            auto* const outer = root->AddChild<DxUi::StackPanel>();
+            outer->SetBounds(D2D1::RectF(10.0f, 10.0f, 410.0f, 300.0f));
+            outer->SetLayoutTransitionEnabled(true); // the collapse moves only in a panel that glides
+            auto* const expander = outer->AddChild<DxUi::Expander>(L"Section");
+            Require(SUCCEEDED(expander->SetContentHeight(180.0f)), "the section's content height");
+            auto* const stack = expander->SetContent<DxUi::StackPanel>();
+            stack->SetGap(6);
+            stack->SetLayoutTransitionEnabled(true);
+            for (int index = 0; index < 4; ++index)
+                stack->SetChildExtent(stack->AddChild<DxUi::Button>(std::format(L"Item {}", index + 1)), 22);
+            outer->SetChildExtent(expander, 240);
+            expander->SetExpanded(true);
+            window.Host().SetRoot(std::move(root));
+            outer->ApplyLayout();
+            stack->ApplyLayout();
+            Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{480, 320}), "the scene is shown off-screen without activation");
+            window.PumpMessages();
+            PumpFor(window, 1'500u); // the expansion settles
+            stack->ApplyLayout();
+            window.Host().Invalidate();
+            window.PumpMessages();
+            const auto unfreeze = wil::scope_exit([]() noexcept { DxUi::Detail::SetLayoutGlideFrozenForTest(std::nullopt); });
+            DxUi::Detail::SetLayoutGlideFrozenForTest(0.5f);
+            stack->TakeChild(0u).reset();
+            static_cast<void>(stack->CompactChildren());
+            stack->ApplyLayout();
+            const uint64_t before = DxUi::PaintExtentAccess::LayoutGlidePictureBytes(*stack);
+            expander->SetExpanded(false);
+            const bool collapsing = ! expander->IsExpanded() && expander->DebugIsRevealMoving() && stack->IsVisible();
+            ShowWindow(window.Hwnd(), std::string_view(way) == "hide" ? SW_HIDE : SW_SHOWMINNOACTIVE);
+            window.PumpMessages();
+            PumpFor(window, 100u);
+            const uint64_t after = DxUi::PaintExtentAccess::LayoutGlidePictureBytes(*stack);
+            const bool ok        = before > 0u && collapsing && after == 0u;
+            std::cout << std::format("  [COLLAPSING] {:<8}: picture {} B before, collapse in flight {}, {} B held while unseen{}\n",
+                                     way,
+                                     before,
+                                     collapsing,
+                                     after,
+                                     ok ? "" : "  FAIL");
+            failures += ok ? 0 : 1;
+        });
+    Require(failures == 0, "an unseen window holds no picture below an Expander whose collapse was in flight");
+}
+
+// The landing at the release can run application code: the PageHost's page that leaves is detached, and its detach takes the
+// host's root away, or destroys another holder found by the same walk. Nothing of a destroyed control is used (Debug heap checks,
+// the sanitizer), and the window is shown again normally.
+void TestVideoMemoryUnseenLandingSurvivesApplicationCode()
+{
+    if (! Desktop())
+        return;
+    int failures = 0;
+    for (const bool takeRoot : {true, false})
+        for (const char* const way : {"hide", "minimize"})
+            OnCleanThread([&]
+            {
+                AttachedHostWindow window(Mode::HwndSwapChain, true);
+                auto theme          = window.Host().GetTheme();
+                theme.reducedMotion = false;
+                window.Host().SetTheme(theme);
+                auto root              = std::make_unique<DxUi::Panel>();
+                DxUi::Panel* const top = root.get();
+                auto* const pageHost   = root->AddChild<DxUi::PageHost>();
+                pageHost->SetBounds(D2D1::RectF(0.0f, 0.0f, 400.0f, 150.0f));
+                auto leaving            = std::make_unique<LeavingPage>();
+                LeavingPage* const page = leaving.get();
+                const auto pageLifetime = DxUi::GetControlLifetimeToken(*page);
+                leaving->AddChild<DxUi::Button>(L"Leaving")->SetBounds(D2D1::RectF(20.0f, 20.0f, 180.0f, 52.0f));
+                pageHost->SetPage(std::move(leaving));
+                auto* const tabs = root->AddChild<DxUi::TabControl>();
+                for (int index = 0; index < 2; ++index)
+                    tabs->AddTab<DxUi::Panel>(std::format(L"Tab {}", index))
+                        ->AddChild<DxUi::Button>(L"Page")
+                        ->SetBounds(D2D1::RectF(20.0f, 50.0f, 160.0f, 80.0f));
+                tabs->SetBounds(D2D1::RectF(0.0f, 160.0f, 400.0f, 300.0f));
+                const auto tabsLifetime = DxUi::GetControlLifetimeToken(*tabs);
+                window.Host().SetRoot(std::move(root));
+                Require(DxUi::TestSupport::PlacePresentedCaptureWindow(window.Hwnd(), SIZE{480, 320}), "the scene is shown off-screen without activation");
+                window.PumpMessages();
+                bool ran       = false;
+                page->onDetach = [&]
+                {
+                    ran = true;
+                    if (takeRoot)
+                        window.Host().SetRoot(nullptr);
+                    else
+                        static_cast<void>(top->TakeChild(1u)); // the TabControl, found after the PageHost, is destroyed
+                };
+                pageHost->SetPage(MakeTransitionPage(L"Arriving"));
+                pageHost->DebugFreezeTransitionProgress(0.5f);
+                for (int frame = 0; frame < 20 && DxUi::PageTransitionAccess::SnapshotBytes(*pageHost) == 0u; ++frame)
+                    PumpFor(window, 20u);
+                const bool pageHeld = DxUi::PageTransitionAccess::SnapshotBytes(*pageHost) > 0u;
+                tabs->SetSelectedIndex(1u);
+                const bool tabsHeld = DxUi::PageTransitionAccess::TabPagePictureBytes(*tabs) > 0u;
+                ShowWindow(window.Hwnd(), std::string_view(way) == "hide" ? SW_HIDE : SW_SHOWMINNOACTIVE);
+                window.PumpMessages();
+                const bool ranUnseen = ran;
+                const bool rootGone  = window.Host().GetRoot() == nullptr;
+                const bool tabsGone  = tabsLifetime.expired();
+                ShowWindow(window.Hwnd(), SW_SHOWNOACTIVATE);
+                window.PumpMessages();
+                PumpFor(window, 100u);
+                const bool ok = pageHeld && tabsHeld && ranUnseen && pageLifetime.expired() && (takeRoot ? rootGone : (tabsGone && ! rootGone));
+                std::cout << std::format("  [LANDING] {} {:<8}: pictures held before {} / {}, the page's detach ran while unseen {}, root gone {}, tab control "
+                                         "destroyed {}{}\n",
+                                         takeRoot ? "root taken away  " : "sibling destroyed",
+                                         way,
+                                         pageHeld,
+                                         tabsHeld,
+                                         ranUnseen,
+                                         rootGone,
+                                         tabsGone,
+                                         ok ? "" : "  FAIL");
+                failures += ok ? 0 : 1;
+            });
+    Require(failures == 0, "the landing at an unseen release survives application code that changes the tree");
 }

@@ -83,7 +83,7 @@ __declspec(noinline) inline void TestFx1TextFieldPaintGate()
     }
 
     // The multiline field keeps its text and width from the build on: no step from its focus to the last PageDown lays it out.
-    for (const size_t phase : {Fx1::kMultiline, Fx1::kMultilineWheel, Fx1::kMultilinePage})
+    for (const size_t phase : {Fx1::kMultilineFocus, Fx1::kMultiline, Fx1::kMultilineWheel, Fx1::kMultilinePage})
         for (const StepRecord& step : run.phases[phase].steps)
             Check(step.work.resources.textLayout.created == 0u,
                   "W2.7: a focused paint, a quarter-notch wheel or a PageDown of FX1's 64 Ki-unit multiline field creates no text layout");
@@ -101,7 +101,7 @@ __declspec(noinline) inline void TestFx1TextFieldPaintGate()
     EmbeddedInstance instance;
     instance.Instantiate(Fx1::kDefinition);
     Hr(instance.Create(gpu.device.get(), Fx1::kVariants[0]), "W2.7 single-line paint scene");
-    for (const size_t phase : {Fx1::kWarm, Fx1::kEditable, Fx1::kReadOnly})
+    for (const size_t phase : {Fx1::kWarm, Fx1::kEditable, Fx1::kReadOnlyFocus, Fx1::kReadOnly})
     {
         uint64_t painted = 0u, stepAllocations = 0u;
         for (size_t index = 0u; index < Fx1::kPhases[phase].steps; ++index)
@@ -119,7 +119,8 @@ __declspec(noinline) inline void TestFx1TextFieldPaintGate()
         {
             std::cout << "  FX1 " << Fx1::kPhases[phase].name << ": " << painted << " painted frames, 0 C++ allocations in them; " << stepAllocations
                       << " in the steps' own actions (caret ticks)\n";
-            Check(painted != 0u, "FX1: the single-line phases paint");
+            // The read-only field's painted frames are its focus change's (W5.4: in the phase before); at rest it paints nothing.
+            Check(phase == Fx1::kReadOnly ? painted == 0u : painted != 0u, "FX1: the single-line phases paint, the read-only field at rest does not");
         }
     }
     std::cout << "PASS FX1 text field paint gate: 0 layouts per focused multiline paint, quarter notch and PageDown; 0 allocations per focused "

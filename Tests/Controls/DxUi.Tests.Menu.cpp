@@ -310,6 +310,39 @@ bool WaitForContextMenuPopupState(HWND popupHwnd,
     }, RealContextMenuPopupStateWaitTiming{});
 }
 
+// A row's highlight fades after its state changes (W5.4), so the popup's state says "not hovered" before the last frame
+// of that fade is painted. Waits until the popup has painted nothing for a quiet time: a capture taken then shows the
+// look at rest. A fade paints a frame at every refresh, so the quiet time is several frames long.
+[[nodiscard]] bool WaitForContextMenuPopupToStopPainting(HWND popupHwnd,
+                                                         DxUi::ContextMenuPopupDebugState& outState,
+                                                         std::chrono::milliseconds quiet   = std::chrono::milliseconds(300),
+                                                         std::chrono::milliseconds timeout = std::chrono::milliseconds(5000))
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::optional<uint64_t> lastRenderCount;
+    auto lastChange = std::chrono::steady_clock::now();
+    do
+    {
+        if (DxUi::DebugGetContextMenuPopupState(popupHwnd, outState))
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (lastRenderCount != outState.renderCount)
+            {
+                lastRenderCount = outState.renderCount;
+                lastChange      = now;
+            }
+            else if ((now - lastChange) >= quiet)
+            {
+                return true;
+            }
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while (std::chrono::steady_clock::now() < deadline);
+
+    return false;
+}
+
 void TestContextMenuPopupStateWaitDiagnosticsRetainLastSuccessfulProbe()
 {
     ContextMenuPopupStateWaitDiagnostics diagnostics{};
@@ -960,6 +993,16 @@ void DrainPendingMouseMessagesForMenuSuite() noexcept
                                                 cursor.y,
                                                 shadowMargin.x,
                                                 shadowMargin.y);
+        return false;
+    }
+
+    // The cleared row's highlight is still fading out here: the capture waits for its last frame.
+    if (! WaitForContextMenuPopupToStopPainting(popupHwnd, popupState))
+    {
+        failure = std::format("{} hoverCleared=1 paintSettled=0 captureReady=1 geometryReady=1 dpi={} renderCount={}; pointerMessages=2",
+                              context,
+                              popupState.dpi,
+                              popupState.renderCount);
         return false;
     }
 
@@ -13419,7 +13462,12 @@ void TestContextMenuPopupFrameCreditSeamRendersEachKeyStepAtOnce()
     callbacks.focusFirstNavigableItem = true;
     bool closed                       = false;
     const POINT anchor                = ClientScreenPointForTest(owner.Hwnd(), 20, 20, "credit seam menu anchor maps to screen");
-    Require(ContextMenu::ShowAsync(owner.Hwnd(), anchor, items, owner.Host().GetTheme(), [&](std::optional<int>) noexcept { closed = true; }, callbacks),
+    // The rows' highlight lands at once, as in FX4 (its theme removes motion). With the highlight's fade (W5.4) a key also starts a
+    // motion, and a frame of that motion is painted within the step's pump or after it as the display's timing has it.
+    ThemePalette theme      = owner.Host().GetTheme();
+    theme.reducedMotion     = true;
+    theme.reducedMotionForm = MotionMode::Remove;
+    Require(ContextMenu::ShowAsync(owner.Hwnd(), anchor, items, theme, [&](std::optional<int>) noexcept { closed = true; }, callbacks),
             "credit seam menu opens");
     const HWND popup = WaitForOwnedContextMenuPopupWindowByFirstItemText(owner.Hwnd(), items.front().text);
     Require(popup != nullptr, "credit seam menu appears");

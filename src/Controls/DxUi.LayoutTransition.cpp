@@ -12,13 +12,37 @@ namespace DxUi::Detail
 {
 namespace
 {
+#if DXUI_ENABLE_DIAGNOSTICS
+thread_local float t_layoutGlideFrozen = -1.0f;
+#endif
+} // namespace
+
+float LayoutGlideFrozenProgress() noexcept
+{
+#if DXUI_ENABLE_DIAGNOSTICS
+    return t_layoutGlideFrozen;
+#else
+    return -1.0f;
+#endif
+}
+
+#if DXUI_ENABLE_DIAGNOSTICS
+void SetLayoutGlideFrozenForTest(std::optional<float> progress) noexcept
+{
+    t_layoutGlideFrozen = progress ? std::clamp(*progress, 0.0f, 1.0f) : -1.0f;
+}
+#endif
+
+namespace
+{
 // A motion at nowUs with no settle solve: its target once the recorder's settle instant passed, its start value during a
-// stagger delay, the probe's frozen progress for a harness capture (MotionProbe), else its closed form.
+// stagger delay, the probe's or the layout glide seam's frozen progress for a harness capture (MotionProbe,
+// SetLayoutGlideFrozenForTest), else its closed form.
 [[nodiscard]] MotionSample SampleLayoutMotion(const MotionValue& motion, uint64_t settleUs, uint64_t nowUs) noexcept
 {
     if (motion.IsAtRest() || nowUs >= settleUs)
         return MotionSample{motion.Target(), 0.0f};
-    if (const float frozen = FrozenMotionProgress(); frozen >= 0.0f)
+    if (const float frozen = (std::max)(FrozenMotionProgress(), LayoutGlideFrozenProgress()); frozen >= 0.0f)
     {
         const float start = motion.SampleUnlanded(motion.StartUs()).value;
         return MotionSample{start + frozen * (motion.Target() - start), 0.0f};
@@ -89,8 +113,15 @@ void LayoutTransitionRecorder::NoteSettle(const MotionValue& motion) noexcept
 
 void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const LayoutTransitionOptions& options) noexcept
 {
-    _appearScaleFrom = options.appearScaleFrom;
-    if (! policy.ShouldAnimate())
+    const bool moves = policy.Allows(MotionClass::Spatial);
+    // W5.14: a size lands where places do. A fade that began or went on at the item's size keeps it, a ghost's as an item's: a
+    // change under full motion grows its items only once no such fade is in flight, so no size jumps.
+    const auto inFlight = [this](const MotionValue& fade) noexcept { return ! fade.IsAtRest() && _changeUs < fade.SettleUs(); };
+    const bool fadesAtSize =
+        _appearScaleFrom == 1.0f && (std::any_of(_moving.begin(), _moving.end(), [&](const Moving& moving) noexcept { return inFlight(moving.appear); }) ||
+                                     std::any_of(_ghosts.begin(), _ghosts.end(), [&](const LayoutGhost& ghost) noexcept { return inFlight(ghost.fade); }));
+    _appearScaleFrom = moves && ! fadesAtSize ? options.appearScaleFrom : 1.0f;
+    if (! policy.Allows(MotionClass::Fade))
     {
         _moving.clear();
         _ghosts.clear();
@@ -164,7 +195,13 @@ void LayoutTransitionRecorder::CommitChange(const MotionPolicy& policy, const La
             ++order;
     }
 
-    // Ghosts: the earlier ones that still fade and did not come back, then every item shown before and not after.
+    // Ghosts: the earlier ones that still fade and did not come back, then every item shown before and not after. None where
+    // places land: the items that take their place are there already, over the picture an adopter draws of them.
+    if (! moves)
+    {
+        _ghosts.clear();
+        _before.clear();
+    }
     std::sort(_after.begin(), _after.end(), byId);
     const auto shownAfter = [this](uint64_t id) noexcept
     {
@@ -287,7 +324,7 @@ void LayoutTransitionRecorder::NoteBandSettle() noexcept
 
 bool LayoutTransitionRecorder::ChangeBands(const LayoutBandChange& change, uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
-    if (! policy.ShouldAnimate() || ! std::isfinite(change.extent) || ! std::isfinite(change.shift))
+    if (! policy.Allows(MotionClass::Spatial) || ! std::isfinite(change.extent) || ! std::isfinite(change.shift))
     {
         _bandCount    = 0u;
         _bandSettleUs = 0u;
@@ -483,11 +520,30 @@ MotionWake LayoutTransitionRecorder::NextWake(uint64_t nowUs) const noexcept
     return MotionWake{MotionWake::Kind::Frame, 0u};
 }
 
+void LayoutTransitionRecorder::LandMovements() noexcept
+{
+    _appearScaleFrom = 1.0f;
+    _ghosts.clear();
+    _bandCount    = 0u;
+    _bandSettleUs = 0u;
+    _itemSettleUs = 0u;
+    for (Moving& moving : _moving)
+    {
+        moving.x.Snap(0.0f);
+        moving.y.Snap(0.0f);
+        NoteSettle(moving.appear);
+    }
+    std::erase_if(_moving, [](const Moving& moving) noexcept { return moving.appear.IsAtRest(); });
+    _settleUs = _itemSettleUs;
+}
+
 bool LayoutTransitionRecorder::Advance(uint64_t nowUs, const MotionPolicy& policy) noexcept
 {
     if (IsAtRest())
         return false;
-    if (! policy.ShouldAnimate() || nowUs >= _settleUs)
+    if (! policy.Allows(MotionClass::Spatial))
+        LandMovements();
+    if (! policy.Allows(MotionClass::Fade) || nowUs >= _settleUs)
     {
         Land();
         return false;

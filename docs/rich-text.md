@@ -409,7 +409,8 @@ built once per distinct number and language and shared across fences and edits
 (a typed character builds none). Enable `TrySetNativeCodeCopy` with a localized
 accessible name for a hover button, Ctrl+Shift+C and an accessible Invoke action.
 The host copies the rendered code body as Unicode text and confirms a successful
-write with a check. Reduced-motion mode skips the transition. Use
+write with a check. Under reduced motion, in
+both forms (`MotionMode::Reduce` and `Remove`), the whole check shows at once. Use
 `SetOnCodeCopyRequested` to supply a transport callback for the counted code body.
 The tokenizer runs for visible blocks plus one viewport of overscan, at most once
 per owner turn. Do not rely on callbacks for offscreen blocks or use them to
@@ -1269,7 +1270,8 @@ HTML, cross-line owners and forms exceeding per-line or aggregate capacity
 remain ordinary Markdown. A top-level single-line `*[HTML]: Hyper Text Markup Language`
 defines an exact case-sensitive ASCII word and its authored hover/UIA help. Up to
 128 declarations are recognized; duplicate, malformed and oversized forms stay
-ordinary Markdown. Hidden declarations retain F2 source editing, and changing
+ordinary Markdown. In a manuscript the word is also recognized in text that holds a
+citation or a figure reference. Hidden declarations retain F2 source editing, and changing
 the mask preserves same-source in-flight image requests. These bounded projections retain the complete raw source and
 history; they are not a general definition-list or abbreviation grammar.
 Switching profile resets an explicit editor extension mask.
@@ -1840,13 +1842,22 @@ and duplicate definitions keep their exact literal fallback.
 `PaperLayout` can justify wrapped column prose, reserve leading alignment for a
 reference section, and draw consecutive running page numbers. `PaperHeading`
 supplies the title, compact byline, author details, and optional running title.
+It may also supply a `citationStyle` and `references`, a table in ascending order of
+key. `TrySetAppearance` returns `InvalidSource` for an unknown style, another order,
+or a record with a string that is not valid UTF-16 or holds a NUL, so check text that
+your application shortens: a cut inside a surrogate pair is refused.
 The native layout prepares the running header and proportional line geometry
 before drawing. A tall equation expands its line. Callers may synchronize two
 editor projections with `TryGetScrollAnchor` and `TryApplyScrollAnchor` using
 the same source revision.
 
+Content before `PaperLayout::wideUntil` uses the full page width, and what follows reads down the columns. Put
+`wideUntil` between two blocks. A callout panel that contains it closes at the width of its last content.
+
 For local SVG bytes, `RichImage::DecodeSvg` obtains dimensions from the root size
-or viewBox and uses the same restricted parser as `CreateSvg`. The control still
+or viewBox and uses the same restricted parser as `CreateSvg`. Spaces around a
+root length are ignored. A length it cannot use, one too large for a float in pixels
+included, leaves the size to the viewBox. The control still
 requires the caller to enable SVG images and supply the decoded resource.
 
 Use quote markers `[!NOTE]`, `[!INFO]`, `[!WARNING]` and `[!STOP]` for themed

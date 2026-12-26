@@ -8,6 +8,8 @@
 // outlast the Rendering suite's 300 s test deadline; native presented-frame evidence for G6 comes from the W0.8 trace.
 // The last phase (W2.6) presses navigation keys on the focused Tree: its model overrides FindVisibleItemById, so the gate
 // is that each key reads the model's row for the focused item and no other.
+// The receipt-only variant async (W10.3) runs the same phases over models that are also row availabilities and delay every
+// range they are asked for (DelayedRows below); its gate is TestFx9AsyncRowsGate (Embedded.Tests.PerformanceGridDataPaths.h).
 #include "Embedded.Tests.PerformanceFixture.h"
 #include "Embedded.Tests.PerformanceGridModels.h"
 
@@ -38,6 +40,8 @@ inline constexpr std::array kVariants{
     Variant{"uhd-192dpi", 3840u, 2160u, 192.0f, false, true},
     // W10.1: rows-1m over the lean Grid model, so a hover frame's allocations outside the models are the library's alone.
     Variant{"rows-1m-lean", 1280u, 720u, 96.0f, false, true},
+    // W10.3: default's scene over models that have no row until kAsyncDelaySteps steps after the list asked for it.
+    Variant{"async", 1280u, 720u, 96.0f, false, true},
 };
 inline constexpr size_t kHoverSteps = 20u;
 inline constexpr size_t kHoverPhase = 1u;
@@ -247,12 +251,275 @@ private:
     DxUi::Tree* _tree = nullptr;
 };
 
+// ---- W10.3: the async variant's models -------------------------------------------------------------------------------
+// Every range a list asks for (RequestRows) is delivered kAsyncDelaySteps fixture steps later, at the start of a step, on
+// the owner thread, through the list's NotifyRowStatesChanged with the generation the request carried: what an
+// application's message loop does when its data source answers. Ranges a later want replaced are delivered too. A row is
+// Pending until a range holding it is delivered, then Ready for the rest of the run. Nothing is answered inside RequestRows.
+inline constexpr size_t kAsyncDelaySteps = 6u; // 50 ms of the fixture clock at 120 Hz
+
+// What the gate reads (TestFx9AsyncRowsGate), one tally per list, reset when the scene is built.
+struct AsyncRowTally
+{
+    uint64_t requests          = 0u; // RequestRows calls, empty wants included
+    uint64_t emptyRequests     = 0u; // count 0: the list wants nothing
+    uint64_t explainedRequests = 0u; // non-empty, after a Pending row outside the last want was answered (the scroll's)
+    uint64_t reRequests        = 0u; // non-empty, without such a row since the last request
+    // Re-requests of a step beyond the arrivals accepted in that step (the gate: none).
+    uint64_t reRequestsOverArrivals = 0u;
+    uint64_t arrivals               = 0u; // NotifyRowStatesChanged calls the list accepted
+    uint64_t refusedArrivals        = 0u;
+    uint64_t pendingRowsAnswered    = 0u; // rows GetRowRun answered Pending
+    uint64_t pendingContentReads    = 0u; // Grid only: GetCellData or GetRowStyle of a row not delivered
+    uint64_t offThreadCalls         = 0u; // calls on another thread than the one that built the scene
+    // Rows GetRowRun answered Ready, per step of the run (in phase order, as RunEmbedded records them).
+    std::vector<uint64_t> readyRowsByStep;
+};
+inline thread_local AsyncRowTally g_fx9AsyncGridRows;
+inline thread_local AsyncRowTally g_fx9AsyncTreeRows;
+
+// The availability of one list's rows: Grid rows by index, Tree rows by visible index (FX9 never collapses its tree).
+template <typename List> class DelayedRows
+{
+public:
+    explicit DelayedRows(AsyncRowTally& tally) : _tally(&tally), _owner(GetCurrentThreadId())
+    {
+        _ready.reserve(256u);
+        _asked.reserve(256u);
+    }
+    DelayedRows(const DelayedRows&)            = delete;
+    DelayedRows& operator=(const DelayedRows&) = delete;
+    DelayedRows(DelayedRows&&)                 = delete;
+    DelayedRows& operator=(DelayedRows&&)      = delete;
+    ~DelayedRows()                             = default;
+
+    void Bind(List* list) noexcept
+    {
+        _list = list;
+    }
+    // The start of a fixture step: each range asked kAsyncDelaySteps steps ago arrives, in the order asked.
+    void BeginStep()
+    {
+        ++_step;
+        _stepArrivals   = 0u;
+        _stepReRequests = 0u;
+        size_t kept     = 0u;
+        for (size_t index = 0u; index < _asked.size(); ++index)
+        {
+            const Asked asked = _asked[index];
+            if (asked.dueStep > _step)
+                _asked[kept++] = asked;
+            else
+                Deliver(asked);
+        }
+        _asked.resize(kept);
+    }
+    [[nodiscard]] bool IsReady(size_t row) const noexcept
+    {
+        const auto after = std::upper_bound(_ready.begin(), _ready.end(), row, [](size_t value, const Interval& interval) { return value < interval.first; });
+        return after != _ready.begin() && row < std::prev(after)->end;
+    }
+    [[nodiscard]] DxUi::ModelRowRun Run(size_t first, size_t maxCount) const noexcept
+    {
+        NoteThread();
+        if (maxCount == 0u)
+            return {DxUi::ModelRowState::Ready, 0u};
+        const auto after = std::upper_bound(_ready.begin(), _ready.end(), first, [](size_t value, const Interval& interval) { return value < interval.first; });
+        const bool ready = after != _ready.begin() && first < std::prev(after)->end;
+        const size_t end = ready ? std::prev(after)->end : (after != _ready.end() ? after->first : SIZE_MAX);
+        const size_t count = (std::min)(maxCount, end - first);
+        if (ready)
+        {
+            if (_step != 0u && _step <= _tally->readyRowsByStep.size())
+                _tally->readyRowsByStep[_step - 1u] += count;
+            return {DxUi::ModelRowState::Ready, count};
+        }
+        _tally->pendingRowsAnswered += count;
+        // The rule of a new want (UI_ControlsAndLayout.md, "Requests"): a pending row outside the last want, or no current want.
+        if (_last.count == 0u || _last.generation != _list->GetRowRequestGeneration() || first < _last.first || first + count > _last.first + _last.count)
+            _outsideSeen = true;
+        return {DxUi::ModelRowState::Pending, count};
+    }
+    void Request(size_t first, size_t count, uint64_t generation) noexcept
+    {
+        NoteThread();
+        ++_tally->requests;
+        if (count == 0u)
+            ++_tally->emptyRequests;
+        else if (_outsideSeen)
+            ++_tally->explainedRequests;
+        else
+        {
+            ++_tally->reRequests;
+            if (++_stepReRequests > _stepArrivals)
+                ++_tally->reRequestsOverArrivals;
+        }
+        _outsideSeen = false;
+        _last        = Asked{first, count, generation, 0u};
+        if (count != 0u)
+            _asked.push_back(Asked{first, count, generation, _step + kAsyncDelaySteps});
+    }
+
+private:
+    struct Interval
+    {
+        size_t first = 0u;
+        size_t end   = 0u;
+    };
+    struct Asked
+    {
+        size_t first        = 0u;
+        size_t count        = 0u;
+        uint64_t generation = 0u;
+        size_t dueStep      = 0u;
+    };
+    void NoteThread() const noexcept
+    {
+        if (GetCurrentThreadId() != _owner)
+            ++_tally->offThreadCalls;
+    }
+    void Deliver(const Asked& asked)
+    {
+        // The rows become Ready, merged into the sorted, disjoint intervals.
+        size_t first    = asked.first;
+        size_t end      = asked.first + asked.count;
+        const auto from = std::lower_bound(_ready.begin(), _ready.end(), first, [](const Interval& interval, size_t value) { return interval.end < value; });
+        auto to         = from;
+        for (; to != _ready.end() && to->first <= end; ++to)
+        {
+            first = (std::min)(first, to->first);
+            end   = (std::max)(end, to->end);
+        }
+        _ready.insert(_ready.erase(from, to), Interval{first, end});
+        if (_list->NotifyRowStatesChanged(asked.first, asked.count, asked.generation))
+        {
+            ++_tally->arrivals;
+            ++_stepArrivals;
+        }
+        else
+            ++_tally->refusedArrivals;
+    }
+
+    AsyncRowTally* _tally = nullptr;
+    DWORD _owner          = 0u;
+    List* _list           = nullptr;
+    std::vector<Interval> _ready; // sorted, disjoint
+    std::vector<Asked> _asked;    // in the order asked
+    Asked _last;
+    mutable bool _outsideSeen = false;
+    size_t _step              = 0u; // steps begun
+    uint64_t _stepArrivals    = 0u;
+    uint64_t _stepReRequests  = 0u;
+};
+
+class AsyncGridModel final : public DxUi::IGridModel, public DxUi::IGridRowAvailability
+{
+public:
+    explicit AsyncGridModel(size_t rows) : _content(rows), _rows(g_fx9AsyncGridRows)
+    {
+    }
+    void Bind(DxUi::Grid* grid) noexcept
+    {
+        _rows.Bind(grid);
+    }
+    void BeginStep()
+    {
+        _rows.BeginStep();
+    }
+    [[nodiscard]] size_t GetRowCount() const noexcept override
+    {
+        return _content.GetRowCount();
+    }
+    [[nodiscard]] size_t GetColumnCount() const noexcept override
+    {
+        return _content.GetColumnCount();
+    }
+    [[nodiscard]] DxUi::GridColumnDesc GetColumn(size_t column) const override
+    {
+        return _content.GetColumn(column);
+    }
+    void GetCellData(size_t row, size_t column, DxUi::GridCellData& cell) const override
+    {
+        if (! _rows.IsReady(row))
+            ++g_fx9AsyncGridRows.pendingContentReads;
+        _content.GetCellData(row, column, cell);
+    }
+    [[nodiscard]] DxUi::GridRowStyle GetRowStyle(size_t row) const override
+    {
+        if (! _rows.IsReady(row))
+            ++g_fx9AsyncGridRows.pendingContentReads;
+        return DxUi::IGridModel::GetRowStyle(row);
+    }
+    [[nodiscard]] std::optional<size_t> FindRowByStableId(uint64_t id) const noexcept override
+    {
+        return _content.FindRowByStableId(id);
+    }
+    [[nodiscard]] uint64_t GetStableRowId(size_t row) const noexcept override
+    {
+        return _content.GetStableRowId(row);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t firstRow, size_t maxCount) const noexcept override
+    {
+        return _rows.Run(firstRow, maxCount);
+    }
+    void RequestRows(size_t firstRow, size_t count, uint64_t generation) noexcept override
+    {
+        _rows.Request(firstRow, count, generation);
+    }
+
+private:
+    SyntheticGridModel _content;
+    DelayedRows<DxUi::Grid> _rows;
+};
+
+class AsyncTreeModel final : public DxUi::ITreeModel, public DxUi::ITreeRowAvailability
+{
+public:
+    AsyncTreeModel() : _rows(g_fx9AsyncTreeRows)
+    {
+    }
+    void Bind(DxUi::Tree* tree) noexcept
+    {
+        _rows.Bind(tree);
+    }
+    void BeginStep()
+    {
+        _rows.BeginStep();
+    }
+    [[nodiscard]] size_t GetVisibleItemCount() const noexcept override
+    {
+        return _content.GetVisibleItemCount();
+    }
+    // A pending row is read for its identity and structure; the Tree drops its text (the contract allows it to be set).
+    void GetVisibleItem(size_t visibleIndex, DxUi::TreeItemData& item) const override
+    {
+        _content.GetVisibleItem(visibleIndex, item);
+    }
+    [[nodiscard]] std::optional<size_t> FindVisibleItemById(uint64_t id) const noexcept override
+    {
+        return _content.FindVisibleItemById(id);
+    }
+    [[nodiscard]] DxUi::ModelRowRun GetRowRun(size_t firstVisibleIndex, size_t maxCount) const noexcept override
+    {
+        return _rows.Run(firstVisibleIndex, maxCount);
+    }
+    void RequestRows(size_t firstVisibleIndex, size_t count, uint64_t generation) noexcept override
+    {
+        _rows.Request(firstVisibleIndex, count, generation);
+    }
+
+private:
+    SyntheticTreeModel _content;
+    DelayedRows<DxUi::Tree> _rows;
+};
+
 class Scene final : public Scenario
 {
 public:
     HRESULT Build(Context& context) override
     {
-        const bool lean = context.variant.name == "rows-1m-lean";
+        const bool lean  = context.variant.name == "rows-1m-lean";
+        const bool async = context.variant.name == "async";
         _grid.emplace(context.variant.name == "rows-1m" || lean ? kMillionRows : kGridRows, lean);
         const float width  = static_cast<float>(context.variant.width) * 96.0f / context.variant.dpi;
         const float height = static_cast<float>(context.variant.height) * 96.0f / context.variant.dpi;
@@ -260,15 +527,40 @@ public:
         auto root          = std::make_unique<DxUi::Panel>();
         _gridControl       = root->AddChild<DxUi::Grid>();
         _gridControl->SetBounds(D2D1::RectF(8.0f, 8.0f, split - 4.0f, height - 8.0f));
-        _gridControl->SetModel(&*_grid);
         _treeControl = root->AddChild<DxUi::Tree>();
         _treeControl->SetBounds(D2D1::RectF(split + 4.0f, 8.0f, width - 8.0f, height - 8.0f));
-        _treeControl->SetModel(&_tree);
+        if (async)
+        {
+            size_t steps = 0u;
+            for (const Phase& phase : kPhases)
+                steps += phase.steps;
+            for (AsyncRowTally* tally : {&g_fx9AsyncGridRows, &g_fx9AsyncTreeRows})
+            {
+                *tally = AsyncRowTally{};
+                tally->readyRowsByStep.assign(steps, 0u);
+            }
+            _asyncGrid.emplace(kGridRows);
+            _asyncGrid->Bind(_gridControl);
+            _gridControl->SetModel(&*_asyncGrid);
+            _asyncTree.emplace();
+            _asyncTree->Bind(_treeControl);
+            _treeControl->SetModel(&*_asyncTree);
+        }
+        else
+        {
+            _gridControl->SetModel(&*_grid);
+            _treeControl->SetModel(&_tree);
+        }
         context.controls.SetRoot(std::move(root));
         return S_OK;
     }
     void Step(Context& context, size_t phase, size_t step) override
     {
+        if (_asyncGrid)
+        {
+            _asyncGrid->BeginStep();
+            _asyncTree->BeginStep();
+        }
         if (phase == 0u)
         {
             switch (step)
@@ -322,6 +614,8 @@ private:
 
     std::optional<SyntheticGridModel> _grid;
     SyntheticTreeModel _tree;
+    std::optional<AsyncGridModel> _asyncGrid; // variant async (W10.3)
+    std::optional<AsyncTreeModel> _asyncTree;
     DxUi::Grid* _gridControl = nullptr;
     DxUi::Tree* _treeControl = nullptr;
 };
@@ -336,8 +630,10 @@ inline constexpr Definition kDefinition{
                   "Grid rows (20 frames); then each list is scrolled for 10 s of the "
                   "frozen fixture clock at 120 Hz, one wheel notch down per frame (1,200 frames each); a last phase focuses the Tree and presses 24 "
                   "navigation keys, one per frame. The models compute every row from its index and store "
-                  "none. G6 (missed frames) is a hardware timing verdict: not measured here; the receipt records the work of every scroll step and memory "
-                  "per row count.",
+                  "none. Variant async (W10.3) runs default's scene over the same rows behind row availabilities: each range the Grid or the Tree asks "
+                  "for (RequestRows) arrives 6 steps later, at the start of a step, through NotifyRowStatesChanged with its generation, and a row is "
+                  "Pending until then. G6 (missed frames) is a hardware timing verdict: not measured here; the receipt records the work of every scroll "
+                  "step and memory per row count.",
     .budgets    = kBudgets,
     .hosts      = kEmbedded,
     .variants   = kVariants,

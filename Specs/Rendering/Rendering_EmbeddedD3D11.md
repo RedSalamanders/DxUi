@@ -217,7 +217,26 @@ view. Failed preparation suppresses composition/input until a successful prepare
 The callback must not re-enter EmbeddedHost preparation, composition, input, device replacement or lifecycle methods.
 It may retire or replace controls through a `ControlHost` reference borrowed before the callback; this limited
 retirement is tolerated. Library continuations that may run after synchronous scheduling or measurement callbacks
-MUST keep a weak control lifetime and stop before later member access if it expired. Host-specific continuation also
+MUST keep a weak control lifetime and stop before later member access if it expired. A control being
+attached is not yet among its parent's children and outlives a parent retired there: destroying the parent ends the
+control's ancestor chain at once, and the call that was attaching the control destroys it (`Panel::AddChild` and the
+calls built on it return null). A parent taken out of its host there and kept, or put in another host, takes the control
+with it: the attach ends with the control on the host its parent then stands on, also when another host the parent was
+put in meanwhile is destroyed before the control has reached it. The control follows its parent at most four times in one
+attach; a `PropagateHost` override that keeps the control from joining its parent's host, or puts it on another one, is
+asked again as often, also where the parent never moved. A control that is then still not on its parent's host (application
+code went on moving the parent, or such an override) ends on no host: the library takes it off the host it is on, if any,
+also past an override that keeps it there or sends it to another. If the parent is on no host too, the control ends where
+its parent is, and `PageHost::SetPage` takes such a page. If the parent is on a host, `SetPage` refuses the page, and any
+other control can join a host when its parent next changes host. After each time the control has followed, whatever is
+below it on a host that its own container is not on is taken off the same way. No ending of the attach leaves the control
+on a host its parent is not on, but for one case: application code that itself calls the control's `PropagateHost` while
+the library takes the control off (from its `CancelVisualContentPreparation`, for example) decides where it stays. A
+control that leaves may destroy its
+parent in its first callback. A page a `PageHost` lets go when a transition ends, and a cleared panel's children, have
+no parent from before that callback, and report there the flow direction and the density of a control with no parent. A
+page `PageHost::SetPage` takes out at once still names the `PageHost` there; the `PageHost` checks that it still exists
+after each page it takes out. Host-specific continuation also
 revalidates current ownership. This contract does not promise safety when the callback destroys the owning host.
 
 Optional control visual preparation and cancellation are separate from content-geometry preparation. They may
@@ -259,7 +278,8 @@ bounds to the next explicit Prepare, including transition pages; no resize or an
 executes this layout before rendering, and a reentrant pending replacement keeps the frame unpublished.
 Flow, density and Tree/Grid metric changes revoke prepared hit geometry. Pointer dispatch rechecks coherence after
 pruning, uncaptured hover callbacks and hit testing, so a reentrant change cannot retarget the current Down against an
-old surface. Captured controls receive each event once directly; a completed drag handler may invalidate sibling pane
+old surface. Captured controls receive each event once directly; an uncaptured move is delivered once, by the hover
+update (see [input and accessibility](../UI/UI_InputAndAccessibility.md)); a completed drag handler may invalidate sibling pane
 layout and retains its draft through the following preparation while its captured bounds and effective state survive.
 Color-only theme changes outside painting keep dirty-pixel pointer input available; in-paint palette replacement
 rejects the mixed frame.
@@ -268,7 +288,10 @@ AdvanceAnimation marks the view dirty only through control invalidation. Every `
 invalidates its host: an indeterminate progress bar on every tick, a caret only when its blink phase flips, a
 transition on every tick including the one that settles it, tooltip show/hide, and grid/tree/menu animation. An
 idle tick therefore leaves a clean prepared view clean and causes no raster work. Hosts check NeedsPreparation after
-ticking; an unconditional Prepare of a clean view still returns S_FALSE.
+ticking; an unconditional Prepare of a clean view still returns S_FALSE. The wake that tells a sleeping application the
+schedule needs it (rule 5 below) asks for a frame and marks no region of the paint: the frame after a motion starts from
+idle repaints what its ticks invalidate, as the motion's later frames do, and one whose ticks invalidate nothing paints
+no pixel.
 
 **Animation request.** API revision 6 publishes the host's [frame schedule](Rendering_Win32Host.md#frame-schedule) as
 `EmbeddedAnimationRequest GetAnimationRequest() const noexcept` and `EmbeddedAnimationRequest AdvanceAnimation(uint64_t
@@ -335,7 +358,11 @@ and `SetTextRenderingMonitor` for ClearType changes. DxUi never polls the settin
 The tooltip shows and hides at two [deadlines](Rendering_Win32Host.md#tooltip-deadlines) and is ticked at nothing
 else; `SetVisible(false)` drops a tooltip still waiting to show, and a change to its target makes the schedule due at once. Its
 show delay is the user's mouse hover time, read once and again at each `RefreshUserSettings`. DxUi never polls the
-setting.
+setting. Its picture fades in and out under `curve.fade` (W5.4, the [tooltip's fade](Rendering_Win32Host.md#tooltip-deadlines)):
+while it moves the request is `Continuous` and each `AdvanceAnimation` advances it and repaints the tooltip's
+rectangle as a paint region; once it lands the request returns to the deadlines alone. `SetVisible(false)`, a
+`Prepare` that takes the view's size away and detach land it, and the layout a hidden tooltip keeps until its fade
+lands is counted in `retainedTextLayouts`.
 
 Prepare receives width/height in pixels and DPI (48..768), checks D3D dimension limits and a 64 MiB surface ceiling,
 then performs changed layout/raster work. A resize allocates the replacement surface before releasing the previous
@@ -348,7 +375,8 @@ replacement peak, allocation/preparation/composition counts and the per-view cac
 nothing and never runs inside Composite, the text layouts the view's controls and tooltip keep between preparations
 (`retainedTextLayouts`, with the UTF-16 units they shape in `retainedTextLayoutUnits`) and their retained bitmaps and
 decoded images other than the surface (`retainedBitmaps`, `retainedBitmapBytes`), of which `pageSnapshotBytes` is the
-part `PageHost` transitions hold (`W5.6`, `DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`). It covers Label, Button and its
+part `PageHost` transitions (`W5.6`, `DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`), a `Tree`'s collapse and a `TabControl`'s
+page change and dragged tab hold. It covers Label, Button and its
 derived controls, TextField, ComboBox, Grid (an omitted tail shared by several cells counts once; a single-line cell drawn from its captured glyph runs keeps no layout and is counted in `retainedGlyphRunCells` instead, `DXUI_HAS_RETAINED_GLYPH_RUN_STATISTICS`), RichTextEditor
 images and the tooltip; RichTextEditor text layouts are not yet counted. In the same walk, which visits each control
 once, it sums every registered retained cache of the view, its controls and its tooltip (`retainedCacheEntries`, and

@@ -7,15 +7,18 @@
 #pragma warning(pop)
 #include "GraphicsFixture.h"
 #include "Support.Tests.FailureHost.h"
+#include "Support.Tests.FrameVerifier.h"
 #include "Support/AnimationDispatcher.h"
 #include "Support/WorkCounters.h"
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <optional>
 #include <random>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -588,13 +591,16 @@ void TestFrameScheduleNativeFx1CaretWakesInRealTime()
                 "W3.2: 0 wakes after the caret timeout, with the caret shown");
     }
     {
-        scene->Step(context, Fx1::kReadOnly, 0u); // focuses the read-only field
+        scene->Step(context, Fx1::kReadOnlyFocus, 0u); // focuses the read-only field
         const WorkCounterScope readOnly;
         PumpFor(2'000u);
         Require(TimerWakes(readOnly.Delta()) == 0u && host.DebugIsCaretClockVisibleForTest() && host.DebugGetFrameScheduleWakeForTest().kind == 0u,
                 "W3.2: a focused read-only field wakes nothing and shows a steady caret");
         host.SetFocusControl(nullptr, false);
         scene->Step(context, Fx1::kWarm, 0u); // the editable field again: its caret restarts
+        // W5.4: the two fields' focus looks move under spring.micro; they land (and release their blocks) before the window
+        // is minimized, so the restore below counts the caret alone.
+        PumpFor(1'000u);
     }
     {
         ShowWindow(window.Hwnd(), SW_SHOWMINNOACTIVE);
@@ -828,7 +834,12 @@ void TestFrameScheduleEmbeddedEmptiedScheduleRebases()
         callbacks.requestPreparation = [](void* context) noexcept { ++static_cast<Wakes*>(context)->count; };
         DxUi::EmbeddedHost view;
         RequireSucceeded(view.Attach(pool, StoppedTestClock(callbacks)), "attach the rebase view");
-        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        // In High Contrast a TextField's focus look lands at once (W5.4: it moves under spring.micro elsewhere), so the blur
+        // leaves the caret as the only thing it unschedules; the caret still blinks. This test needs the schedule to empty at
+        // the blur itself, outside a wake; a blur whose look still moves is TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands.
+        DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
+        theme.highContrast       = true;
+        view.Controls().SetTheme(theme);
         auto root    = std::make_unique<DxUi::Panel>();
         auto* field  = root->AddChild<DxUi::TextField>(L"caret");
         auto* slider = root->AddChild<DxUi::Slider>();
@@ -863,6 +874,678 @@ void TestFrameScheduleEmbeddedEmptiedScheduleRebases()
     run(true, 5'000u, afterIdle, wakesAfterBlur);
     Require(wakesAfterBlur == 1u, "after the blur, a request that invalidates nothing still wakes the application");
     Require(afterIdle == withoutGap && afterIdle > 20.0 && afterIdle < 80.0, "the first advance after the idle gap does not count the gap");
+}
+
+// W5.4: a blur while a TextField's focus look still moves (spring.micro, the default theme) keeps the schedule until the look
+// lands. The schedule empties at that landing, inside a wake, and nothing ticks after it; the blurred field's caret does not
+// blink meanwhile; and the next animation starts afresh there, as after a schedule emptied outside a wake (F3).
+void TestFrameScheduleEmbeddedBlurInFlightEmptiesWhenTheLookLands()
+{
+    struct Wakes
+    {
+        size_t count = 0u;
+    };
+    const auto run = [](bool blurInFlight, double& sampled, size_t& wakesOnRequest)
+    {
+        GraphicsFixture gpu;
+        const auto pool = MakeSchedulePool(gpu);
+        Wakes wakes;
+        DxUi::EmbeddedCallbacks callbacks{};
+        callbacks.context            = &wakes;
+        callbacks.requestPreparation = [](void* context) noexcept { ++static_cast<Wakes*>(context)->count; };
+        DxUi::EmbeddedHost view;
+        RequireSucceeded(view.Attach(pool, StoppedTestClock(callbacks)), "attach the blur view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        auto root    = std::make_unique<DxUi::Panel>();
+        auto* field  = root->AddChild<DxUi::TextField>(L"caret");
+        auto* slider = root->AddChild<DxUi::Slider>();
+        auto* probe  = root->AddChild<ScheduleProbe>();
+        field->SetBounds(D2D1::RectF(0.0f, 0.0f, 200.0f, 32.0f));
+        slider->SetBounds(D2D1::RectF(0.0f, 40.0f, 220.0f, 80.0f));
+        slider->SetValue(20.0);
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare the blur view");
+        uint64_t appClock = 1'000u;
+        static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
+        if (blurInFlight)
+        {
+            view.Controls().SetFocusControl(field, false);
+            // Five frames into the focus look (the first advance takes the baseline), then the blur turns it back.
+            for (int frame = 0; frame < 6; ++frame)
+            {
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+                RequireSucceeded(view.Prepare(320u, 120u), "prepare a frame of the focus look");
+            }
+            view.Controls().SetFocusControl(nullptr, false);
+            Require(AnimationRequested(view.GetAnimationRequest()), "a blur whose focus look still moves keeps the schedule");
+            RequireSucceeded(view.Prepare(320u, 120u), "prepare the blur");
+            size_t advances = 0u;
+            while (AnimationRequested(view.GetAnimationRequest()))
+            {
+                Require(++advances <= 64u, "the blurred focus look lands within a second of the application's clock");
+                const WorkCounterScope wake;
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+                Require(wake.Delta().frame.tickCalls <= 1u && view.Controls().DebugIsCaretClockVisibleForTest() && field->DebugIsCaretVisible(),
+                        "the look's wake ticks the field alone, and the blurred caret does not blink");
+                RequireSucceeded(view.Prepare(320u, 120u), "prepare a frame of the look");
+            }
+            Require(advances >= 2u, "the look moves over several wakes before it lands");
+            const WorkCounterScope after;
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            Require(after.Delta().frame.tickCalls == 0u && ! AnimationRequested(view.GetAnimationRequest()), "nothing ticks after the look lands");
+        }
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare at rest");
+        appClock += 5'000u;
+        const size_t before = wakes.count;
+        view.Controls().RequestAnimation(*probe); // a request that invalidates nothing itself
+        wakesOnRequest = wakes.count - before;
+        Require(slider->RequestValue(view.Controls(), 80.0), "a value animation starts");
+        static_cast<void>(view.AdvanceAnimation(appClock));
+        static_cast<void>(view.AdvanceAnimation(appClock + 50u));
+        sampled = slider->DebugGetDisplayedValue();
+    };
+    double withoutGap = 0.0, afterLanding = 0.0;
+    size_t wakesFresh = 0u, wakesAfterLanding = 0u;
+    run(false, withoutGap, wakesFresh);
+    run(true, afterLanding, wakesAfterLanding);
+    Require(wakesAfterLanding == 1u, "after the landing, a request that invalidates nothing still wakes the application");
+    Require(afterLanding == withoutGap && afterLanding > 20.0 && afterLanding < 80.0, "the first advance after the landing and the gap does not count the gap");
+}
+
+// W5.4: a TextField whose hover and focus looks move (spring.micro, the default theme) and that is then destroyed, taken out of
+// its tree or hidden: the host keeps nothing for it and ticks nothing after (AddressSanitizer catches a field touched after
+// its destruction). A later frame of each motion repaints the field alone.
+void TestFrameScheduleEmbeddedTextFieldLooksInFlightAtDestroyDetachAndHide()
+{
+    enum class Action : uint8_t
+    {
+        Destroy,
+        Detach,
+        Hide,
+    };
+    constexpr D2D1_RECT_F kFieldBounds{8.0f, 8.0f, 208.0f, 40.0f};
+    for (const Action action : {Action::Destroy, Action::Detach, Action::Hide})
+    {
+        GraphicsFixture gpu;
+        const auto pool = MakeSchedulePool(gpu);
+        DxUi::EmbeddedHost view;
+        RequireSucceeded(view.Attach(pool, StoppedTestClock()), "attach the lifetime view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        // A long blink period: the focused caret flips nowhere in the frames below.
+        view.Controls().DebugSetCaretBlinkSettingsForTest(DxUi::ControlHost::CaretBlinkSettingsForTest{60'000u, 0u});
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* panel = root.get();
+        auto* field = root->AddChild<DxUi::TextField>(L"looks");
+        field->SetBounds(kFieldBounds);
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare the lifetime view");
+        uint64_t appClock = 1'000u;
+        static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
+        RequireSucceeded(view.Prepare(320u, 120u), "prepare at rest");
+        // The hover, then the focus, each measured at a frame after its first.
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
+        for (const bool focus : {false, true})
+        {
+            if (focus)
+                view.Controls().SetFocusControl(field, false);
+            Require(view.Controls().DebugScheduleHoldsControlForTest(field), focus ? "the focus look moves" : "the hover look moves");
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 120u), "the motion's first frame");
+            const WorkCounterScope later;
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 120u), "a later frame of the motion");
+            const auto frame = later.Delta().frame;
+            std::cout << "    [W5.4] TextField " << (focus ? "focus" : "hover") << " motion, a later frame: " << frame.paintRegionRects
+                      << " region rectangle(s), " << frame.pixelsPainted << " pixels painted (the field is 200x32), whole " << frame.paintRegionFull << "\n";
+            // The field's paint extent: its 200x32 bounds and 3 px around them (measured: 206x38 px at 96 DPI).
+            Require(frame.paintRegionFull == 0u && frame.paintRegionRects == 1u && frame.pixelsPainted != 0u && frame.pixelsPainted <= (200u + 6u) * (32u + 6u),
+                    "a later frame of the TextField's motion repaints the field alone");
+            Require(view.Controls().DebugScheduleHoldsControlForTest(field), "the look still moves");
+        }
+        const WorkCounterScope after;
+        std::unique_ptr<DxUi::Control> taken;
+        switch (action)
+        {
+            case Action::Destroy: view.Controls().SetRoot(std::make_unique<DxUi::Panel>()); break;
+            case Action::Detach:
+                taken = panel->TakeChild(0u);
+                Require(taken.get() == field && ! view.Controls().DebugScheduleHoldsControlForTest(field), "the field taken out leaves the schedule");
+                break;
+            case Action::Hide: field->SetVisible(false); break;
+        }
+        for (int frame = 0; frame < 32; ++frame)
+        {
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 120u), "a frame after the action");
+        }
+        // The caret's next flip is a minute away: the request left, if any, is that deadline, never every frame.
+        Require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                "a field destroyed, taken out or hidden in flight asks for no frame");
+        Require(after.Delta().frame.tickCalls <= (action == Action::Destroy ? 1u : 0u),
+                "a field destroyed, taken out or hidden in flight is not ticked (a new root's discovery tick aside)");
+        if (action == Action::Hide)
+        {
+            // Shown again: its looks have landed; the held request for its block's release is served once, then nothing.
+            field->SetVisible(true);
+            RequireSucceeded(view.Prepare(320u, 120u), "prepare the shown field");
+            const WorkCounterScope shown;
+            for (int frame = 0; frame < 4; ++frame)
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            Require(shown.Delta().frame.tickCalls <= 1u && view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                    "the shown field is ticked at most once, to release its block, then asks for no frame");
+        }
+        taken.reset();
+    }
+}
+
+// W5.4: a ComboBox whose field looks move (hover, focus, then the popup's open look; spring.micro, the default theme) and that
+// is then destroyed, taken out of its tree, hidden or disabled, or whose host resets its interaction state: its looks land, the
+// host keeps nothing for it and ticks nothing after (AddressSanitizer catches a box touched after its destruction). A later frame
+// of the hover, focus and open motion repaints the box alone, never the whole view, also while the popup is open (which makes the
+// box's painted reach unbounded, W4.10) and for a hover change made then: with the popup open, the box and the popup whose blurred
+// pane reads the box's edge.
+void TestFrameScheduleEmbeddedComboBoxLooksInFlightAtDestroyDetachHideAndDisable()
+{
+    enum class Action : uint8_t
+    {
+        Destroy,
+        Detach,
+        Hide,
+        Disable,
+        Reset,
+    };
+    constexpr D2D1_RECT_F kBoxBounds{8.0f, 8.0f, 208.0f, 40.0f};
+    // How far around the popup its shadow and its blurred pane's read extent reach, at most (W5.12).
+    constexpr float kPopupReadReachDip = 24.0f;
+    for (const Action action : {Action::Destroy, Action::Detach, Action::Hide, Action::Disable, Action::Reset})
+    {
+        GraphicsFixture gpu;
+        const auto pool = MakeSchedulePool(gpu);
+        DxUi::EmbeddedHost view;
+        RequireSucceeded(view.Attach(pool, StoppedTestClock()), "attach the combo lifetime view");
+        view.Controls().SetTheme(MakeAnimatedTestThemePalette(false));
+        auto root   = std::make_unique<DxUi::Panel>();
+        auto* panel = root.get();
+        auto* combo = root->AddChild<DxUi::ComboBox>();
+        combo->SetVariant(DxUi::ComboBoxVariant::Window); // selection-only: no caret clock
+        combo->SetItems({DxUi::ComboBox::Item{L"one", L"One"}, DxUi::ComboBox::Item{L"two", L"Two"}});
+        combo->SetBounds(kBoxBounds);
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(320u, 240u), "prepare the combo lifetime view");
+        uint64_t appClock = 1'000u;
+        static_cast<void>(view.AdvanceAnimation(appClock)); // discovery
+        RequireSucceeded(view.Prepare(320u, 240u), "prepare at rest");
+        // The hover, then the focus, each measured at a frame after its first; then the popup's open look, and a hover change
+        // made while the popup is open (the pointer leaves the box for a place the popup does not cover).
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
+        size_t wider = 0u;
+        for (const int look : {0, 1, 2, 3})
+        {
+            const char* const name = look == 0 ? "hover" : (look == 1 ? "focus" : (look == 2 ? "open" : "hover with the popup open"));
+            if (look == 1)
+                view.Controls().SetFocusControl(combo, false);
+            if (look == 2)
+            {
+                static_cast<void>(view.DispatchKey(VK_F4, true));
+                Require(combo->IsPopupOpen(), "F4 opens the focused box's popup");
+            }
+            if (look == 3)
+            {
+                static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 300.0f, 230.0f}));
+                Require(combo->IsPopupOpen() && ! combo->IsHovered(), "the pointer leaves the box with its popup open");
+            }
+            Require(view.Controls().DebugScheduleHoldsControlForTest(combo), "the box's look moves");
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 240u), "the motion's first frame");
+            const WorkCounterScope later;
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 240u), "a later frame of the motion");
+            const auto frame = later.Delta().frame;
+            // The box's paint extent: its 200x32 bounds and a few pixels around them, as the TextField's. With the popup open, the
+            // popup's blurred pane reads the view under it and around it, the field's lower edge included (W5.12): a region that
+            // meets that read extent grows to it (W4.9), so the frame also repaints the popup, never the rest of the view.
+            uint64_t bound = (200u + 6u) * (32u + 6u);
+            if (combo->IsPopupOpen())
+            {
+                const D2D1_RECT_F popup = combo->DebugGetPopupBounds();
+                const D2D1_RECT_F both  = D2D1::RectF((std::min)(kBoxBounds.left, popup.left) - kPopupReadReachDip,
+                                                      (std::min)(kBoxBounds.top, popup.top) - kPopupReadReachDip,
+                                                      (std::max)(kBoxBounds.right, popup.right) + kPopupReadReachDip,
+                                                      (std::max)(kBoxBounds.bottom, popup.bottom) + kPopupReadReachDip);
+                bound                   = static_cast<uint64_t>(std::ceil(both.right - both.left) * std::ceil(both.bottom - both.top));
+                std::cout << "    [W5.4] ComboBox popup bounds (" << popup.left << ", " << popup.top << ")-(" << popup.right << ", " << popup.bottom
+                          << ") DIP\n";
+            }
+            std::cout << "    [W5.4] ComboBox " << name << " motion, a later frame: " << frame.paintRegionRects << " region rectangle(s), "
+                      << frame.pixelsPainted << " pixels painted (the box is 200x32, the bound " << bound << "), whole " << frame.paintRegionFull
+                      << ", popup open " << combo->IsPopupOpen() << "\n";
+            const bool boxAlone = frame.paintRegionFull == 0u && frame.paintRegionRects == 1u && frame.pixelsPainted != 0u && frame.pixelsPainted <= bound;
+            wider += boxAlone ? 0u : 1u;
+            Require(look < 2 || combo->IsPopupOpen(), "the popup stays open");
+            Require(view.Controls().DebugScheduleHoldsControlForTest(combo), "the look still moves");
+        }
+        // Required once all four are printed, so a run that fails shows each look's figures.
+        Require(wider == 0u, "a later frame of the ComboBox's hover, focus or open motion repaints the box alone, the popup open or not");
+        const WorkCounterScope after;
+        std::unique_ptr<DxUi::Control> taken;
+        switch (action)
+        {
+            case Action::Destroy: view.Controls().SetRoot(std::make_unique<DxUi::Panel>()); break;
+            case Action::Detach:
+                taken = panel->TakeChild(0u);
+                Require(taken.get() == combo && ! view.Controls().DebugScheduleHoldsControlForTest(combo), "the box taken out leaves the schedule");
+                break;
+            case Action::Hide: combo->SetVisible(false); break;
+            case Action::Disable: combo->SetEnabled(false); break;
+            case Action::Reset:
+                // The reset takes the box's focus, which closes its popup: the focus and open looks land with the hover look still
+                // fading from the pointer's leave above, and the box stays in its tree, shown and enabled.
+                view.Controls().ResetInteractionState();
+                Require(! combo->HasFocus() && ! combo->IsPopupOpen(), "the reset takes the box's focus and closes its popup");
+                break;
+        }
+        for (int frame = 0; frame < 32; ++frame)
+        {
+            static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            RequireSucceeded(view.Prepare(320u, 240u), "a frame after the action");
+        }
+        Require(view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                "a box destroyed, taken out, hidden, disabled or reset in flight asks for no frame");
+        // A new root's discovery tick, or the one tick that releases a landed block, aside.
+        std::cout << "    [W5.4] ComboBox looks in flight, action " << static_cast<int>(action) << ": " << after.Delta().frame.tickCalls
+                  << " tick(s) in the 32 frames after it\n";
+        Require(after.Delta().frame.tickCalls <= (action == Action::Detach || action == Action::Hide ? 0u : 1u),
+                "a box destroyed, taken out, hidden, disabled or reset in flight is not ticked");
+        if (action == Action::Hide)
+        {
+            // Shown again: its looks have landed; the held request for its block's release is served once, then nothing.
+            combo->SetVisible(true);
+            RequireSucceeded(view.Prepare(320u, 240u), "prepare the shown box");
+            const WorkCounterScope shown;
+            for (int frame = 0; frame < 4; ++frame)
+                static_cast<void>(view.AdvanceAnimation(appClock += 16u));
+            Require(shown.Delta().frame.tickCalls <= 1u && view.GetAnimationRequest().kind != DxUi::EmbeddedAnimationRequest::Kind::Continuous,
+                    "the shown box is ticked at most once, to release its block, then asks for no frame");
+        }
+        taken.reset();
+    }
+}
+
+namespace
+{
+// W5.4: a ComboBox of 24 items whose popup is open on an embedded view of 640 by 480 (the default light theme of the motion
+// tests, spring.micro), focused, settled: its list shows the rows that fit under the box.
+struct OpenComboBoxScene final
+{
+    GraphicsFixture gpu;
+    std::shared_ptr<DxUi::GraphicsDevice> pool = MakeSchedulePool(gpu);
+    DxUi::EmbeddedHost view;
+    DxUi::ComboBox* combo = nullptr;
+    uint64_t clock        = 1'000u;
+
+    explicit OpenComboBoxScene(const DxUi::ThemePalette& theme)
+    {
+        RequireSucceeded(view.Attach(pool, StoppedTestClock()), "attach the popup highlight view");
+        view.Controls().SetTheme(theme);
+        auto root = std::make_unique<DxUi::Panel>();
+        combo     = root->AddChild<DxUi::ComboBox>();
+        combo->SetVariant(DxUi::ComboBoxVariant::Window); // selection-only: no caret clock
+        std::vector<DxUi::ComboBox::Item> items;
+        for (int index = 0; index < 24; ++index)
+            items.push_back(DxUi::ComboBox::Item{L"item" + std::to_wstring(index), L"Item " + std::to_wstring(index)});
+        combo->SetItems(std::move(items));
+        combo->SetSelectedIndex(0u);
+        combo->SetBounds(D2D1::RectF(8.0f, 8.0f, 208.0f, 40.0f));
+        view.Controls().SetRoot(std::move(root));
+        RequireSucceeded(view.Prepare(640u, 480u), "prepare the popup highlight view");
+        static_cast<void>(view.AdvanceAnimation(clock)); // discovery
+        // The pointer on the box first: the field's own hover look settles before any row of its popup is pointed at.
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, 60.0f, 24.0f}));
+        view.Controls().SetFocusControl(combo, false);
+        static_cast<void>(view.DispatchKey(VK_F4, true));
+        static_cast<void>(view.DispatchKey(VK_F4, false));
+        Require(combo->IsPopupOpen(), "F4 opens the focused box's popup");
+        Settle();
+    }
+    OpenComboBoxScene(const OpenComboBoxScene&)            = delete;
+    OpenComboBoxScene& operator=(const OpenComboBoxScene&) = delete;
+    OpenComboBoxScene(OpenComboBoxScene&&)                 = delete;
+    OpenComboBoxScene& operator=(OpenComboBoxScene&&)      = delete;
+    ~OpenComboBoxScene()                                   = default;
+    // Frames at 60 Hz until nothing is scheduled for the box (at most two seconds).
+    void Settle()
+    {
+        RequireSucceeded(view.Prepare(640u, 480u), "paint the scene");
+        for (int frame = 0; frame < 120 && view.Controls().DebugScheduleHoldsControlForTest(combo); ++frame)
+            Frame();
+        Require(! view.Controls().DebugScheduleHoldsControlForTest(combo), "the box comes to rest");
+    }
+    void Frame()
+    {
+        static_cast<void>(view.AdvanceAnimation(clock += 16u));
+        RequireSucceeded(view.Prepare(640u, 480u), "a frame of the popup highlight view");
+    }
+    [[nodiscard]] D2D1_POINT_2F RowPoint(size_t popupListIndex, float across = 0.35f)
+    {
+        const D2D1_RECT_F row = combo->DebugGetPopupItemRect(popupListIndex, &view.Controls());
+        RequireRectHasArea(row, "the popup shows the row");
+        return D2D1::Point2F(row.left + (row.right - row.left) * across, (row.top + row.bottom) * 0.5f);
+    }
+    void PointAt(D2D1_POINT_2F at)
+    {
+        static_cast<void>(view.DispatchPointer({DxUi::PointerAction::Move, at.x, at.y}));
+    }
+    // The Solid popup with the reach of its drop shadow, inside the view, in pixels at 96 DPI: what a frame meeting the shadow's
+    // clip-dependent passes grows to (W4.9). The Solid material's shadow (ResolveComboBoxPopupMaterialStyle) blurs by its spread,
+    // whose Gaussian reaches three standard deviations (the spread) around the popup, and lies its offset lower.
+    [[nodiscard]] uint64_t SolidPopupShadowBoundPixels() const
+    {
+        constexpr float kShadowSpreadDip      = 10.0f; // shadowSpreadDip of the Solid popup material
+        constexpr float kShadowYOffsetDip     = 4.0f;  // shadowYOffsetDip of the Solid popup material
+        constexpr float kGaussianReachSpreads = 3.0f;  // a Gaussian blur's image bounds: three standard deviations
+        constexpr float kAntialiasPixel       = 1.0f;  // each edge of the noted extent rounded outward by a device pixel
+        const float reach                     = kGaussianReachSpreads * kShadowSpreadDip + kAntialiasPixel;
+        const D2D1_RECT_F popup               = combo->DebugGetPopupBounds();
+        const float left                      = (std::max)(0.0f, std::floor(popup.left - reach));
+        const float top                       = (std::max)(0.0f, std::floor(popup.top - reach + kShadowYOffsetDip));
+        const float right                     = (std::min)(640.0f, std::ceil(popup.right + reach));
+        const float bottom                    = (std::min)(480.0f, std::ceil(popup.bottom + reach + kShadowYOffsetDip));
+        return static_cast<uint64_t>((right - left) * (bottom - top));
+    }
+};
+} // namespace
+
+// W5.4: the open popup's item highlight fades out of the row the pointer leaves and into the row it reaches under spring.micro
+// (it snapped, one whole-view repaint, before). Each frame of the fade repaints the popup's rows concerned, as the popup's
+// surface allows, never the whole view; each region frame equals a whole paint of the same instant (the frame verifier); the
+// landing frame repaints once more and nothing ticks after it; a pointer that stays on its row repaints nothing. A pointer
+// sweeping six rows in six frames leaves no more fading rows than the block's slots; a held Down key over 20 rows is measured.
+void TestFrameScheduleEmbeddedComboBoxPopupHighlightFadesFromRowToRow()
+{
+    const FrameVerifier::Scope verify;
+    const FrameVerifier::Totals verifiedBefore = FrameVerifier::Read();
+    OpenComboBoxScene scene(MakeAnimatedTestThemePalette(false));
+    DxUi::ComboBox& combo = *scene.combo;
+    Require(combo.DebugGetHoveredPopupIndex() == std::optional<size_t>(0u), "the open list highlights the selected item");
+    std::cout << "    [W5.4] ComboBox sizeof " << sizeof(DxUi::ComboBox) << " bytes; popup bounds (" << combo.DebugGetPopupBounds().left << ", "
+              << combo.DebugGetPopupBounds().top << ")-(" << combo.DebugGetPopupBounds().right << ", " << combo.DebugGetPopupBounds().bottom << ") DIP\n";
+    // The pointer onto the highlighted row first (the pointer reaching the popup from the field), settled.
+    scene.PointAt(scene.RowPoint(0u));
+    scene.Settle();
+
+    // One change from the first row to the second.
+    // The Direct2D resources a fade creates, by kind.
+    const auto resourcesCreated = []() noexcept
+    {
+        const auto& r = DxUi::Detail::Work().resources;
+        return std::array<uint64_t, 8u>{r.effect.created,
+                                        r.commandList.created,
+                                        r.layer.created,
+                                        r.geometry.created,
+                                        r.gradientStops.created,
+                                        r.brush.created,
+                                        r.bitmap.created,
+                                        r.deviceContext.created};
+    };
+    const auto resourcesText = [&](const std::array<uint64_t, 8u>& before)
+    {
+        static constexpr const char* kKinds[8] = {"effect", "command list", "layer", "geometry", "gradient stops", "brush", "bitmap", "device context"};
+        const std::array<uint64_t, 8u> now     = resourcesCreated();
+        std::string text;
+        uint64_t total = 0u;
+        for (size_t kind = 0u; kind < now.size(); ++kind)
+        {
+            total += now[kind] - before[kind];
+            if (now[kind] != before[kind])
+                text += " " + std::to_string(now[kind] - before[kind]) + " " + kKinds[kind];
+        }
+        return std::make_pair(total, text);
+    };
+    const std::array<uint64_t, 8u> resourcesBefore = resourcesCreated();
+    const WorkCounterScope change;
+    scene.PointAt(scene.RowPoint(1u));
+    Require(combo.DebugGetHoveredPopupIndex() == std::optional<size_t>(1u), "the pointer highlights the second row");
+    const uint64_t changeInvalidations = change.Delta().frame.invalidations;
+    const size_t fadingAtChange        = combo.DebugGetFadingPopupHighlightCount();
+    const bool scheduled               = scene.view.Controls().DebugScheduleHoldsControlForTest(&combo);
+    // The change's own paint, before any frame of the clock.
+    const WorkCounterScope changePaint;
+    RequireSucceeded(scene.view.Prepare(640u, 480u), "the change's paint");
+    const auto changeFrame = changePaint.Delta().frame;
+    const D2D1_RECT_F row0 = combo.DebugGetPopupItemRect(0u, &scene.view.Controls());
+    std::cout << "    [W5.4] ComboBox popup highlight change's paint: " << changeFrame.paintRegionRects << " region rectangle(s), " << changeFrame.pixelsPainted
+              << " pixels, whole " << changeFrame.paintRegionFull << " (a row is " << (row0.right - row0.left) << " by " << (row0.bottom - row0.top)
+              << " DIP)\n";
+    uint64_t frames = 0u, maxPixels = 0u, totalPixels = 0u, wholeFrames = 0u, widerFrames = 0u;
+    bool sawInBetween = false;
+    for (int frame = 0; frame < 60 && scene.view.Controls().DebugScheduleHoldsControlForTest(&combo); ++frame)
+    {
+        const WorkCounterScope one;
+        scene.Frame();
+        const auto counted = one.Delta().frame;
+        ++frames;
+        maxPixels = (std::max)(maxPixels, counted.pixelsPainted);
+        totalPixels += counted.pixelsPainted;
+        wholeFrames += counted.paintRegionFull;
+        widerFrames += counted.pixelsPainted > scene.SolidPopupShadowBoundPixels() ? 1u : 0u;
+        const std::optional<float> left    = combo.DebugGetPopupHighlightProgress(0u);
+        const std::optional<float> reached = combo.DebugGetPopupHighlightProgress(1u);
+        sawInBetween                       = sawInBetween || (left && reached && *left > 0.0f && *left < 1.0f && *reached > 0.0f && *reached < 1.0f);
+    }
+    std::cout << "    [W5.4] ComboBox popup highlight, one row to the next: " << fadingAtChange << " fading rows, the change " << changeInvalidations
+              << " invalidation(s); " << frames << " frames at 60 Hz until it rests, at most " << maxPixels
+              << " pixels a frame (the Solid popup with its shadow reach " << scene.SolidPopupShadowBoundPixels() << ", the view 307200), " << totalPixels
+              << " in all, " << wholeFrames << " whole frame(s), " << resourcesText(resourcesBefore).first
+              << " Direct2D resource(s) created:" << resourcesText(resourcesBefore).second << "\n";
+    Require(fadingAtChange == 2u && scheduled, "the row left fades out and the row reached fades in, each a moving highlight");
+    Require(sawInBetween, "a frame shows both rows' highlights in between");
+    Require(frames >= 4u && frames <= 20u, "the fade takes spring.micro's frames");
+    Require(wholeFrames == 0u && widerFrames == 0u, "no frame of the fade repaints the whole view or more than the Solid popup with its shadow reach");
+    Require(combo.DebugGetFadingPopupHighlightCount() == 0u, "both highlights rest");
+    {
+        const WorkCounterScope rest;
+        for (int frame = 0; frame < 4; ++frame)
+            scene.Frame();
+        Require(rest.Delta().frame.tickCalls == 0u && rest.Delta().frame.pixelsPainted == 0u, "nothing ticks or repaints after the landing");
+    }
+    {
+        // The pointer moved along the row it is on: nothing changes.
+        const WorkCounterScope same;
+        scene.PointAt(scene.RowPoint(1u, 0.65f));
+        scene.Frame();
+        scene.Frame();
+        Require(same.Delta().frame.pixelsPainted == 0u && combo.DebugGetFadingPopupHighlightCount() == 0u, "a pointer that stays on its row repaints nothing");
+    }
+    {
+        // A second fade, the second row to the third: it creates no Direct2D resource.
+        const std::array<uint64_t, 8u> secondBefore = resourcesCreated();
+        scene.PointAt(scene.RowPoint(2u));
+        scene.Settle();
+        const auto created = resourcesText(secondBefore);
+        std::cout << "    [W5.4] ComboBox popup highlight, a second fade: " << created.first << " Direct2D resource(s) created:" << created.second << "\n";
+        Require(created.first == 0u, "a second fade creates no Direct2D resource");
+    }
+
+    // A sweep: six rows in six frames.
+    {
+        size_t visibleRows = 0u;
+        while (visibleRows < 8u && combo.DebugGetPopupItemRect(visibleRows, &scene.view.Controls()).bottom <= combo.DebugGetPopupBounds().bottom)
+            ++visibleRows;
+        Require(visibleRows >= 6u, "the popup shows six rows");
+        size_t mostFading = 0u;
+        const WorkCounterScope sweep;
+        for (size_t row = 0u; row < 6u; ++row)
+        {
+            scene.PointAt(scene.RowPoint(5u - row));
+            mostFading = (std::max)(mostFading, combo.DebugGetFadingPopupHighlightCount());
+            scene.Frame();
+        }
+        uint64_t settleFrames = 0u;
+        for (; settleFrames < 60u && scene.view.Controls().DebugScheduleHoldsControlForTest(&combo); ++settleFrames)
+            scene.Frame();
+        const auto counted = sweep.Delta().frame;
+        std::cout << "    [W5.4] ComboBox popup highlight, a sweep of six rows in six frames: at most " << mostFading << " fading rows, " << (6u + settleFrames)
+                  << " frames, " << counted.pixelsPainted << " pixels, " << counted.paintRegionFull << " whole frame(s)\n";
+        Require(mostFading >= 3u && mostFading <= 4u, "a sweep leaves no more fading rows than the block's four slots");
+        Require(combo.DebugGetFadingPopupHighlightCount() == 0u && ! scene.view.Controls().DebugScheduleHoldsControlForTest(&combo),
+                "the sweep ends with every row at rest and nothing scheduled");
+    }
+
+    // A held Down key over 20 rows (the keyboard's repeat, about 30 a second: a key every other frame at 60 Hz). Each key moves
+    // the selection, which repaints the box and its popup as before; the highlight fades from row to row.
+    {
+        scene.PointAt(D2D1::Point2F(300.0f, 230.0f)); // the pointer off the popup: the keys alone highlight
+        scene.Settle();
+        size_t mostFading = 0u;
+        const WorkCounterScope held;
+        const uint64_t layoutsBefore  = DxUi::Detail::Work().popups.comboBoxPopupLayouts;
+        const uint64_t rowsReadBefore = DxUi::Detail::Work().popups.comboBoxPopupRowsRead;
+        for (int key = 0; key < 20; ++key)
+        {
+            static_cast<void>(scene.view.DispatchKey(VK_DOWN, true));
+            mostFading = (std::max)(mostFading, combo.DebugGetFadingPopupHighlightCount());
+            scene.Frame();
+            scene.Frame();
+        }
+        Require(combo.GetSelectedIndex() == std::optional<size_t>(20u), "twenty Down keys move the selection twenty rows");
+        uint64_t settleFrames = 0u;
+        for (; settleFrames < 60u && scene.view.Controls().DebugScheduleHoldsControlForTest(&combo); ++settleFrames)
+            scene.Frame();
+        const auto counted = held.Delta().frame;
+        std::cout << "    [W5.4] ComboBox popup highlight, Down held over 20 rows (a key every other frame): at most " << mostFading << " fading rows, "
+                  << (40u + settleFrames) << " frames, " << counted.pixelsPainted << " pixels, " << counted.paintRegionFull << " whole frame(s), "
+                  << counted.tickCalls << " ticks, " << (DxUi::Detail::Work().popups.comboBoxPopupLayouts - layoutsBefore) << " popup placements, "
+                  << (DxUi::Detail::Work().popups.comboBoxPopupRowsRead - rowsReadBefore) << " popup rows read\n";
+        Require(mostFading >= 2u && mostFading <= 4u, "held keys leave no more fading rows than the block's four slots");
+        Require(combo.DebugGetFadingPopupHighlightCount() == 0u && ! scene.view.Controls().DebugScheduleHoldsControlForTest(&combo),
+                "the held keys end with every row at rest and nothing scheduled");
+    }
+    // Under a blurred popup material (Mica, MicaAlt, Acrylic) a row's repaint grows to what the pane's backdrop reads, up to the
+    // whole view: the highlight lands at once there, its change repaints as before and asks no frame.
+    for (const DxUi::OverlayMaterial material : {DxUi::OverlayMaterial::Mica, DxUi::OverlayMaterial::MicaAlt, DxUi::OverlayMaterial::Acrylic})
+    {
+        DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
+        theme.overlayMaterial    = material;
+        OpenComboBoxScene other(theme);
+        other.PointAt(other.RowPoint(0u));
+        other.Settle();
+        const WorkCounterScope blurred;
+        other.PointAt(other.RowPoint(1u));
+        const size_t fading = other.combo->DebugGetFadingPopupHighlightCount();
+        RequireSucceeded(other.view.Prepare(640u, 480u), "the change's paint");
+        const bool blurredScheduled = other.view.Controls().DebugScheduleHoldsControlForTest(other.combo);
+        std::cout << "    [W5.4] ComboBox popup highlight, overlay material " << static_cast<int>(material) << ": " << fading << " fading rows, "
+                  << (blurredScheduled ? "a frame asked" : "no frame asked") << ", the change's paint " << blurred.Delta().frame.pixelsPainted << " pixels\n";
+        Require(other.combo->DebugGetHoveredPopupIndex() == std::optional<size_t>(1u) && fading == 0u && ! blurredScheduled,
+                "under a blurred popup material the highlight lands at once and asks no frame");
+    }
+    const FrameVerifier::Totals verifiedAfter = FrameVerifier::Read();
+    std::cout << "    [W5.4] ComboBox popup highlight: " << (verifiedAfter.verified - verifiedBefore.verified) << " region frames verified\n";
+}
+
+// W5.4: where the popup's item highlight lands at once (no fade, nothing ticks for it): under reduced motion, in High Contrast
+// (two system colours), in rainbow mode, before the open popup's first paint, when the popup closes, when its items change, when
+// the box is disabled or hidden. A scroll of the list under a fade keeps the fade on its item, at the row the item moves to.
+void TestFrameScheduleEmbeddedComboBoxPopupHighlightLandings()
+{
+    const FrameVerifier::Scope verify;
+    const auto startFade = [](OpenComboBoxScene& scene)
+    {
+        scene.PointAt(scene.RowPoint(2u));
+        Require(scene.combo->DebugGetHoveredPopupIndex() == std::optional<size_t>(2u), "the pointer highlights the third row");
+    };
+    // The themes where it lands.
+    for (const int variant : {0, 1, 2})
+    {
+        DxUi::ThemePalette theme = MakeAnimatedTestThemePalette(false);
+        theme.reducedMotion      = variant == 0;
+        theme.highContrast       = variant == 1;
+        theme.rainbowMode        = variant == 2;
+        OpenComboBoxScene scene(theme);
+        startFade(scene);
+        const char* const name = variant == 0 ? "reduced motion" : (variant == 1 ? "High Contrast" : "rainbow mode");
+        std::cout << "    [W5.4] ComboBox popup highlight under " << name << ": " << scene.combo->DebugGetFadingPopupHighlightCount() << " fading rows\n";
+        Require(scene.combo->DebugGetFadingPopupHighlightCount() == 0u,
+                "the highlight lands at once under reduced motion, in High Contrast and in rainbow mode");
+        scene.Settle();
+    }
+    // A fade in flight, then each event.
+    for (const int event : {0, 1, 2, 3, 4, 5})
+    {
+        OpenComboBoxScene scene(MakeAnimatedTestThemePalette(false));
+        DxUi::ComboBox& combo = *scene.combo;
+        startFade(scene);
+        Require(combo.DebugGetFadingPopupHighlightCount() == 2u, "the highlight fades");
+        scene.Frame();
+        scene.Frame();
+        const char* name = "";
+        switch (event)
+        {
+            case 0:
+                name = "the popup closing";
+                static_cast<void>(scene.view.DispatchKey(VK_F4, true));
+                static_cast<void>(scene.view.DispatchKey(VK_F4, false));
+                Require(! combo.IsPopupOpen(), "F4 closes the popup");
+                break;
+            case 1:
+                name = "its items changing";
+                combo.SetItems({DxUi::ComboBox::Item{L"a", L"A"}, DxUi::ComboBox::Item{L"b", L"B"}, DxUi::ComboBox::Item{L"c", L"C"}});
+                break;
+            case 2:
+                name = "the box disabled";
+                combo.SetEnabled(false);
+                break;
+            case 3:
+                name = "the box hidden";
+                combo.SetVisible(false);
+                break;
+            case 4:
+            {
+                name                   = "the list scrolled";
+                const D2D1_POINT_2F at = scene.RowPoint(2u);
+                Require(combo.OnMouseWheel(scene.view.Controls(), at, -120.0f, 0u), "the wheel scrolls the open list");
+                break;
+            }
+            case 5:
+            {
+                // Reopened at once: the first paint of the new popup has not happened yet; a change then lands.
+                name = "a change before the reopened popup's first paint";
+                static_cast<void>(scene.view.DispatchKey(VK_F4, true));
+                static_cast<void>(scene.view.DispatchKey(VK_F4, false));
+                static_cast<void>(scene.view.DispatchKey(VK_F4, true));
+                static_cast<void>(scene.view.DispatchKey(VK_F4, false));
+                Require(combo.IsPopupOpen(), "F4 twice closes and opens the popup");
+                static_cast<void>(scene.view.DispatchKey(VK_DOWN, true));
+                break;
+            }
+            default: break;
+        }
+        const size_t fading = combo.DebugGetFadingPopupHighlightCount();
+        std::cout << "    [W5.4] ComboBox popup highlight after " << name << ": " << fading << " fading rows\n";
+        if (event == 4)
+        {
+            // The fade stays on its item, at the row the item shows on now; the frames verify each region against a whole paint.
+            Require(fading == 2u && combo.DebugGetPopupHighlightProgress(2u).has_value(), "a scroll keeps the fade on its item");
+        }
+        else
+        {
+            Require(fading == 0u, "the highlight lands at once");
+        }
+        if (event == 3)
+            combo.SetVisible(true);
+        if (event == 2)
+            combo.SetEnabled(true);
+        scene.Settle();
+        if (event == 4)
+        {
+            // An item the wheel scrolled out of the list asks no frame (W3.4) but one tick at its settle, which lands its highlight
+            // unseen (TestComboBoxListFadeOutOfViewLandsAndFreesItsBlock); closing the popup lands what still moves.
+            Require(! scene.view.Controls().DebugScheduleHoldsControlForTest(&combo), "a highlight out of view asks no frame");
+            static_cast<void>(scene.view.DispatchKey(VK_F4, true));
+            static_cast<void>(scene.view.DispatchKey(VK_F4, false));
+        }
+        Require(combo.DebugGetFadingPopupHighlightCount() == 0u, "nothing fades at rest");
+    }
 }
 
 // F4: requests made before Attach reach the dispatcher once the host has a window.

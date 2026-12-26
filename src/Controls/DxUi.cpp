@@ -1100,7 +1100,8 @@ void DrawPopupShadowPass(ID2D1DeviceContext& dc, const PopupShadowPass& pass, fl
 }
 
 // OverClearedSurface: both passes rendered once into a bitmap that starts at the target's device pixel (0,0), under the same
-// transform, so its pixels are those the passes leave on cleared transparent pixels; drawn back at (0,0) unscaled.
+// transform, so its pixels are those the passes leave on cleared transparent pixels; drawn back at (0,0) unscaled. A clip pushed
+// on the surface (a region rectangle's, W4.9) does not reach the bitmap's own target (TestPopupShadowBakedInARegionFrameIsWhole).
 [[nodiscard]] ID2D1Bitmap1* EnsurePopupShadowBitmap(ID2D1DeviceContext& dc, PopupSurfaceCache& cache, float yOffsetDip) noexcept
 {
     const D2D1_SIZE_U targetPx = dc.GetPixelSize();
@@ -1684,6 +1685,9 @@ void Control::SetBounds(const D2D1_RECT_F& bounds) noexcept
                     ++_host->_intrinsicArrangeBoundsRevision;
             }
         }
+#if defined(_DEBUG)
+        _paintFlags = static_cast<uint8_t>(_paintFlags | PaintExtentAccess::kBoundsChanged);
+#endif
         const bool hadArea = _bounds.right > _bounds.left && _bounds.bottom > _bounds.top;
         // W4.10: what the control painted at its old bounds leaves the view. Its own extent only: a panel's children keep
         // theirs. The new extent joins through RequestInvalidate below, and the panels above it extend again.
@@ -2494,7 +2498,7 @@ void Control::DeclareHitTestReported() noexcept
 // host cannot see, so it is reported only when its own constructor declares so. A new library control class is added here.
 bool Control::IsHitTestReported() const noexcept
 {
-    static const std::array<const std::type_info*, 35u> kLibraryTypes{
+    static const std::array<const std::type_info*, 36u> kLibraryTypes{
         &typeid(Panel),       &typeid(PageHost),      &typeid(CardPanel),       &typeid(Label),          &typeid(Separator),
         &typeid(Button),      &typeid(Toggle),        &typeid(Checkbox),        &typeid(RadioButton),    &typeid(RadioButtons),
         &typeid(ProgressBar), &typeid(PageIndicator), &typeid(ThroughputGraph), &typeid(Slider),         &typeid(Toolbar),
@@ -2502,6 +2506,7 @@ bool Control::IsHitTestReported() const noexcept
         &typeid(ComboBox),    &typeid(TagPicker),     &typeid(StatusStrip),     &typeid(PopupLayer),     &typeid(StackPanel),
         &typeid(FormField),   &typeid(FormPanel),     &typeid(FlexPanel),       &typeid(ScrollPanel),    &typeid(TooltipLayer),
         &typeid(Tree),        &typeid(Grid),          &typeid(Splitter),        &typeid(NumericStepper), &typeid(ColorPicker),
+        &typeid(Expander),
     };
     const std::type_info& type = typeid(*this);
     return std::ranges::any_of(kLibraryTypes, [&type](const std::type_info* library) noexcept { return *library == type; }) || IsDeclaredHitType(type);
@@ -2529,7 +2534,7 @@ bool g_paintRegionsEnabled       = true;
 // The library's own classes, whose painted extent the library declares (the hit-test list: the same classes).
 [[nodiscard]] bool IsLibraryControlType(const std::type_info& type) noexcept
 {
-    static const std::array<const std::type_info*, 35u> kLibraryTypes{
+    static const std::array<const std::type_info*, 36u> kLibraryTypes{
         &typeid(Panel),       &typeid(PageHost),      &typeid(CardPanel),       &typeid(Label),          &typeid(Separator),
         &typeid(Button),      &typeid(Toggle),        &typeid(Checkbox),        &typeid(RadioButton),    &typeid(RadioButtons),
         &typeid(ProgressBar), &typeid(PageIndicator), &typeid(ThroughputGraph), &typeid(Slider),         &typeid(Toolbar),
@@ -2537,6 +2542,7 @@ bool g_paintRegionsEnabled       = true;
         &typeid(ComboBox),    &typeid(TagPicker),     &typeid(StatusStrip),     &typeid(PopupLayer),     &typeid(StackPanel),
         &typeid(FormField),   &typeid(FormPanel),     &typeid(FlexPanel),       &typeid(ScrollPanel),    &typeid(TooltipLayer),
         &typeid(Tree),        &typeid(Grid),          &typeid(Splitter),        &typeid(NumericStepper), &typeid(ColorPicker),
+        &typeid(Expander),
     };
     return std::ranges::any_of(kLibraryTypes, [&type](const std::type_info* library) noexcept { return *library == type; });
 }
@@ -2981,6 +2987,17 @@ bool PaintExtentAccess::LocalExtent(const ControlHost& host, const Control& cont
         else if (childOverlay)
             rect = UnionRect(rect, D2D1::RectF(childExtent.left, childExtent.top - offset, childExtent.right, childExtent.bottom - offset));
     }
+    // W5.5: the pictures of removed children extend the panel where they are drawn.
+    if (glide && ! unbounded && kind != PaintKind::ScrollPanel) [[unlikely]]
+    {
+        for (const Control::SideState::LayoutGlide::Picture& picture : glide->pictures)
+        {
+            D2D1_RECT_F drawn{};
+            float opacity = 0.0f;
+            if (glide->PictureVisual(picture, panel._bounds, glide->shownUs, drawn, opacity))
+                rect = UnionRect(rect, drawn);
+        }
+    }
     cached.rect      = rect;
     cached.unbounded = unbounded;
     cached.overlay   = overlay;
@@ -3362,7 +3379,8 @@ void PaintExtentAccess::ScrollMoved(const ScrollPanel& panel, float previousOffs
     }
     if (! overlay)
         return;
-    for (const float offset : {previousOffset, Detail::ScrollFeelAccess::DrawnScrollOffset(panel)})
+    // Where the overlay content was drawn and is drawn: the drawn offsets (W5.13: whole device pixels), not the logical ones.
+    for (const float offset : {Detail::ScrollFeelAccess::DrawnScrollOffsetAt(panel, previousOffset), Detail::ScrollFeelAccess::DrawnScrollOffset(panel)})
     {
         D2D1_RECT_F rect = D2D1::RectF(content.left, content.top - offset, content.right, content.bottom - offset);
         if (! MapToView(*host, panel._parent, true, rect))
@@ -3873,6 +3891,446 @@ void PaintExtentAccess::SetClip(ControlHost& host, const D2D1_RECT_F& clipDip) n
     SurfaceBackdropAccess::BeginPass(host);
 }
 
+#if defined(_DEBUG)
+// ---- A control that paints outside its bounds, said to the developer (Debug builds only) --------------------------------
+namespace
+{
+thread_local const PaintExtentAccess::PaintingScope* t_paintingScope = nullptr; // the innermost one on this thread
+
+// The only place that knows where a report goes. It runs on the UI thread, inside the frame's paint, once the control's own
+// painting scope has put the host's state back: a sink finds the host as it is between two controls, and nothing is read
+// after it. `drawn`: what the control drew, in its parent's coordinates as its bounds are; `world`: the transform it painted
+// under, to the view's DIPs, null for a paint on another context than the frame's; `text`: the whole message.
+void DeliverPaintOutsideReport(
+    ControlHost& host, const Control& control, const D2D1_RECT_F& drawn, const D2D1_MATRIX_3X2_F* world, const std::wstring& text) noexcept
+{
+    PaintExtentAccess::NotePaintMark(host, control, &drawn, world, true);
+    Debug::Warning(L"{}", text);
+    OutputDebugStringW(text.c_str());
+    OutputDebugStringW(L"\n");
+}
+
+[[nodiscard]] std::wstring ClassName(const Control& control)
+{
+    std::string_view name = typeid(control).name();
+    if (name.starts_with("class "))
+        name.remove_prefix(6u);
+    else if (name.starts_with("struct "))
+        name.remove_prefix(7u);
+    return std::wstring(name.begin(), name.end());
+}
+
+// The control's class, the name a user or a test knows it by, and where it is in the tree.
+[[nodiscard]] std::wstring DescribeControl(const Control& control)
+{
+    std::wstring_view name = control.GetAccessibleName();
+    if (name.empty())
+    {
+        if (const auto* const button = dynamic_cast<const Button*>(&control))
+            name = button->GetText();
+        else if (const auto* const label = dynamic_cast<const Label*>(&control))
+            name = label->GetText();
+    }
+    std::wstring text = ClassName(control);
+    if (! name.empty())
+    {
+        constexpr size_t kLongest = 60u;
+        std::wstring shown(name.substr(0u, kLongest));
+        std::ranges::replace_if(shown, [](wchar_t unit) noexcept { return unit < L' '; }, L' ');
+        text += std::format(L" \"{}{}\"", shown, name.size() > kLongest ? L"..." : L"");
+    }
+    if (const std::wstring_view id = control.GetAccessibleAutomationId(); ! id.empty())
+        text += std::format(L" (automation id {})", id);
+    const Control* child = &control;
+    for (const Control* parent = PaintExtentAccess::ParentOf(control); parent; child = parent, parent = PaintExtentAccess::ParentOf(*parent))
+    {
+        text += L", ";
+        if (const auto* const panel = dynamic_cast<const Panel*>(parent))
+        {
+            const auto& children = panel->GetChildren();
+            for (size_t index = 0u; index < children.size(); ++index)
+                if (children[index].get() == child)
+                    text += std::format(L"child {} ", index);
+        }
+        text += L"of " + ClassName(*parent);
+    }
+    return text;
+}
+
+// `limit`: the bounds plus the reach the library allows the control; `repaintsView`: a change of the control repaints the whole view.
+[[nodiscard]] std::wstring PaintOutsideText(const Control& control, const D2D1_RECT_F& limit, const D2D1_RECT_F& drawn, bool textOutside, bool repaintsView)
+{
+    const D2D1_RECT_F bounds = control.GetBounds();
+    const auto dip           = [](float value) { return std::format(L"{}", std::round(value * 10.0f) / 10.0f + 0.0f); };
+    std::wstring past;
+    const auto side = [&](float distance, const wchar_t* where)
+    {
+        if (distance >= 0.05f)
+            past += std::format(L"{}{} DIP {}", past.empty() ? L"" : L", ", dip(distance), where);
+    };
+    side(bounds.left - drawn.left, L"on the left");
+    side(bounds.top - drawn.top, L"above");
+    side(drawn.right - bounds.right, L"on the right");
+    side(drawn.bottom - bounds.bottom, L"below");
+    const std::wstring reach[]{dip(bounds.left - limit.left), dip(bounds.top - limit.top), dip(limit.right - bounds.right), dip(limit.bottom - bounds.bottom)};
+    const std::wstring margin = reach[0] == reach[1] && reach[0] == reach[2] && reach[0] == reach[3]
+                                    ? std::format(L"{} DIP around them", reach[0])
+                                    : std::format(L"{} DIP on the left, {} above, {} on the right and {} below", reach[0], reach[1], reach[2], reach[3]);
+    // The box around the bounds and what was drawn: at least the box itself, and enough for parts placed from an edge.
+    const float width  = std::ceil((std::max)(bounds.right, drawn.right) - (std::min)(bounds.left, drawn.left));
+    const float height = std::ceil((std::max)(bounds.bottom, drawn.bottom) - (std::min)(bounds.top, drawn.top));
+    return std::format(L"DxUi: a control paints outside its bounds.\n"
+                       L"Control: {}.\n"
+                       L"Its bounds: left {}, top {}, {} x {} DIP. The library allows it {}.\n"
+                       L"It drew: left {}, top {}, {} x {} DIP, which goes past its bounds by {}.{}\n"
+                       L"Why it matters: it paints over its neighbours, and {}.\n"
+                       L"To fix it: give it at least {} x {} DIP, or let its panel measure it, or hide it with SetVisible(false) where the layout "
+                       L"leaves it no room.\n"
+                       L"Debug builds only. This is said once, until the control is given other bounds and paints inside them.",
+                       DescribeControl(control),
+                       dip(bounds.left),
+                       dip(bounds.top),
+                       dip(bounds.right - bounds.left),
+                       dip(bounds.bottom - bounds.top),
+                       margin,
+                       dip(drawn.left),
+                       dip(drawn.top),
+                       dip(drawn.right - drawn.left),
+                       dip(drawn.bottom - drawn.top),
+                       past,
+                       textOutside ? L" Its text goes outside too." : L"",
+                       repaintsView ? L"every change of it repaints the whole view, which is slow"
+                                    : L"the part outside is not repainted when it changes, moves or goes",
+                       width,
+                       height);
+}
+
+[[nodiscard]] D2D1_RECT_F CutTo(const D2D1_RECT_F& rect, const D2D1_RECT_F& clip) noexcept
+{
+    return D2D1::RectF(
+        (std::max)(rect.left, clip.left), (std::max)(rect.top, clip.top), (std::min)(rect.right, clip.right), (std::min)(rect.bottom, clip.bottom));
+}
+} // namespace
+
+void PaintExtentAccess::NoteShape(ControlHost& host, D2D1_RECT_F boxDip) noexcept
+{
+    const PaintingScope* const painting = t_paintingScope;
+    ID2D1DeviceContext* const dc        = host.GetDeviceContext();
+    if (! painting || &painting->host != &host || ! host._paintingLimitBounded || ! dc || painting->shapes.context != dc || ! IsFiniteExtent(boxDip))
+        return;
+    PaintingScope::Shapes& shapes = painting->shapes;
+    // Drawn into another target (a mask, a snapshot): where it ends up is not known here.
+    wil::com_ptr_nothrow<ID2D1Image> target;
+    dc->GetTarget(target.put());
+    if (target.get() != shapes.target)
+        return;
+    D2D1_MATRIX_3X2_F now{};
+    dc->GetTransform(&now);
+    now = DipWorld(host, now);
+    if (std::memcmp(&now, &shapes.world, sizeof(now)) != 0)
+    {
+        // The control's Paint set a transform of its own: through it to the view, then back to the control's coordinates.
+        D2D1::Matrix3x2F back = *D2D1::Matrix3x2F::ReinterpretBaseType(&shapes.world);
+        if (! back.Invert())
+            return;
+        boxDip = TransformBox(*D2D1::Matrix3x2F::ReinterpretBaseType(&now) * back, boxDip);
+    }
+    boxDip = CutTo(boxDip, shapes.clip);
+    if (IsEmptyExtent(boxDip))
+        return;
+    shapes.drawn = shapes.any ? UnionRect(shapes.drawn, boxDip) : boxDip;
+    shapes.any   = true;
+}
+
+PaintExtentAccess::ShapeClipScope::ShapeClipScope(const ControlHost& host, const D2D1_RECT_F& rectDip) noexcept
+{
+    if (! t_paintingScope || &t_paintingScope->host != &host)
+        return;
+    _painting              = t_paintingScope;
+    _outer                 = _painting->shapes.clip;
+    _painting->shapes.clip = CutTo(_outer, rectDip);
+}
+
+PaintExtentAccess::ShapeClipScope::~ShapeClipScope()
+{
+    if (_painting)
+        _painting->shapes.clip = _outer;
+}
+
+// The marks of one host. A place is what the last frame drew, or draws now: a change of one makes the frame whole. An entry stays
+// while its control does, inside its bounds too (a control outside only while hovered builds its label once): a mark is shown for
+// an entry outside whose control is seen, 16 at most, and the others outside wait for a place.
+struct ControlHost::PaintMarks final
+{
+    static constexpr size_t kMost = 16u; // shown
+    static constexpr size_t kHeld = 32u; // entries, so that some are not shown when the list is full
+    struct Mark final
+    {
+        const Control* control = nullptr;
+        std::weak_ptr<int> lifetime;
+        D2D1_RECT_F drawn{};
+        std::optional<D2D1_MATRIX_3X2_F> world; // of its last paint on the frame's own context (not a page's picture or a layer)
+        std::wstring label;
+        wil::com_ptr_nothrow<IDWriteTextLayout> layout; // of the label, made when it is first drawn
+        bool outside = false;                           // the control's last paint was outside its bounds
+        bool shown   = false;
+        D2D1_RECT_F place{};
+    };
+    std::vector<Mark> marks;
+    bool on      = false; // the switch, as this frame's start read it
+    bool changed = false;
+};
+
+void ControlHost::PaintMarksDeleter::operator()(PaintMarks* marks) const noexcept
+{
+    delete marks;
+}
+
+bool PaintExtentAccess::PaintMarkPlace(const ControlHost& host, const Control& control, const D2D1_MATRIX_3X2_F* world, D2D1_RECT_F& rect) noexcept
+{
+    if (control._host != &host)
+        return false;
+    for (const Control* at = &control; at; at = at->_parent)
+    {
+        if (! at->_visible || (RenderEffectsAccess::Has(*at) && RenderEffectsAccess::Current(*at).opacity <= 0.0f))
+            return false;
+        // The pages of a PageHost in transition are drawn moved, scaled or as pictures: no place until the landing.
+        if (const auto* const pages = at != &control && Kind(*at) == PaintKind::PageHost ? dynamic_cast<const PageHost*>(at) : nullptr;
+            pages && pages->HasActiveTransition())
+            return false;
+    }
+    D2D1_RECT_F mapped = rect;
+    RenderEffectsAccess::ApplyGeometry(control, false, mapped);
+    if (! MapToView(host, control._parent, false, mapped, true))
+    {
+        if (! world)
+            return false;
+        mapped = CutTo(TransformBox(*world, rect), host.GetClientBoundsDip());
+    }
+    rect = mapped;
+    return ! IsEmptyExtent(rect);
+}
+
+namespace
+{
+template <typename Marks> [[nodiscard]] size_t ShownMarks(const Marks& held) noexcept
+{
+    return static_cast<size_t>(std::ranges::count(held.marks, true, &Marks::Mark::shown));
+}
+
+// Places `mark` where its control is now, when there is a place for it, and notes whether what is shown changed.
+template <typename Marks> void PlaceMark(const ControlHost& host, Marks& held, typename Marks::Mark& mark) noexcept
+{
+    D2D1_RECT_F place = UnionRect(mark.control->GetBounds(), mark.drawn);
+    const bool shown  = held.on && mark.outside && (mark.shown || ShownMarks(held) < Marks::kMost) &&
+                        PaintExtentAccess::PaintMarkPlace(host, *mark.control, mark.world ? &*mark.world : nullptr, place);
+    const bool moved  = shown && std::memcmp(&place, &mark.place, sizeof(place)) != 0;
+    if (moved)
+        mark.place = place;
+    if (std::exchange(mark.shown, shown) != shown || moved)
+        held.changed = true;
+}
+
+// Gives the places left to the entries that wait for one.
+template <typename Marks> void PlaceWaitingMarks(const ControlHost& host, Marks& held) noexcept
+{
+    for (typename Marks::Mark& mark : held.marks)
+        if (! mark.shown && ! mark.lifetime.expired())
+            PlaceMark(host, held, mark);
+}
+} // namespace
+
+void PaintExtentAccess::NotePaintMark(ControlHost& host, const Control& control, const D2D1_RECT_F* drawn, const D2D1_MATRIX_3X2_F* world, bool told) noexcept
+{
+    if (! host._paintMarks)
+    {
+        if (! drawn)
+            return;
+        host._paintMarks.reset(new ControlHost::PaintMarks());
+        host._paintMarks->on = Diagnostics::paintBoundsMark.load(std::memory_order_relaxed);
+        host._paintMarks->marks.reserve(ControlHost::PaintMarks::kHeld);
+    }
+    ControlHost::PaintMarks& held = *host._paintMarks;
+    auto mark                     = std::ranges::find(held.marks, &control, &ControlHost::PaintMarks::Mark::control);
+    if (! drawn)
+    {
+        if (mark == held.marks.end() || ! mark->outside)
+            return;
+        mark->outside = false;
+        PlaceMark(host, held, *mark);
+        PlaceWaitingMarks(host, held);
+        return;
+    }
+    const bool known = mark != held.marks.end() && ! mark->lifetime.expired();
+    if (! known || told)
+    {
+        if (mark == held.marks.end() && held.marks.size() >= ControlHost::PaintMarks::kHeld)
+        {
+            // Full: the entry of a control that is gone or inside its bounds goes first, then one of a control that is not seen. With
+            // none of them, the control is reported as text only until one goes.
+            const auto gone = [](const ControlHost::PaintMarks::Mark& entry) noexcept { return entry.lifetime.expired() || ! entry.outside; };
+            auto leaving    = std::ranges::find_if(held.marks, gone);
+            if (leaving == held.marks.end())
+                leaving = std::ranges::find_if(held.marks,
+                                               [&host](const ControlHost::PaintMarks::Mark& entry) noexcept
+                {
+                    D2D1_RECT_F place = UnionRect(entry.control->GetBounds(), entry.drawn);
+                    return ! PaintMarkPlace(host, *entry.control, entry.world ? &*entry.world : nullptr, place);
+                });
+            if (leaving == held.marks.end())
+                return;
+            held.changed = held.changed || leaving->shown;
+            held.marks.erase(leaving);
+            mark = held.marks.end();
+        }
+        const D2D1_RECT_F bounds = control._bounds;
+        const auto dip           = [](float value) { return std::format(L"{}", std::round(value * 10.0f) / 10.0f + 0.0f); };
+        ControlHost::PaintMarks::Mark made;
+        made.control  = &control;
+        made.lifetime = control._lifetimeToken;
+        if (known) // told again: the label's numbers follow, the mark stays where it is
+        {
+            made.world = mark->world;
+            made.shown = mark->shown;
+            made.place = mark->place;
+        }
+        // What a narrow view cuts is its end.
+        made.label = std::format(L"{}: bounds {} x {}, draws {} x {} (paints outside its bounds; see the debugger output)",
+                                 ClassName(control),
+                                 dip(bounds.right - bounds.left),
+                                 dip(bounds.bottom - bounds.top),
+                                 dip(drawn->right - drawn->left),
+                                 dip(drawn->bottom - drawn->top));
+        if (mark == held.marks.end())
+            mark = held.marks.insert(mark, std::move(made));
+        else
+            *mark = std::move(made);
+    }
+    mark->outside = true;
+    mark->drawn   = *drawn;
+    if (world)
+        mark->world = *world;
+    if (known && told && mark->shown)
+        held.changed = true; // its label
+    PlaceMark(host, held, *mark);
+}
+
+void PaintExtentAccess::RefreshPaintMarks(ControlHost& host) noexcept
+{
+    host._paintFrameContext = host.GetDeviceContext();
+    if (! host._paintMarks)
+        return;
+    ControlHost::PaintMarks& held = *host._paintMarks;
+    held.on                       = Diagnostics::paintBoundsMark.load(std::memory_order_relaxed);
+    for (auto mark = held.marks.begin(); mark != held.marks.end();)
+    {
+        if (mark->lifetime.expired() || mark->control->_host != &host)
+        {
+            held.changed = held.changed || mark->shown;
+            mark         = held.marks.erase(mark);
+            continue;
+        }
+        ++mark;
+    }
+    // The ones shown first: a place one of them leaves goes to one that waits.
+    for (ControlHost::PaintMarks::Mark& mark : held.marks)
+        if (mark.shown)
+            PlaceMark(host, held, mark);
+    PlaceWaitingMarks(host, held);
+    if (held.changed)
+        MarkFull(host);
+}
+
+bool PaintExtentAccess::PaintMarksChanged(const ControlHost& host) noexcept
+{
+    return host._paintMarks && host._paintMarks->changed;
+}
+
+void PaintExtentAccess::PaintMarksShown(ControlHost& host) noexcept
+{
+    if (host._paintMarks)
+        host._paintMarks->changed = false;
+}
+
+size_t PaintExtentAccess::PaintMarkCount(const ControlHost& host) noexcept
+{
+    return host._paintMarks ? ShownMarks(*host._paintMarks) : 0u;
+}
+
+std::wstring_view PaintExtentAccess::PaintMarkLabel(const ControlHost& host, const Control& control) noexcept
+{
+    if (host._paintMarks)
+        for (const ControlHost::PaintMarks::Mark& mark : host._paintMarks->marks)
+            if (mark.control == &control && mark.shown)
+                return mark.label;
+    return {};
+}
+
+void PaintExtentAccess::DrawPaintMarks(ControlHost& host) noexcept
+{
+    ID2D1DeviceContext* const dc = host.GetDeviceContext();
+    if (! host._paintMarks || ! dc || ! host.GetWriteFactory())
+        return;
+    // One pair of colours in every theme, 6.7 to 1 between them, and at least 3 to 1 between the outline and a light or a dark page.
+    const D2D1_COLOR_F markColor = D2D1::ColorF(1.0f, 0.0f, 1.0f);
+    const D2D1_COLOR_F textColor = D2D1::ColorF(0.0f, 0.0f, 0.0f);
+    constexpr float kLeastDip    = 12.0f;
+    constexpr float kStrokeDip   = 2.0f;
+    constexpr float kPaddingDip  = 4.0f;
+    const D2D1_RECT_F view       = host.GetClientBoundsDip();
+    for (ControlHost::PaintMarks::Mark& mark : host._paintMarks->marks)
+    {
+        if (! mark.shown)
+            continue;
+        ID2D1SolidColorBrush* const brush = host.GetSolidBrush(markColor);
+        if (! brush)
+            return;
+        const float growX         = (std::max)(0.0f, kLeastDip - (mark.place.right - mark.place.left)) * 0.5f;
+        const float growY         = (std::max)(0.0f, kLeastDip - (mark.place.bottom - mark.place.top)) * 0.5f;
+        const D2D1_RECT_F outline = InflateRect(mark.place, growX + kStrokeDip * 0.5f, growY + kStrokeDip * 0.5f);
+        dc->DrawRectangle(outline, brush, kStrokeDip);
+        if (! mark.layout)
+        {
+            wil::com_ptr_nothrow<IDWriteTextFormat> format;
+            if (FAILED(CountedCreateTextFormat(host.GetWriteFactory(),
+                                               L"Segoe UI",
+                                               nullptr,
+                                               DWRITE_FONT_WEIGHT_NORMAL,
+                                               DWRITE_FONT_STYLE_NORMAL,
+                                               DWRITE_FONT_STRETCH_NORMAL,
+                                               12.0f,
+                                               L"en-us",
+                                               format.put())) ||
+                FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
+                FAILED(CountedCreateTextLayout(
+                    host.GetWriteFactory(), mark.label.data(), static_cast<UINT32>(mark.label.size()), format.get(), 0.0f, 0.0f, mark.layout.put())))
+            {
+                mark.layout.reset();
+                continue;
+            }
+        }
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(mark.layout->GetMetrics(&metrics)))
+            continue;
+        // One line under the outline, above it where there is no room below, and inside the view.
+        const float width     = (std::min)(std::ceil(metrics.width) + 2.0f * kPaddingDip, view.right);
+        const float height    = std::ceil(metrics.height) + 2.0f;
+        const float below     = outline.bottom + kStrokeDip * 0.5f;
+        const float above     = outline.top - kStrokeDip * 0.5f - height;
+        const float left      = (std::max)(0.0f, (std::min)(outline.left - kStrokeDip * 0.5f, view.right - width));
+        const float top       = below + height <= view.bottom ? below : above >= 0.0f ? above : (std::max)(0.0f, view.bottom - height);
+        const D2D1_RECT_F box = D2D1::RectF(left, top, left + width, top + height);
+        dc->FillRectangle(box, brush);
+        if (ID2D1SolidColorBrush* const ink = host.GetSolidBrush(textColor))
+        {
+            dc->PushAxisAlignedClip(box, D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->DrawTextLayout(D2D1::Point2F(left + kPaddingDip, top + 1.0f), mark.layout.get(), ink);
+            dc->PopAxisAlignedClip();
+        }
+    }
+}
+#endif
+
 PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const Control& control) noexcept : PaintingScope(paintingHost, control, nullptr)
 {
 }
@@ -3886,6 +4344,9 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
       outerBounded(paintingHost._paintingLimitBounded),
       outerEscaped(paintingHost._paintingInkEscaped)
 {
+#if defined(_DEBUG)
+    shapes.outer = std::exchange(t_paintingScope, this);
+#endif
     // W5.3: the control's render effects first, so everything below reads the world transform it paints under. W5.5: under a
     // panel's layout glide, composed with the glide (the same push: a child that only translates is painted at device scale).
     if (glide) [[unlikely]]
@@ -3935,6 +4396,21 @@ PaintExtentAccess::PaintingScope::PaintingScope(ControlHost& paintingHost, const
     control._paintFlags        = static_cast<uint8_t>(control._paintFlags & ~kInkEscaped);
     host._paintingLimitBounded = (control._paintFlags & kClipsText) == 0u && OwnExtent(host, control, host._paintingLimitDip);
     control._paintFlags        = static_cast<uint8_t>(control._paintFlags | (wasEscaped ? kInkEscaped : 0u));
+#if defined(_DEBUG)
+    if (ID2D1DeviceContext* const dc = host.GetDeviceContext(); dc && host._paintingLimitBounded)
+    {
+        wil::com_ptr_nothrow<ID2D1Image> target;
+        dc->GetTarget(target.put());
+        shapes.context = dc;
+        shapes.target  = target.get();
+        dc->GetTransform(&shapes.world);
+        shapes.world = DipWorld(host, shapes.world);
+        shapes.clip  = D2D1::InfiniteRect();
+        if (RenderEffectsAccess::Has(control))
+            if (const RenderEffectsAccess::Sample sample = RenderEffectsAccess::Current(control); sample.clip)
+                shapes.clip = sample.clipRect.rect;
+    }
+#endif
 }
 
 PaintExtentAccess::PaintingScope::~PaintingScope()
@@ -3956,6 +4432,38 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
             }
         }
     }
+#if defined(_DEBUG)
+    t_paintingScope           = shapes.outer;
+    bool tellShapesOutside    = false;
+    bool shapesNoted          = false;
+    bool shapesOutside        = false;
+    const bool textOutside    = host._paintingInkEscaped;
+    const D2D1_RECT_F allowed = host._paintingLimitDip;
+    // The frame verifier's reference paint reports nothing and clears nothing: it is no paint of the application.
+    if (control && host._paintingLimitBounded && ! lifetime.expired() && ! Detail::VerifierPaintDropsRequests())
+    {
+        // Outside: beyond the device pixels a region frame repaints for the control, its limit snapped outward in the view (a
+        // border or a ring on whole device pixels may pass the limit by a part of a pixel).
+        bool outside = false;
+        if (shapes.any)
+        {
+            constexpr float kRounding = 1.0f / 64.0f;
+            const float scale         = PixelScale(host);
+            const D2D1_RECT_F held    = TransformBox(shapes.world, allowed);
+            const D2D1_RECT_F drawn   = TransformBox(shapes.world, shapes.drawn);
+            outside = drawn.left * scale < std::floor(held.left * scale) - kRounding || drawn.top * scale < std::floor(held.top * scale) - kRounding ||
+                      drawn.right * scale > std::ceil(held.right * scale) + kRounding || drawn.bottom * scale > std::ceil(held.bottom * scale) + kRounding;
+        }
+        shapesNoted       = true;
+        shapesOutside     = outside;
+        tellShapesOutside = outside && (control->_paintFlags & kShapesOutside) == 0u;
+        // Told once for its bounds: again only after a paint inside other bounds than those it was told of.
+        if (tellShapesOutside)
+            control->_paintFlags = static_cast<uint8_t>((control->_paintFlags | kShapesOutside) & ~kBoundsChanged);
+        else if (! outside && (control->_paintFlags & kBoundsChanged) != 0u)
+            control->_paintFlags = static_cast<uint8_t>(control->_paintFlags & ~kShapesOutside);
+    }
+#endif
     if (clipSuspended)
         host._paintClipBounded = outerClipBounded;
     host._paintingControl      = outerControl;
@@ -3964,6 +4472,24 @@ PaintExtentAccess::PaintingScope::~PaintingScope()
     host._paintingLimitBounded = outerBounded;
     host._paintingInkEscaped   = outerEscaped;
     RenderEffectsAccess::Pop(host, effects);
+#if defined(_DEBUG)
+    // Another context (a page's picture, a compositor layer) has an origin of its own: its transform says nothing of the view.
+    const D2D1_MATRIX_3X2_F* const world = shapes.context == host._paintFrameContext ? &shapes.world : nullptr;
+    if (tellShapesOutside) [[unlikely]]
+    {
+        // As Debug::Write: an unexpected formatting exception keeps the original throw for the fatal report.
+        const Failure::Scope failureScope;
+        // As Invalidate asks: no extent (its text escaped, or a panel above it declares none) repaints the whole view.
+        D2D1_RECT_F extent{};
+        const bool repaintsView = ! ViewExtent(host, *control, true, extent);
+        DeliverPaintOutsideReport(host, *control, shapes.drawn, world, PaintOutsideText(*control, allowed, shapes.drawn, textOutside, repaintsView));
+    }
+    else if (shapesNoted && host._paintMarks)
+    {
+        const Failure::Scope failureScope; // as above: a control that had no entry gets one here
+        NotePaintMark(host, *control, shapesOutside ? &shapes.drawn : nullptr, world, false);
+    }
+#endif
 }
 
 PaintExtentAccess::OverlayScope::OverlayScope(ControlHost& overlayHost, const Control& control) noexcept : OverlayScope(overlayHost, control, nullptr)
@@ -4189,6 +4715,8 @@ void RenderEffectsAccess::Push(ControlHost& host, const Control& control, bool o
 {
     if (! host.GetDeviceContext() || ! Has(control))
         return;
+    if (const Control::RenderEffects& effects = *control._sideState->effects; ! overlay)
+        Detail::NoteMotionOffsetPaint(! effects.transform.IsAtRest() || (effects.hasClip && ! effects.clip.IsAtRest()));
     PushSample(host, control, Current(control), overlay, pushed);
 }
 
@@ -4474,8 +5002,157 @@ PaintExtentAccess::VerificationScope::~VerificationScope()
 }
 #endif
 
+namespace
+{
+// An attach that is running (Control::ReparentWithPreviousInheritance), innermost first. The control being attached is not yet
+// among its parent's children, so it outlives a parent that application code destroys inside the attach. ~Control then clears
+// the control's parent, at any depth of the attached subtree's walk: whatever reads the ancestors next ends at the control.
+struct RunningAttach final
+{
+    Control* child        = nullptr;
+    const Control* parent = nullptr;
+    RunningAttach* outer  = nullptr;
+};
+thread_local RunningAttach* t_runningAttach = nullptr;
+
+// `host` is being destroyed: `control`, or the children of `container`, leave it if they are on it. A PropagateHost override that keeps
+// this call from the library would leave them naming a freed host: the library then takes them off itself, at any depth.
+void TakeOffHost(Control& control, ControlHost& host) noexcept;
+void TakeChildrenOffHost(Control& container, ControlHost& host) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(container);
+    // A panel's own children: a collapsed Expander's content is no logical child. A PageHost ends its transition as it leaves (it
+    // is final: no override keeps the call from it), so its page is all it holds.
+    Panel* const panel = dynamic_cast<Panel*>(&container);
+    for (size_t index = 0u; ! lifetime.expired() && index < (panel ? panel->GetChildren().size() : container.GetLogicalChildCount()); ++index)
+    {
+        Control* const child = panel ? panel->GetChildren()[index].get() : container.GetLogicalChild(index);
+        if (! child)
+            continue;
+        if (AssignAccess::Host(*child))
+            TakeOffHost(*child, host);
+        else
+            TakeChildrenOffHost(*child, host); // it has left: a control below it may have kept the call
+    }
+}
+// The call itself has been made: `control` leaves the host past an override that kept it, and so does whatever is below `control`.
+void TakeOffHostPastOverrides(Control& control, ControlHost& host) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
+    if (AssignAccess::Host(control) == &host) [[unlikely]]
+        ControlModelQueryAccess::LeaveHostPastOverrides(control);
+    if (! lifetime.expired())
+        TakeChildrenOffHost(control, host);
+}
+void TakeOffHost(Control& control, ControlHost& host) noexcept
+{
+    if (AssignAccess::Host(control) != &host)
+        return;
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
+    ControlModelQueryAccess::ChildPropagateHost(control, nullptr);
+    if (! lifetime.expired())
+        TakeOffHostPastOverrides(control, host);
+}
+// `control` leaves whatever host it is on for none, also where its override answers "no host" by staying there or going to another.
+void TakeOffEveryHost(Control& control) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(control);
+    if (ControlHost* const host = AssignAccess::Host(control))
+        TakeOffHost(control, *host);
+    if (lifetime.expired())
+        return;
+    if (ControlHost* const host = AssignAccess::Host(control))
+        TakeOffHostPastOverrides(control, *host);
+}
+// Whatever is below `container` and on a host that its own container is not on leaves it: an override kept it from following.
+void TakeStraysOffTheirHosts(Control& container) noexcept
+{
+    const std::weak_ptr<int> lifetime = GetControlLifetimeToken(container);
+    Panel* const panel                = dynamic_cast<Panel*>(&container); // its own children, as in TakeChildrenOffHost
+    for (size_t index = 0u; ! lifetime.expired() && index < (panel ? panel->GetChildren().size() : container.GetLogicalChildCount()); ++index)
+    {
+        Control* const child = panel ? panel->GetChildren()[index].get() : container.GetLogicalChild(index);
+        if (! child)
+            continue;
+        const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
+        if (AssignAccess::Host(*child) && AssignAccess::Host(*child) != AssignAccess::Host(container))
+            TakeOffEveryHost(*child);
+        if (! childLifetime.expired())
+            TakeStraysOffTheirHosts(*child);
+    }
+}
+} // namespace
+
+void Detail::ReleaseHostChanges(ControlHost& host) noexcept
+{
+    // Releasing one runs application code too (a PropagateHost override): each record says itself whether its control still exists.
+    const auto release = [&host](Control& control) noexcept { TakeOffHost(control, host); };
+    for (RunningAttach* attach = t_runningAttach; attach; attach = attach->outer) [[unlikely]]
+        if (attach->child)
+            release(*attach->child);
+    for (HostChange* move = g_hostMoves; move; move = move->outer) [[unlikely]]
+    {
+        if (move->left != &host && move->joined != &host)
+            continue;
+        // A control that has reached the host it joins stays there when only the host it left goes: the rest of its join is done.
+        if (! move->arrived || move->joined == &host)
+            move->superseded = true;
+        if (! move->lifetime.expired())
+            release(*move->control);
+    }
+    for (PageInHand* held = g_pagesInHand; held; held = held->outer) [[unlikely]]
+        if (held->page && ! held->lifetime.expired())
+            release(*held->page);
+    for (HostChange* walk = g_hostWalks; walk; walk = walk->outer) [[unlikely]]
+    {
+        if (walk->held)
+        {
+            for (std::unique_ptr<Control>& child : *walk->held)
+            {
+                if (! child || (child.get() == walk->leaving && walk->leavingLifetime->expired()))
+                    continue;
+                const std::weak_ptr<int> childLifetime = GetControlLifetimeToken(*child);
+                // One that has left may hold a control that kept the call. The one that is leaving may be in its destructor: not walked.
+                if (child.get() == walk->leaving || AssignAccess::Host(*child))
+                    release(*child);
+                else
+                    TakeChildrenOffHost(*child, host);
+                if (childLifetime.expired())
+                    static_cast<void>(child.release());
+            }
+            continue;
+        }
+        if ((walk->left != &host && walk->joined != &host) || walk->lifetime.expired())
+            continue;
+        // Its children follow it to where the last change asked of it ends: the host a running one joins, or else where it stands.
+        // A walk to where it stands would supersede the running one, which is between two other places than `host`.
+        ControlHost* endsOn = AssignAccess::Host(*walk->control);
+        for (const HostChange* move = g_hostMoves; move; move = move->outer) [[unlikely]]
+        {
+            if (move->control != walk->control || move->lifetime.expired())
+                continue;
+            if (! move->arrived && ! move->superseded)
+                endsOn = move->joined;
+            break; // the innermost: every other one is over
+        }
+        ControlModelQueryAccess::ChildPropagateHost(*walk->control, endsOn == &host ? nullptr : endsOn);
+        if (! walk->lifetime.expired())
+            TakeOffHostPastOverrides(*walk->control, host); // nothing is left, unless an override kept that call from the library
+    }
+}
+
 Control::~Control()
 {
+    for (RunningAttach* attach = t_runningAttach; attach; attach = attach->outer) [[unlikely]]
+    {
+        if (attach->child == this)
+            attach->child = nullptr;
+        if (attach->parent != this)
+            continue;
+        attach->parent = nullptr;
+        if (attach->child && attach->child->_parent == this)
+            attach->child->_parent = nullptr;
+    }
     // Normally a control leaves its host (PropagateHost(nullptr)) before it is destroyed; one destroyed while attached must
     // not leave the host counting it, which would turn hit-result reuse off for the host's life.
     if (_host && (_hitTestReporting & kHitTestCounted) != 0u)
@@ -4931,6 +5608,11 @@ bool Control::AcceptsTextInputDuringPreparation() const noexcept
 
 void Control::PropagateHost(ControlHost* host) noexcept
 {
+    // The last change asked of a control wins: one that is running for it stops at its next question, also where the control is on
+    // `host` already because that change has not taken it off, or put it on the other, yet.
+    for (Detail::HostChange* running = Detail::g_hostMoves; running; running = running->outer) [[unlikely]]
+        if (running->control == this && (_host != host || ! running->arrived))
+            running->superseded = true;
     if (_host == host)
         return;
 
@@ -4938,17 +5620,40 @@ void Control::PropagateHost(ControlHost* host) noexcept
     _measureCache.reset();
     const std::weak_ptr<int> lifetime = GetLifetimeToken();
     ControlHost* const previousHost   = _host;
+    Detail::HostChange move(Detail::g_hostMoves, *this, lifetime, previousHost, host);
+    // Asked after each step that runs application code: whether the change ends there. The control may be gone, on another host, or
+    // to stay where it is; a host that is gone is not read again (ReleaseHostChanges).
+    std::optional<bool> caretEditable; // of the caret the departing host blinks for this control
+    const auto ended = [this, &lifetime, &move, &caretEditable, previousHost]() noexcept
+    {
+        if (lifetime.expired())
+            return true;
+        if (! move.superseded)
+            return false;
+        // It stays on the host it was leaving, which has forgotten its requests and its caret: the caret blinks again from now, unless
+        // the focus has gone to another field, whose caret it is. A rich title tooltip shown for it stays closed until the pointer next
+        // rests there.
+        if (! move.arrived && previousHost && _host == previousHost)
+        {
+            RequestVisualContentPreparation(false);
+            if (std::exchange(_tickRequestPending, false))
+                previousHost->RequestAnimationOnce(*this);
+            if (caretEditable && ! lifetime.expired() && _host == previousHost && HasFocus() && previousHost->_caretClock.ownerLifetime.expired())
+                previousHost->RestartCaret(*this, *caretEditable);
+        }
+        return true;
+    };
     if (previousHost)
     {
         // W5.7 re-review M-a: a scroller leaving its host ends its pan and lands any overscroll at once.
         Detail::ScrollFeelAccess::EndGesture(*this, *previousHost);
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
     }
     if (previousHost && _visualPreparationEnabled)
     {
         CancelVisualContentPreparation();
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
         _visualPreparationPending = true;
     }
@@ -4956,21 +5661,23 @@ void Control::PropagateHost(ControlHost* host) noexcept
     {
         // The departing host forgets this control's frame-schedule request before anything can call back; the host it
         // joins next ticks it once instead, so a transition in flight lands or resumes there.
+        if (previousHost->IsCaretOwner(*this))
+            caretEditable = previousHost->_caretClock.editable;
         if (previousHost->ForgetControl(*this))
             _tickRequestPending = true;
         previousHost->InvalidateRichTitleTooltip(this);
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
         ++previousHost->_interactionRevision;
         // A control leaving the host may be (or contain) the supplemental tooltip's target.
         if (previousHost->MarkTooltipTargetStale())
         {
             previousHost->OnTooltipScheduleChanged();
-            if (lifetime.expired() || _host != previousHost)
+            if (ended())
                 return;
         }
         previousHost->Invalidate();
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
     }
     if (host)
@@ -4980,11 +5687,11 @@ void Control::PropagateHost(ControlHost* host) noexcept
         if (host->MarkTooltipTargetStale())
         {
             host->OnTooltipScheduleChanged();
-            if (lifetime.expired() || _host != previousHost)
+            if (ended())
                 return;
         }
         host->Invalidate();
-        if (lifetime.expired() || _host != previousHost)
+        if (ended())
             return;
     }
     // A host reuses no hit result while it holds a control whose hit testing it cannot see.
@@ -5005,7 +5712,12 @@ void Control::PropagateHost(ControlHost* host) noexcept
         _paintKind = static_cast<uint8_t>(PaintKind::Unresolved);
     // W5.4: not yet painted on the host it joins, so a state set before its first paint there lands at once.
     _paintFlags = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kPainted);
-    _host       = host;
+#if defined(_DEBUG)
+    // Outside its bounds on the host it joins too, it is reported and marked there.
+    _paintFlags = static_cast<uint8_t>(_paintFlags & ~PaintExtentAccess::kShapesOutside);
+#endif
+    _host        = host;
+    move.arrived = true;
     // W6.3: a queued invalidation belonged to the previous host (the eager InvalidateMeasure below replaces it), and work
     // marked below this control is reached from its new ancestors.
     LayoutScopeAccess::Forget(*this);
@@ -5014,8 +5726,8 @@ void Control::PropagateHost(ControlHost* host) noexcept
         LayoutScopeAccess::ClearPending(*this);
         LayoutScopeAccess::MarkPending(*this);
     }
-    if (host && std::exchange(_tickRequestPending, false))
-        host->RequestAnimationOnce(*this);
+    // The count and the marks come before anything that runs application code, and the tick request last: a control that is taken out
+    // there and put back before it has left stays on the host with this join as it is, nothing of which is made again.
     if (host && ! IsHitTestReported())
     {
         if (host->_unreportedHitControls++ == 0u && Detail::Trace::Listening()) [[unlikely]]
@@ -5028,8 +5740,12 @@ void Control::PropagateHost(ControlHost* host) noexcept
     RequestContentPreparation(false);
     RequestVisualContentPreparation(false);
     InvalidateMeasure();
-    if (! lifetime.expired() && _host == host)
-        RequestIntrinsicLayout();
+    if (ended())
+        return;
+    RequestIntrinsicLayout();
+    // Stopped before this, a control that stays on the host has its tick asked for by the detach that did not take it off.
+    if (! ended() && host && std::exchange(_tickRequestPending, false))
+        host->RequestAnimationOnce(*this);
 }
 
 void Control::SetParent(Panel* parent) noexcept
@@ -5059,59 +5775,72 @@ void Control::ReparentWithPreviousInheritance(Control* parent, ControlHost* host
         ++_host->_paintTopologyRevision;
         PaintExtentAccess::MarkFull(*_host);
     }
-    _parent = parent;
+    RunningAttach attach{.child = this, .parent = parent, .outer = t_runningAttach};
+    t_runningAttach      = &attach;
+    const auto endAttach = wil::scope_exit([&attach]() noexcept { t_runningAttach = attach.outer; });
+    _parent              = parent;
     if (parent || host)
     {
         _detachedFlowDirection.reset();
         _detachedDensity.reset();
     }
-    PropagateHost(parent ? parent->_host : nullptr);
-    if (lifetime.expired())
+    const bool followsParent = parent && parent->_host == host;
+    // After each step that runs application code: whether the control and its parent still exist. A parent taken out of its
+    // host there, or put in another, does not reach this control, which is not yet among its children: the control follows it.
+    // That walk runs application code too, which may move the parent again or destroy the host it had reached: the control follows
+    // again, but a few times only in one attach, or code that moves the parent at every change would never let it return. An override
+    // that keeps the control from joining its parent's host, or puts it on another, is asked again as often. A control that is then
+    // still on a host its parent is not on leaves it for no host, and so does, after each time, whatever is below it on a host that
+    // its own container is not on: nothing would take them off when that host is destroyed.
+    constexpr int kMostFollows  = 4;
+    int follows                 = 0;
+    const auto standsWithParent = [this, parent, followsParent, &lifetime, &parentLifetime, &follows]() noexcept
     {
-        return;
-    }
-    if (parent && parentLifetime.expired())
-    {
+        if (lifetime.expired())
+            return false;
+        if (! parent)
+            return true;
+        while (followsParent && ! parentLifetime.expired() && _host != parent->_host) [[unlikely]]
+        {
+            const bool leaves = follows == kMostFollows;
+            if (! leaves)
+            {
+                ++follows;
+                PropagateHost(parent->_host);
+            }
+            else
+                TakeOffEveryHost(*this);
+            if (! lifetime.expired())
+                TakeStraysOffTheirHosts(*this);
+            if (lifetime.expired())
+                return false;
+            if (leaves)
+                break;
+        }
+        if (! parentLifetime.expired())
+            return true;
         _parent = nullptr;
+        return false;
+    };
+    PropagateHost(parent ? parent->_host : nullptr);
+    if (! standsWithParent())
         return;
-    }
-    if (host != _host)
+    if (! followsParent && host != _host)
     {
         PropagateHost(host);
-        if (lifetime.expired())
-        {
+        if (! standsWithParent())
             return;
-        }
-        if (parent && parentLifetime.expired())
-        {
-            _parent = nullptr;
-            return;
-        }
     }
     if (GetFlowDirection() != flowDirection)
     {
         OnFlowDirectionChanged();
-        if (lifetime.expired())
-        {
+        if (! standsWithParent())
             return;
-        }
-        if (parent && parentLifetime.expired())
-        {
-            _parent = nullptr;
-            return;
-        }
     }
     if (GetDensity() != density)
     {
         OnDensityChanged();
-        if (lifetime.expired())
-        {
-            return;
-        }
-        if (parent && parentLifetime.expired())
-        {
-            _parent = nullptr;
-        }
+        static_cast<void>(standsWithParent());
     }
 }
 

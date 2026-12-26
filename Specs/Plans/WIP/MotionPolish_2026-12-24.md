@@ -20,7 +20,7 @@ are the developer's ([below](#decisions-for-the-developer)). A ticked item is im
   [input and accessibility](../../UI/UI_InputAndAccessibility.md), [Win32 host](../../Rendering/Rendering_Win32Host.md),
   [performance and resources](../../Core/Core_PerformanceAndResources.md) and
   [validation](../../Testing/Testing_Validation.md).
-- **Coordinated plans**: [part 2](PerformanceAndMotionPart2_2026-12-13.md) and [part 1](../Done/PerformanceAndMotion_2026-11-13.md),
+- **Coordinated plans**: [part 2](../Done/PerformanceAndMotionPart2_2026-12-13.md) and [part 1](../Done/PerformanceAndMotion_2026-11-13.md),
   whose item numbers (`W5.4`, `FX11`) are used here. On the part 2 branch and not yet on `main`:
   `AuditSimplifications_2026-12-22.md` (`SIM1`, `SIM2`), `OlderFaultsFollowUp_2026-12-23.md` (`F10`, `F11`),
   `MotionTestGapsFollowUp_2026-12-23.md` (`D11`), `ScrollRectangle_2026-12-24.md` and

@@ -2023,7 +2023,7 @@ void TestPanelSkipsTheSlotOfAChildMovedOutThroughGetChildren()
 
 void TestEditorControlsAreCatalogued()
 {
-    Require(GetControlCatalog().size() == 35u, "the catalog lists 35 controls");
+    Require(GetControlCatalog().size() == 36u, "the catalog lists 36 controls");
     for (const ControlKind kind : {ControlKind::Splitter, ControlKind::NumericStepper, ControlKind::ColorPicker})
     {
         std::unique_ptr<Control> control;

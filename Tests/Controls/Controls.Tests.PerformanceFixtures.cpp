@@ -15,6 +15,7 @@
 #pragma warning(push)
 #pragma warning(disable : 4625 4626 5026 5027) // scenarios are never copied
 #include "Embedded.Tests.PerformanceFixtureSelfTest.h"
+#include "Embedded.Tests.ReducedMotionFx11.h"
 #pragma warning(pop)
 
 #include "Support.Tests.CallTicks.h"
@@ -397,6 +398,7 @@ RunRecord RunWindow(const Definition& definition, const Variant& variant, Window
     WindowInstance instance;
     instance.Instantiate(definition);
     instance.Create(variant);
+    run.motion = MotionModeOf(instance.Host().GetTheme());
     sample("built", {});
     {
         DxUi::Detail::ResourceLifetimeTracker tracker(storage);
@@ -601,6 +603,15 @@ void TestPerformanceFixturesAreDeterministicOnWindowHost()
     }
 }
 
+// W5.14: the gate of the embedded suite (Embedded.Tests.ReducedMotionFx11.h) on the hidden window host.
+void TestReducedMotionGatesOnWindowFx11()
+{
+    const auto check = [](bool passed, const std::string& what) { Require(passed, what.c_str()); };
+    const auto run   = [](const Definition& definition, const Variant& variant) { return RunWindow(definition, variant); };
+    ReducedMotionFx11::TestMotionOffsetPaintsCount(run(Fx11::kDefinition, Fx11::kVariants[0]), check);
+    ReducedMotionFx11::TestReducedFormsOverFx11(run, check);
+}
+
 // W3.1's frame-schedule gate on the window host: every window fixture ticks only due requesters and never takes the legacy
 // whole-tree path; FX1 editable (G1) ticks its caret at most 20 times in 10 s of the fixture clock. Real dispatcher wakes are
 // counted by TestFrameScheduleNativeFx1CaretWakesInRealTime, since this runner never dispatches a timer.
@@ -617,6 +628,8 @@ void TestFrameScheduleGatesOnWindowFixtures()
         const RunRecord run    = RunWindow(*definition, variant);
         uint64_t editableTicks = 0u;
         uint64_t readOnlyTicks = 0u;
+        uint64_t focusTicks    = 0u;
+        uint64_t focusRenders  = 0u;
         for (size_t phase = 0u; phase < run.phases.size(); ++phase)
             for (const StepRecord& step : run.phases[phase].steps)
             {
@@ -627,10 +640,17 @@ void TestFrameScheduleGatesOnWindowFixtures()
                     editableTicks += step.work.frame.tickCalls;
                 if (definition == &Fx1::kDefinition && phase == Fx1::kReadOnly)
                     readOnlyTicks += step.work.frame.tickCalls;
+                if (definition == &Fx1::kDefinition && phase == Fx1::kReadOnlyFocus)
+                {
+                    focusTicks += step.work.frame.tickCalls;
+                    focusRenders += step.work.frame.renders;
+                }
             }
         if (definition == &Fx1::kDefinition)
         {
             std::cerr << "    [FIXTURE] FX1 editable (window, fixture clock): " << editableTicks << " caret ticks in 10 s\n";
+            // W5.4: the focus change before the read-only phase moves the two fields' focus looks (recorded, not gated).
+            std::cerr << "    [FIXTURE] FX1 readonly-focus (window, fixture clock): " << focusTicks << " Tick calls, " << focusRenders << " renders\n";
             // W3.2: the caret blinks for the 5 s caret timeout FX1 pins (10 flips at 530 ms), then nothing is armed; the read-only
             // caret is steady.
             Require(editableTicks <= 20u && editableTicks >= 9u, "G1: FX1 editable ticks its caret at most 20 times in 10 s on the window host");

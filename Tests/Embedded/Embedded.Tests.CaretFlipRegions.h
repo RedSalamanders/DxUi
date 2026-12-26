@@ -136,7 +136,8 @@ __declspec(noinline) inline void TestFx1CaretFlipPaintsOnlyTheCaret()
     DxUi::WindowHostBitmapCapture surface;
     uint64_t flips = 0u, wholeFrames = 0u, totalPixels = 0u, maxPixels = 0u, maxAllowed = 0u, totalAllowed = 0u;
     const auto controls = [&]() -> DxUi::ControlHost& { return instance.View().Controls(); };
-    // Phases 0 (warm), 1 (editable single line), 2 (read-only: steady caret) and 3 (64 Ki-unit multiline).
+    // Phases 0 (warm), 1 (editable single line), 2 (the focus change to the read-only field), 3 (read-only: steady caret), 4
+    // (the focus change to the multiline field) and 5 (64 Ki-unit multiline).
     for (size_t phase = 0u; phase <= Fx1::kMultiline; ++phase)
     {
         uint64_t phaseFlips = 0u, phasePixels = 0u, phaseAllowed = 0u, phaseMax = 0u;
@@ -314,6 +315,10 @@ inline void FocusEditor(PerformanceFixtures::EmbeddedInstance& instance, Graphic
 {
     Hr(instance.Frame(gpu), "W4.7 first frame");
     instance.Step(0u, 0u);
+    // A TextField's focus look moves under spring.micro (W5.4): it lands before the caret is measured, on 100 ms steps of
+    // fixture time, so a flip below repaints the caret alone.
+    for (int pass = 0; pass < 40 && instance.View().GetAnimationRequest().kind == DxUi::EmbeddedAnimationRequest::Kind::Continuous; ++pass)
+        instance.AdvanceTime(100u);
 }
 
 inline void Press(PerformanceFixtures::EmbeddedInstance& instance, UINT key, UINT modifiers = 0u)

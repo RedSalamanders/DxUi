@@ -2,6 +2,7 @@
 
 #include "DxUi.AccessibilityTextUnits.h"
 #include "DxUi.Internal.h"
+#include "DxUi.MotionPolicy.h"
 #include "DxUi.RetainedCaches.h"
 #include "DxUi.RichAccessibilityEpoch.h"
 #include "DxUi.RichEditorAccessibilityAccess.h"
@@ -209,6 +210,17 @@ struct EmbeddedAccessibilityAccess
         if (grid._rowState && ! grid._rowState->failedStateText.empty())
             return grid._rowState->failedStateText;
         return L"Unavailable";
+    }
+    // The same for a Tree (W10.3): its model as an ITreeRowAvailability, and the text that stands for a row in each state.
+    [[nodiscard]] static ITreeRowAvailability* TreeRowAvailability(const Tree& tree) noexcept
+    {
+        return tree.RowAvailability();
+    }
+    [[nodiscard]] static std::wstring_view TreeRowStateText(const Tree& tree, ModelRowState state) noexcept
+    {
+        if (state == ModelRowState::Failed)
+            return tree._rowState && ! tree._rowState->failedStateText.empty() ? std::wstring_view(tree._rowState->failedStateText) : L"Unavailable";
+        return tree._rowState && ! tree._rowState->pendingStateText.empty() ? std::wstring_view(tree._rowState->pendingStateText) : L"Loading";
     }
 };
 
@@ -761,6 +773,7 @@ DXUI_ACCESSIBILITY_KIND_RANGE(ScrollPanel, ScrollPanel, ScrollPanel)
 DXUI_ACCESSIBILITY_KIND_RANGE(Tree, Tree, Tree)
 DXUI_ACCESSIBILITY_KIND_RANGE(Grid, Grid, Grid)
 DXUI_ACCESSIBILITY_KIND_RANGE(Splitter, Splitter, Splitter)
+DXUI_ACCESSIBILITY_KIND_RANGE(Expander, Expander, Expander)
 #undef DXUI_ACCESSIBILITY_KIND_RANGE
 
 // `control` as a T when it is one (a T or a class derived from it), else null: what dynamic_cast answers, from the kind its
@@ -901,6 +914,8 @@ struct AccessibilityTreeItemSnapshotRecord
     size_t depth     = 0u;
     bool hasChildren = false;
     bool expanded    = false;
+    // W10.3: the model reported the row Pending or Failed; its name and status are the Tree's text for that state.
+    bool notReady = false;
 };
 
 struct AccessibilityTabItemSnapshotRecord
@@ -967,11 +982,14 @@ struct GridRowStateCursor
             return false;
         if (row < first || row >= end)
         {
-            const ModelRowRun run = availability->GetRowRun(row, (std::max)(maxCount, size_t{1u}));
-            const size_t count    = (std::max)(run.count, size_t{1u});
-            first                 = row;
-            end                   = count > SIZE_MAX - row ? SIZE_MAX : row + count;
-            state                 = run.state;
+            const size_t asked    = (std::max)(maxCount, size_t{1u});
+            const ModelRowRun run = availability->GetRowRun(row, asked);
+            // As the paint's cursor: a run longer than asked is cut to what was asked, so it never covers a later row it
+            // was not asked about (a selected row far below the view).
+            const size_t count = std::clamp(run.count, size_t{1u}, asked);
+            first              = row;
+            end                = count > SIZE_MAX - row ? SIZE_MAX : row + count;
+            state              = run.state;
         }
         return state != ModelRowState::Ready;
     }
@@ -2738,8 +2756,9 @@ void NoteGeometryPublished(Detail::AccessibilityRecordMarks& marks, WindowHostAc
         anyGeometry           = anyGeometry || (aspects & geometry) != 0u;
     }
     // A window host that presents no frame (hidden, minimized, presentation off, hidden through an ancestor: the frame
-    // schedule's own predicate) holds its schedule, so nothing would publish a deferral: it publishes at once.
-    if (HostPresentsNoFrame(host))
+    // schedule's own predicate) holds its schedule, so nothing would publish a deferral: it publishes at once. An embedded
+    // view is not this case: its application's next UpdateAccessibility publishes its deferral or ends it.
+    if (! target.embedded && HostPresentsNoFrame(host))
     {
         marks->geometryDeferred = false;
         marks->geometryDue      = false;
@@ -3403,7 +3422,7 @@ WindowHostSnapshotChanges PublishWindowHostAccessibilitySnapshot(WindowHostAcces
                              [](const AccessibilityTreeItemSnapshotRecord& x, const AccessibilityTreeItemSnapshotRecord& y)
     {
         return x.visibleIndex == y.visibleIndex && x.itemId == y.itemId && x.text == y.text && x.badgeText == y.badgeText && x.depth == y.depth &&
-               x.hasChildren == y.hasChildren && x.expanded == y.expanded;
+               x.hasChildren == y.hasChildren && x.expanded == y.expanded && x.notReady == y.notReady;
     }))
         return "treeItems";
     DXUI_SAME_PART_FIELD(Tree, treeBindingRevision)
@@ -3787,7 +3806,8 @@ template <typename TControl> [[nodiscard]] TControl* ResolveControlAtPath(TContr
            AccessibilityAs<TextField>(control) != nullptr || AccessibilityAs<ComboBox>(control) != nullptr || AccessibilityAs<Tree>(control) != nullptr ||
            AccessibilityAs<Grid>(control) != nullptr || AccessibilityAs<Slider>(control) != nullptr || AccessibilityAs<ProgressBar>(control) != nullptr ||
            AccessibilityAs<ThroughputGraph>(control) != nullptr || AccessibilityAs<ColorSwatch>(control) != nullptr ||
-           AccessibilityAs<Splitter>(control) != nullptr || AccessibilityAs<TabControl>(control) != nullptr || IsPagedPageIndicator(control);
+           AccessibilityAs<Splitter>(control) != nullptr || AccessibilityAs<TabControl>(control) != nullptr || AccessibilityAs<Expander>(control) != nullptr ||
+           IsPagedPageIndicator(control);
 }
 
 [[nodiscard]] bool FindFirstSemanticControl(const Control* current, const ControlPath& basePath, ControlPath& outPath) noexcept
@@ -4724,6 +4744,10 @@ bool FillAccessibilityControlRecord(ControlHost& host,
         {
             record.controlDisclosureExpanded = button->GetDisclosureExpanded();
         }
+        else if (const auto* expander = AccessibilityAs<Expander>(current))
+        {
+            record.controlDisclosureExpanded = expander->IsExpanded();
+        }
         record.controlSupportsValue      = SupportsValuePattern(current);
         record.controlSupportsText       = SupportsTextPattern(current);
         record.controlSupportsText2      = AccessibilityAs<RichTextEditor>(current) != nullptr;
@@ -5042,19 +5066,40 @@ bool FillAccessibilityControlRecord(ControlHost& host,
                 }
                 else
                 {
+                    // W10.3: a row the model has not got is named, and given its status, by the Tree's text for its state; its
+                    // content is not used. One GetRowRun per run of rows that share a state.
+                    const ITreeRowAvailability* const rowAvailability = EmbeddedAccessibilityAccess::TreeRowAvailability(*tree);
+                    size_t runEnd                                     = 0u;
+                    ModelRowState runState                            = ModelRowState::Ready;
                     for (size_t visibleIndex = 0u; visibleIndex < record.BuildingTree().treeVisibleItemCount; ++visibleIndex)
                     {
+                        if (rowAvailability && visibleIndex >= runEnd)
+                        {
+                            const size_t asked    = record.BuildingTree().treeVisibleItemCount - visibleIndex;
+                            const ModelRowRun run = rowAvailability->GetRowRun(visibleIndex, asked);
+                            if (! isCurrent())
+                                return false;
+                            runEnd   = visibleIndex + std::clamp(run.count, size_t{1u}, asked); // a longer answer is cut to the rows asked
+                            runState = run.state;
+                        }
                         TreeItemData item{};
                         model->GetVisibleItem(visibleIndex, item);
                         if (! isCurrent())
                             return false;
+                        const bool notReady = rowAvailability && runState != ModelRowState::Ready;
+                        if (notReady)
+                        {
+                            item.text      = std::wstring(EmbeddedAccessibilityAccess::TreeRowStateText(*tree, runState));
+                            item.badgeText = item.text;
+                        }
                         record.BuildingTree().treeItems.push_back(AccessibilityTreeItemSnapshotRecord{.visibleIndex = visibleIndex,
                                                                                                       .itemId       = item.id,
                                                                                                       .text         = item.text,
                                                                                                       .badgeText    = item.badgeText,
                                                                                                       .depth        = item.depth,
                                                                                                       .hasChildren  = item.hasChildren,
-                                                                                                      .expanded     = item.expanded});
+                                                                                                      .expanded     = item.expanded,
+                                                                                                      .notReady     = notReady});
                         if (focusedItemId && focusedItemId.value() == item.id)
                         {
                             record.BuildingTree().focusedTreeVisibleIndex = visibleIndex;
@@ -6566,6 +6611,8 @@ std::optional<AccessibilityNavigationTarget> ResolveSnapshotNavigationTarget(con
         if (const auto header = ControlModelQueryAccess::RadioGroupHeader(*group); ! header.empty())
             return header;
     }
+    if (const auto* expander = AccessibilityAs<Expander>(control))
+        return expander->GetTitle();
     if (const auto* toggle = AccessibilityAs<Toggle>(control))
     {
         if (const std::wstring_view labelText = FindLabelText(build, root, toggle); ! labelText.empty())
@@ -7679,6 +7726,11 @@ struct TextRangeSpanMoveResult
     }
     if (AccessibilityAs<RadioButtons>(control) != nullptr)
     {
+        return UIA_GroupControlTypeId;
+    }
+    if (AccessibilityAs<Expander>(control) != nullptr)
+    {
+        // A collapsible section (W5.15): a group with ExpandCollapse, as a WinUI Expander is; its children are its content.
         return UIA_GroupControlTypeId;
     }
     if (AccessibilityAs<Toggle>(control) != nullptr || AccessibilityAs<Button>(control) != nullptr)
@@ -14075,8 +14127,29 @@ bool AccessibilityProvider::ResolveTreeItemData(TreeItemData& outItem) const noe
         return false;
     }
 
+    // W10.3: a row the model has not got answers with its identity and structure, and the Tree's text for its state.
+    ModelRowState state = ModelRowState::Ready;
+    if (const ITreeRowAvailability* const availability = EmbeddedAccessibilityAccess::TreeRowAvailability(*tree))
+    {
+        state = availability->GetRowRun(visibleIndex, 1u).state;
+        if (! isCurrent())
+            return false;
+    }
     if (! TryControlCallback([&] { model->GetVisibleItem(visibleIndex, outItem); }))
         return false;
+    if (state != ModelRowState::Ready)
+    {
+        const std::wstring_view stateText = EmbeddedAccessibilityAccess::TreeRowStateText(*tree, state);
+        if (! TryControlCallback([&]
+        {
+            outItem.text.assign(stateText);
+            outItem.badgeText.assign(stateText);
+        }))
+            return false;
+        outItem.iconText.clear();
+        outItem.tooltipText.clear();
+        outItem.badgeIsDot = false;
+    }
     return isCurrent();
 }
 
@@ -15301,6 +15374,22 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
         return result;
     if (_kind == AccessibilityFragmentKind::Control || _kind == AccessibilityFragmentKind::Root)
     {
+        if (Expander* const expander = AccessibilityAs<Expander>(ResolveMutableControl()))
+        {
+            ControlHost* const host = ResolveHost();
+            if (! host)
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            if (! expander->IsEnabled())
+                return UIA_E_ELEMENTNOTENABLED;
+            if (expander->IsExpanded() == expanded)
+                return S_OK;
+            // As Invoke: the snapshot lock is released; the request may run the application's callback, which may destroy the tree.
+            const std::weak_ptr<int> lifetime = GetControlLifetimeToken(*expander);
+            const bool accepted               = expander->RequestExpanded(*host, expanded);
+            if (lifetime.expired() || ResolveHost() != host || ResolveMutableControl() != expander)
+                return UIA_E_ELEMENTNOTAVAILABLE;
+            return accepted ? S_OK : static_cast<HRESULT>(UIA_E_ELEMENTNOTENABLED);
+        }
         ControlHost* host = nullptr;
         Button* button    = nullptr;
         std::weak_ptr<int> lifetime;
@@ -15446,7 +15535,7 @@ HRESULT AccessibilityProvider::ExecuteExpandOnWindowThread(bool expanded)
         }
     }
     // The expansion animates in the Tree that changed: it asks for its own ticks.
-    if (stateChanged && ! host->GetTheme().reducedMotion && ! lifetime.expired())
+    if (stateChanged && Detail::ThemeMotionPolicy(host->GetTheme()).Allows(MotionClass::Spatial) && ! lifetime.expired())
     {
         MotionScheduleAccess::RequestTree(*host, *tree);
     }
@@ -16039,10 +16128,19 @@ template <typename Connected>
             before.Tree().treeItems, record.Tree().treeItems, {}, &AccessibilityTreeItemSnapshotRecord::itemId, &AccessibilityTreeItemSnapshotRecord::itemId))
         return true;
 
+    // W10.3: a row whose content arrived, failed, or is asked again (not Ready in at least one of the two publications) says so
+    // only when it is the focused row of a focused tree, as the Grid's rows: the others raise nothing and count for nothing.
+    const auto silentStateChange = [&](size_t index) noexcept
+    {
+        const bool stateChange = before.Tree().treeItems[index].notReady || record.Tree().treeItems[index].notReady;
+        return stateChange && ! (record.controlHasFocus && record.Tree().focusedTreeVisibleIndex == index);
+    };
     constexpr size_t maximumItemEvents = 20u;
     size_t changed{};
     for (size_t index = 0u; index < record.Tree().treeItems.size(); ++index)
     {
+        if (silentStateChange(index))
+            continue;
         changed += before.Tree().treeItems[index].badgeText != record.Tree().treeItems[index].badgeText ? 1u : 0u;
         changed += before.Tree().treeItems[index].text != record.Tree().treeItems[index].text ? 1u : 0u;
         if (changed > maximumItemEvents)
@@ -16056,7 +16154,7 @@ template <typename Connected>
     {
         const auto& previousItem = before.Tree().treeItems[index];
         const auto& currentItem  = record.Tree().treeItems[index];
-        if (previousItem.badgeText == currentItem.badgeText && previousItem.text == currentItem.text)
+        if ((previousItem.badgeText == currentItem.badgeText && previousItem.text == currentItem.text) || silentStateChange(index))
             continue;
         if (! connected())
             return false;
@@ -16097,10 +16195,14 @@ template <typename Connected>
                 else
                     static_cast<void>(InvokeNativeUia(UiaRaiseAutomationPropertyChangedEvent, provider.get(), id, oldValue, newValue));
                 NotifyPropertyEventRaisedForTest(id);
+                RecordAccessibilityEventForTest(AccessibilityRaisedEventKindForTest::Property, id, &record.path, record.controlIdentity, &oldValue, &newValue);
             }
         };
         raise(UIA_NamePropertyId, previousItem.text, currentItem.text);
-        raise(UIA_ItemStatusPropertyId, previousItem.badgeText, currentItem.badgeText);
+        // W10.3: a change of state says so by the Name change alone, as the Grid's focused row, so a screen reader speaks once;
+        // the row's ItemStatus (the state text) keeps its value for a client that reads it.
+        if (! previousItem.notReady && ! currentItem.notReady)
+            raise(UIA_ItemStatusPropertyId, previousItem.badgeText, currentItem.badgeText);
     }
     return connected();
 }
