@@ -4780,7 +4780,9 @@ layout event and uses reusable scratch reserved at admission.
 On the owner thread, `RecordNativeDiagram` accepts the current acknowledged publication and a native
 diagram element. It records the prepared diagram at intrinsic size for same-device replay or export.
 SVG export writes self-contained vector ink, including glyph outlines. PNG export produces bounded RGBA
-output. Both preserve transparent space outside painted diagram content. Call recording and encoding
+output. Both preserve transparent space outside painted diagram content, unless the caller passes a
+background color, which is painted behind the whole diagram. A color with a non-finite component or
+an alpha outside 0 to 1 returns `E_INVALIDARG` and keeps the previous bytes. Call recording and encoding
 outside paint. The caller owns focus, viewing controls and delivery of the completed bytes.
 Semantic element bounds can be requested before viewport clipping so a consumer can reuse the placed
 origin of a partially visible diagram. Both forms use client DIPs and the same acknowledged publication.
@@ -4878,6 +4880,16 @@ sorting and route-comparison event handles one bounded node or edge.
 Endpoint corridors remain outside full rank rows, including for skipped-rank edges,
 cycles, self-loops and parallel edges. Crossings are permitted; optimal routing
 and upstream Mermaid coordinate compatibility are not claimed.
+
+A flowchart with at least two links and at most 128 total nodes plus links gets a second,
+layered layout when the first one has a crossing, a layout defect or a width over 960 DIP, or is
+refused. State and class diagrams with groups follow the same rule. A defect is a stroke through a
+node, a caption, a frame title or an unrelated frame, two captions that overlap, or two parallel
+strokes closer than 8 DIP over more than 16 DIP. The published plan is the one with fewer defects,
+then fewer proper crossings. At equal counts a first layout within 960 DIP is kept, and a wider one
+is replaced only when the second costs at least 10% less, where the cost is connector length plus a
+fixed charge per bend, scaled by the width over 960 DIP. Both layouts use bounded
+events, and the result does not depend on the work budget.
 
 Native node and edge labels wrap with DirectWrite at 12.5 times the selected font
 size (225 DIP at 18 DIP), preserving explicit line breaks and complete Unicode
@@ -5574,12 +5586,26 @@ corridors. Long dependencies choose the outer side nearest their endpoints. Dens
 labels, groups, curved/sloping shared boundaries and cycles retain their bounded separate-lane routes;
 compaction must not merge unrelated lines or shrink measured label clearance. Cooperative work budgets
 and deterministic results across chunk sizes remain mandatory.
-Flat state and class diagrams with at least two links and at most 64 total nodes plus links
+Flat state and class diagrams with at least two links and at most 128 total nodes plus links
 use a common layered order. Keep the authored direction and marker end, including for feedback
 links. Order long links alongside the nodes they pass. Reserve the measured caption span, assign
 separate ports in track order and align a clear approach when the shape and adjacent ports permit.
-An ordinary state self-transition occupies its own side pocket. Groups, notes, multiplicities,
-repeated loops on one node, class loops and larger diagrams retain general routing.
+An ordinary state self-transition occupies its own side pocket, and repeated flowchart loops
+nest in it. Notes, multiplicities, repeated state loops, class loops and larger diagrams retain
+general routing. A face whose tracks fit within it receives them in straight lines.
+
+A layered TB or BT diagram wider than 960 DIP is narrowed: a caption reserves its width only at its
+own rank, moves to another rank its link passes, or changes places with a neighbor when that adds
+no crossing. Members of a subgraph stay contiguous in every rank, and room for frame borders and titles
+is reserved outside the turns. A connector may pass straight across an unrelated frame when its
+ends lie on both sides, but never turns inside it. A title takes the first clear place in its band.
+
+When the separately spaced ports of two shared faces miss each other by at most one port pitch, slide one
+end across so that the connector runs straight. Keep it bent when the straight line would come closer to
+another connector than the port pitch, or touch a label or another box.
+Wrapped labels of flowchart, state and class connectors, and of flowchart and state nodes, are
+centered line by line. Notes, class nodes and compartments keep their leading edge. Filled
+arrowheads and hollow class triangles are 10 DIP long and 10 DIP wide, shorter when the last segment is.
 Where two solid paths cross with room for a bridge, the horizontal stroke rises over a short
 transparent break in the vertical stroke. Keep the bridge clear of the caption background.
 Invisible edge labels remain unsupported. Other flowchart grammar and source-provenance rules remain unchanged.

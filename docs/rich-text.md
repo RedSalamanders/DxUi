@@ -1905,10 +1905,15 @@ straight. Horizontal cyclic diagrams also look for clear lanes for longer return
 A straight branch can place its label farther along the line to leave a neighboring path clear.
 Dense joins align nearby ports when the straight route has room.
 State diagrams use a compact dot for entry and a ringed dot for exit.
-Small, flat state and class diagrams order the nodes and long connectors together.
+State and class diagrams order the nodes and long connectors together. A flowchart, with or without
+subgraphs, does the same when its first layout has crossings, touches a label or is wider than a page,
+and the clearer of the two layouts is shown (up to 128 boxes and links). Captions of a wide top-down
+diagram are staggered so that the text stays readable at the column's width. Wrapped labels are centered.
 Each incoming arrow has its own attachment point. A state can loop back on one side,
 leaving its other transitions clear. A small raised arc over a gap means the two lines cross
 without connecting.
+`EncodeDiagramSvg` and `EncodeDiagramPng` write a transparent background. Pass a `background` color to
+keep a dark-theme diagram readable on a light page (`DXUI_HAS_DIAGRAM_EXPORT_BACKGROUND`).
 The rich editor fits admitted diagrams proportionately to the text column and keeps their editable source.
 
 Math accents sit close to the visible letters with a remaining gap; dots stay visible and a wide-tilde

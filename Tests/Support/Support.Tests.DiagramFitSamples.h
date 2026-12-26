@@ -308,4 +308,68 @@ inline constexpr std::wstring_view dependencyOrderingBody =
     L"Metrics[Measured labels]\nGeometry[Native geometry]\nResources[Device resources]\nPaint[Paint cached content]\n"
     L"Surface([Completed surface])\nSource --> Syntax\nSyntax --> Geometry\nTheme --> Metrics --> Geometry\n"
     L"Theme --> Resources\nGeometry --> Paint\nResources --> Paint\nSelection --> Paint\nPaint --> Surface\nSource --- Selection\n";
+// Exact file-operation diagrams whose routing was compared with another
+// renderer on 2026-12-26. Long captions make each one wide.
+inline constexpr std::wstring_view copyDecisionsBody   = LR"MD(flowchart TD
+    Start["Qualified Copy item"] --> Inspect["Revalidate source, target and write route"]
+    Inspect -->|refused or unsafe same object| Retained["No new delivery, source retained"]
+    Inspect -->|decision required| Question["Ask or apply an eligible current grant"]
+    Question -->|Skip or Cancel| Retained
+    Question -->|valid Replace or fresh sibling| Write["Write through the selected executor"]
+    Inspect -->|eligible new name or directory merge| Write
+    Write -->|proved no commit| Retry["Settle owned cleanup and test retry eligibility"]
+    Retry -->|unchanged facts and allowed Retry| Inspect
+    Retry -->|otherwise| Retained
+    Write -->|publication unknown| Unknown["Indeterminate, retain recovery evidence"]
+    Write -->|publication proved| Published["Record actual final name and receipt"]
+    Published -->|Verify requested| Verify["Verify exact delivered content"]
+    Verify -->|mismatch, unavailable or canceled| VerifyIssue["Report verification outcome, retain delivered copy"]
+    Verify -->|matched| Copied["Copied, source retained"]
+    Published -->|Verify off| Copied
+)MD";
+inline constexpr std::wstring_view moveDecisionsBody   = LR"MD(flowchart TD
+    Start["Qualified Move item"] --> Route{"Selected strategy"}
+    Route -->|Copy-only accepted| CopyOnly["Copy decisions, keep original"]
+    Route -->|Native| Native["Provider-native operation"]
+    Native -->|known Local or Curl directory collision| Merge["Rename merge after fresh checks"]
+    Native -->|proved success| Done["Report actual Move results"]
+    Native -->|other known non-commit| Conflict["Use the eligible conflict decision"]
+    Native -->|unknown| Unknown["Indeterminate, retain recovery evidence"]
+    Merge -->|children settle| Done
+    Conflict -->|fresh qualified grant| Native
+    Conflict -->|keep or Cancel| Retained
+    Route -->|Managed| Copy["Apply Copy decisions with proof for source cleanup"]
+    Copy -->|copy unproved, failed or skipped| Retained["Retain source, report delivery separately"]
+    Copy -->|publication unknown| Unknown
+    Copy -->|publication and required proof match| Remove["Remove exact unchanged source"]
+    Remove -->|committed removal| Done
+    Remove -->|known refusal and authority still available| Cleanup["Removal-only decision"]
+    Cleanup -->|eligible Retry| Remove
+    Cleanup -->|keep or Cancel| Retained
+    Remove -->|proof changed or source retained| Retained
+    Remove -->|outcome unknown| Unknown
+)MD";
+inline constexpr std::wstring_view operationStatesBody = LR"MD(stateDiagram-v2
+    [*] --> Preparing
+    Preparing --> AwaitingAcceptance: selected roots qualified and a decision is needed
+    Preparing --> Ready: preparation and required receipts complete
+    AwaitingAcceptance --> Ready: accepted and revalidated
+    Preparing --> Terminal: preparation refused before mutation
+    AwaitingAcceptance --> Terminal: declined or facts changed
+    Ready --> Waiting: enter queue and interlock gate
+    Ready --> Terminal: pre-dispatch failure
+    Waiting --> Running: gate clears and dispatch is qualified
+    Waiting --> PreparingExecution: deferred directory Delete reserves its scope
+    Waiting --> Terminal: admission refused before dispatch
+    PreparingExecution --> Running: rebind and permanent consent succeed
+    PreparingExecution --> Terminal: refused before mutation
+    Preparing --> Stopping: stop requested
+    AwaitingAcceptance --> Stopping: stop requested
+    Ready --> Stopping: stop requested
+    Waiting --> Stopping: stop requested
+    PreparingExecution --> Stopping: stop requested
+    Running --> Stopping: execution settles or stop requested
+    Stopping --> Terminal: receipts, owned cleanup and workers settled
+    Terminal --> [*]
+)MD";
 } // namespace SemanticDiagramTests

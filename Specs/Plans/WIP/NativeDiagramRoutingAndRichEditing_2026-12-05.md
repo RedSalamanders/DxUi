@@ -251,6 +251,10 @@ before fit and pan.
 - [ ] Extend the boundary search to branching mixed memberships, explicit subgraph
   endpoints and independent nested directions. Keep a collision-checked fallback when
   competing titles or labels exhaust the available corridor.
+- [x] **Try the layered order on flowcharts too (2026-12-26).** Flat, grouped and self-looping flowcharts
+  of up to 128 nodes plus links compare a layered plan with the corridor plan. With installed fonts
+  the reported Copy diagram goes from 6 crossings to 1, Move from 53 to 2, and the operation-state
+  diagram from 1981 to 980 DIP wide with 2 crossings in both.
 - [ ] **Improve ranks when collision comes from placement.** Use F02, grouped F03 and the dense joins to
   distinguish a routing problem from a bad order. Compare deterministic DFS and bounded greedy feedback-edge
   selection while preserving the main forward chain and authored directions. Carry long forward edges through

@@ -550,7 +550,8 @@ struct PreparedFlowchart::State
                   FlowchartLabel& output,
                   FlowchartSize& size,
                   const FlowchartLabelStyles* styles = nullptr,
-                  TimelineItem item                  = TimelineItem::None)
+                  TimelineItem item                  = TimelineItem::None,
+                  bool centerLines                   = false)
     {
         wil::com_ptr<IDWriteTextLayout> layout;
         constexpr auto maximum = static_cast<float>(NativeFlowchartLayout::MaximumExtent);
@@ -580,6 +581,12 @@ struct PreparedFlowchart::State
         DWRITE_TEXT_METRICS metrics{};
         DWRITE_OVERHANG_METRICS ink{};
         RETURN_IF_FAILED(layout->GetMetrics(&metrics));
+        // One line is already centered by its measured box.
+        if (centerLines && metrics.lineCount > 1u)
+        {
+            RETURN_IF_FAILED(layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+            RETURN_IF_FAILED(layout->GetMetrics(&metrics));
+        }
         RETURN_IF_FAILED(layout->GetOverhangMetrics(&ink));
         for (const auto value : {metrics.left,
                                  metrics.top,
@@ -611,6 +618,14 @@ struct PreparedFlowchart::State
         return S_OK;
     }
 };
+// Wrapped captions read as one centered block. Class members and notes are
+// lists and prose, which stay aligned with their leading edge.
+static bool CentersLines(const FlowchartModel& graph, const FlowchartNode* node) noexcept
+{
+    if (graph.family != NativeDiagramFamily::Flowchart && graph.family != NativeDiagramFamily::State && graph.family != NativeDiagramFamily::Class)
+        return false;
+    return ! node || (graph.family != NativeDiagramFamily::Class && node->compartmentCount == 0u && node->shape != FlowchartShape::Note);
+}
 // Existing identity/RAII/reference traits intentionally delete these implicit operations.
 // Preserve aggregate and overload behavior. Owner: DxUi maintainers; review: 2027-01-31.
 #pragma warning(push)
@@ -796,7 +811,8 @@ LayoutAdvance PreparedFlowchart::Advance(LayoutWorkBudget budget)
                                                                  node          ? &state.graph->nodes[index].styles
                                                                  : group == 0u ? &state.graph->edges[index].styles
                                                                                : nullptr,
-                                                                 node ? state.graph->nodes[index].timelineItem : TimelineItem::None);
+                                                                 node ? state.graph->nodes[index].timelineItem : TimelineItem::None,
+                                                                 CentersLines(*state.graph, node ? &state.graph->nodes[index] : nullptr));
                                  FAILED(status))
                             return fail(status);
                         if (node)

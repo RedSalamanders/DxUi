@@ -5,6 +5,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#define DXUI_HAS_DIAGRAM_EXPORT_BACKGROUND 1
 #include <d2d1_1.h>
 #include <string>
 
@@ -32,6 +33,8 @@ struct DiagramDrawing
 // Call outside paint. Success replaces bytes with one complete output.
 // SVG uses vector outlines, including shaped glyphs, and has no external assets.
 // PNG uses bounded off-screen rendering with transparent premultiplied input.
-[[nodiscard]] HRESULT EncodeDiagramSvg(const DiagramDrawing& diagram, std::string& bytes);
-[[nodiscard]] HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagram, std::string& bytes);
+// A background with nonzero alpha is painted behind the whole diagram, so the
+// output stays readable on any page. The default leaves it transparent.
+[[nodiscard]] HRESULT EncodeDiagramSvg(const DiagramDrawing& diagram, std::string& bytes, const D2D1_COLOR_F& background = {});
+[[nodiscard]] HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagram, std::string& bytes, const D2D1_COLOR_F& background = {});
 } // namespace DxUi::RichText

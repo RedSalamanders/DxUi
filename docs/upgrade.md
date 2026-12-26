@@ -476,6 +476,12 @@ No code change is needed for any of these:
   `ITreeRowAvailability` is read as before. See [Tree rows that load later](controls.md#tree-rows-that-load-later).
 - `PointerDetails::timeUs`, each pointer sample's time for a fling's speed; left at 0, the host stamps the event.
 - `EmbeddedStatistics::pageSnapshotBytes` (`DXUI_HAS_PAGE_SNAPSHOT_STATISTICS`).
+- `EncodeDiagramSvg` and `EncodeDiagramPng` take an optional last argument `background`
+  (`DXUI_HAS_DIAGRAM_EXPORT_BACKGROUND`). Without it exports stay transparent. An export of a dark-theme diagram that
+  readers open on a light page should pass its page color.
+- Native Mermaid flowcharts, and wide state diagrams, can be arranged differently: fewer crossings, a narrower
+  drawing, centered wrapped labels and slightly larger arrowheads. If your application compares pictures of
+  such diagrams, record them again.
 - `ThemePalette::scrollEdgeFadeDip` and `GridVisibleWorkMetrics::verticalScrollOffsetDip` and
   `visiblePendingCellCount`, see [above](#public-structures-that-grew).
 - `ScrollPanel` overrides `ResolveCursorKind` (a `TextField`, `Splitter` or `Grid` column edge inside it shows its own

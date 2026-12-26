@@ -32,6 +32,16 @@ bool ValidDiagram(const DiagramDrawing& diagram) noexcept
            diagram.size.height > 0.0f && diagram.size.width <= 65536.0f && diagram.size.height <= 65536.0f;
 }
 
+bool ValidBackground(const D2D1_COLOR_F& color) noexcept
+{
+    return std::isfinite(color.r) && std::isfinite(color.g) && std::isfinite(color.b) && std::isfinite(color.a) && color.a >= 0.0f && color.a <= 1.0f;
+}
+
+unsigned ColorByte(float channel) noexcept
+{
+    return static_cast<unsigned>(std::lround(255.0f * std::clamp(channel, 0.0f, 1.0f)));
+}
+
 class SvgGeometrySink final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ID2D1SimplifiedGeometrySink>
 {
 public:
@@ -250,21 +260,20 @@ private:
             return S_OK;
         wil::com_ptr_nothrow<ID2D1SolidColorBrush> solid;
         RETURN_IF_FAILED(brush.QueryInterface(IID_PPV_ARGS(solid.put())));
-        const auto color     = solid->GetColor();
-        const auto component = [](float channel) noexcept { return static_cast<unsigned>(std::lround(255.0f * std::clamp(channel, 0.0f, 1.0f))); };
-        const auto header    = std::format("<path fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:.6g}\" fill-rule=\"{}\" "
-                                           "transform=\"matrix({:.7g} {:.7g} {:.7g} {:.7g} {:.7g} {:.7g})\" d=\"",
-                                           component(color.r),
-                                           component(color.g),
-                                           component(color.b),
-                                           color.a * solid->GetOpacity(),
-                                           path.Rule(),
-                                           transform._11,
-                                           transform._12,
-                                           transform._21,
-                                           transform._22,
-                                           transform._31,
-                                           transform._32);
+        const auto color  = solid->GetColor();
+        const auto header = std::format("<path fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:.6g}\" fill-rule=\"{}\" "
+                                        "transform=\"matrix({:.7g} {:.7g} {:.7g} {:.7g} {:.7g} {:.7g})\" d=\"",
+                                        ColorByte(color.r),
+                                        ColorByte(color.g),
+                                        ColorByte(color.b),
+                                        color.a * solid->GetOpacity(),
+                                        path.Rule(),
+                                        transform._11,
+                                        transform._12,
+                                        transform._21,
+                                        transform._22,
+                                        transform._31,
+                                        transform._32);
         if (header.size() + path.Path().size() + 16u > svgLimit - _svg.size())
             return capacity;
         _svg.append(header);
@@ -328,10 +337,10 @@ HRESULT WritePng(UINT width, UINT height, const D2D1_MAPPED_RECT& mapped, std::s
 }
 } // namespace
 
-HRESULT EncodeDiagramSvg(const DiagramDrawing& diagram, std::string& bytes)
+HRESULT EncodeDiagramSvg(const DiagramDrawing& diagram, std::string& bytes, const D2D1_COLOR_F& background)
 {
     const Failure::Scope scope;
-    if (! ValidDiagram(diagram))
+    if (! ValidDiagram(diagram) || ! ValidBackground(background))
         return E_INVALIDARG;
     wil::com_ptr_nothrow<ID2D1Factory> factory;
     diagram.content->GetFactory(factory.put());
@@ -340,7 +349,13 @@ HRESULT EncodeDiagramSvg(const DiagramDrawing& diagram, std::string& bytes)
     auto staged = std::format("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0:.7g}\" height=\"{1:.7g}\" viewBox=\"0 0 {0:.7g} {1:.7g}\">\n",
                               diagram.size.width,
                               diagram.size.height);
-    auto sink   = Microsoft::WRL::Make<SvgDiagramSink>(factory.get(), staged);
+    if (background.a > 0.0f)
+        staged.append(std::format("<rect width=\"100%\" height=\"100%\" fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:.6g}\"/>\n",
+                                  ColorByte(background.r),
+                                  ColorByte(background.g),
+                                  ColorByte(background.b),
+                                  background.a));
+    auto sink = Microsoft::WRL::Make<SvgDiagramSink>(factory.get(), staged);
     if (! sink)
         Failure::FailAllocation();
     RETURN_IF_FAILED(diagram.content->Stream(sink.Get()));
@@ -349,10 +364,10 @@ HRESULT EncodeDiagramSvg(const DiagramDrawing& diagram, std::string& bytes)
     return S_OK;
 }
 
-HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagram, std::string& bytes)
+HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagram, std::string& bytes, const D2D1_COLOR_F& background)
 {
     const Failure::Scope scope;
-    if (! owner || ! ValidDiagram(diagram))
+    if (! owner || ! ValidDiagram(diagram) || ! ValidBackground(background))
         return E_INVALIDARG;
     wil::com_ptr_nothrow<ID2D1Device> device;
     owner->GetDevice(device.put());
@@ -373,7 +388,7 @@ HRESULT EncodeDiagramPng(ID2D1DeviceContext* owner, const DiagramDrawing& diagra
     {
         context->BeginDraw();
         const auto end = wil::scope_exit([&]() noexcept { result = context->EndDraw(); });
-        context->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        context->Clear(background);
         context->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
         context->DrawImage(diagram.content.get());
     }
