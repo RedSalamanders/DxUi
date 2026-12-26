@@ -133,6 +133,14 @@ struct FlowchartLayoutPlan
     std::vector<FlowchartPlacedEdge> edges;
     std::vector<FlowchartPlacedGroup> groups;
 };
+// Best tries the layered solver after the corridor router and publishes the
+// plan that reads better. Corridors stops after the first, so its own rules can
+// be verified on graphs the solver would rearrange.
+enum class FlowchartStrategy
+{
+    Best,
+    Corridors
+};
 class NativeFlowchartLayout
 {
 public:
@@ -152,7 +160,8 @@ public:
                        std::span<const FlowchartSize> fromCardinalities = {},
                        std::span<const FlowchartSize> toCardinalities   = {},
                        std::span<const FlowchartSize> groupLabels       = {},
-                       std::span<const FlowchartSize> ganttTickLabels   = {});
+                       std::span<const FlowchartSize> ganttTickLabels   = {},
+                       FlowchartStrategy strategy                       = FlowchartStrategy::Best);
     // An event handles one node, edge, DFS transition, rank or routing grid row. A stable Kahn
     // choice scans at most 256 nodes; a shared-endpoint route may scan up to
     // 512 edges per endpoint. Units are not elapsed-time guarantees.
@@ -165,7 +174,8 @@ public:
 
 private:
     struct Preparation;
-    std::unique_ptr<Preparation> _preparation;
+    struct Attempts;
+    std::unique_ptr<Attempts> _preparation;
     std::shared_ptr<const FlowchartLayoutPlan> _published;
 };
 } // namespace DxUi::RichText::Detail

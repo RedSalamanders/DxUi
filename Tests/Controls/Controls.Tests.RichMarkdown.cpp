@@ -1765,6 +1765,8 @@ void TestNativeFlowchartLayoutIndependentCorpusAndRouting()
 {
     FlowchartLayoutTests::Corpus(Require);
     FlowchartLayoutTests::CrossingReduction(Require);
+    FlowchartLayoutTests::LayeredFlowcharts(Require);
+    FlowchartLayoutTests::StraightSharedPorts(Require);
 }
 void TestNativeSequenceActorsNotesNumbersAndDefaultDirection()
 {

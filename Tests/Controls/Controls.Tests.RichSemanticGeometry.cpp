@@ -1761,6 +1761,103 @@ void TestNativeStateAndClassRoutingSamples()
                 FlowchartLayoutTests::ProperRouteCrossings(plan->edges) <= 1u,
             "equal labels do not exchange the authored arrow");
 }
+void TestNativeFileOperationDiagrams()
+{
+    using namespace DxUi::RichText::Detail;
+    const auto write   = PreparedFlowchartTests::WriteFactory();
+    const auto drawing = PreparedFlowchartTests::DrawingFactory();
+    struct Budget
+    {
+        std::wstring_view body;
+        std::size_t nodes, edges, crossings, bends;
+        double width, height;
+    };
+    // At 14-DIP text the corridor router alone drew Copy with 6 crossings at 1744 DIPs and
+    // Move with 53 at 2257. The state diagram was 1981 DIPs wide.
+    constexpr std::array budgets{Budget{SemanticDiagramTests::copyDecisionsBody, 11u, 15u, 1u, 26u, 1000.0, 1000.0},
+                                 Budget{SemanticDiagramTests::moveDecisionsBody, 12u, 20u, 2u, 50u, 1300.0, 920.0},
+                                 Budget{SemanticDiagramTests::operationStatesBody, 10u, 21u, 2u, 62u, 1060.0, 1320.0}};
+    for (const auto& budget : budgets)
+    {
+        const auto graph = FlowchartLayoutTests::Graph(budget.body);
+        Require(graph && graph->outcome == FlowchartOutcome::Prepared && graph->nodes.size() == budget.nodes && graph->edges.size() == budget.edges,
+                "the file-operation diagram retains its authored topology");
+        PreparedFlowchart prepared;
+        DxUi::RichText::LayoutOptions options;
+        options.fontSizeDip = 14.0f;
+        prepared.Begin(write.get(), drawing.get(), graph, options, {1u, 1u});
+        PreparedFlowchartTests::Complete(prepared, Require);
+        const auto plan = prepared.Geometry();
+        Require(prepared.Ready() && plan && plan->issue == FlowchartLayoutIssue::None, "the file-operation diagram publishes native geometry");
+        FlowchartLayoutTests::Invariants(*plan, Require);
+        FlowchartLayoutTests::SeparateContent(*graph, *plan, Require);
+        const auto crossings = FlowchartLayoutTests::ProperRouteCrossings(plan->edges);
+        std::size_t bends{};
+        for (const auto& edge : plan->edges)
+        {
+            bool started{}, vertical{};
+            for (std::size_t leg = 1u; leg < edge.path.size(); ++leg)
+            {
+                const auto a = edge.path[leg - 1u], b = edge.path[leg];
+                if (std::abs(a.x - b.x) + std::abs(a.y - b.y) < .001)
+                    continue;
+                const bool next = std::abs(a.x - b.x) < .001;
+                bends += started && next != vertical;
+                started  = true;
+                vertical = next;
+            }
+        }
+        std::cerr << "    [FILE_OPERATION_DIAGRAM] crossings=" << crossings << " bends=" << bends << " size=" << plan->extent.width << 'x'
+                  << plan->extent.height << '\n';
+        Require(crossings <= budget.crossings && bends <= budget.bends, "the file-operation diagram stays within its crossing and bend budget");
+        Require(plan->extent.width <= budget.width && plan->extent.height <= budget.height, "staggered captions keep the diagram close to one page wide");
+        for (std::size_t first = 0u; first < plan->edges.size(); ++first)
+            for (std::size_t second = first + 1u; second < plan->edges.size(); ++second)
+                Require(! RoutesShareTrack(plan->edges[first], plan->edges[second]), "separate connectors never share a visible track");
+    }
+}
+void TestNativeDiagramCentersWrappedLabels()
+{
+    using namespace DxUi::RichText::Detail;
+    auto counting = Microsoft::WRL::Make<NativeTextTests::CountingWriteFactory>(PreparedFlowchartTests::WriteFactory().get());
+    Require(counting != nullptr, "create the observing text factory");
+    std::vector<wil::com_ptr<IDWriteTextLayout>> layouts;
+    counting->wrapContext = &layouts;
+    counting->wrapLayout  = [](void* context, IDWriteTextLayout* layout, IDWriteTextLayout** result) noexcept -> HRESULT
+    {
+        static_cast<std::vector<wil::com_ptr<IDWriteTextLayout>>*>(context)->emplace_back(layout);
+        layout->AddRef();
+        *result = layout;
+        return S_OK;
+    };
+    const auto drawing = PreparedFlowchartTests::DrawingFactory();
+    const auto lines   = [&](std::wstring_view source)
+    {
+        layouts.clear();
+        PreparedFlowchart prepared;
+        prepared.Begin(counting.Get(), drawing.get(), FlowchartLayoutTests::Graph(source), {}, {1u, 1u});
+        PreparedFlowchartTests::Complete(prepared, Require);
+        Require(prepared.Ready() && ! layouts.empty(), "the labeled diagram is prepared through the observed factory");
+        std::vector<std::pair<UINT32, DWRITE_TEXT_ALIGNMENT>> result;
+        for (const auto& layout : layouts)
+        {
+            DWRITE_TEXT_METRICS metrics{};
+            RequireSucceeded(layout->GetMetrics(&metrics), "read the prepared label's line count");
+            result.emplace_back(metrics.lineCount, layout->GetTextAlignment());
+        }
+        return result;
+    };
+    const auto flow =
+        lines(L"flowchart TD\nA[Short] -->|a caption that is long enough to wrap onto a second line| B[A box label that is long enough to wrap too]\n");
+    Require(flow.size() == 3u && std::ranges::count_if(flow, [](const auto& item) { return item.first > 1u; }) == 2 &&
+                std::ranges::all_of(
+                    flow, [](const auto& item) { return item.second == (item.first > 1u ? DWRITE_TEXT_ALIGNMENT_CENTER : DWRITE_TEXT_ALIGNMENT_LEADING); }),
+            "wrapped box and connector labels are centered line by line");
+    const auto members = lines(L"classDiagram\nDocument <|-- Markdown\nMarkdown : +save()\n");
+    Require(std::ranges::any_of(members, [](const auto& item) { return item.first > 1u; }) &&
+                std::ranges::all_of(members, [](const auto& item) { return item.second == DWRITE_TEXT_ALIGNMENT_LEADING; }),
+            "class members keep their leading edge");
+}
 void TestNativeDiagramLabelBackdrops()
 {
     using namespace DxUi::RichText;
@@ -2367,6 +2464,8 @@ void RunRichSemanticGeometryTests()
     DXUI_RUN_TEST(TestNativeDiagramOmitsCodeBackdrop);
     DXUI_RUN_TEST(TestNativeFlowchartFeedbackCorridors);
     DXUI_RUN_TEST(TestNativeStateAndClassRoutingSamples);
+    DXUI_RUN_TEST(TestNativeFileOperationDiagrams);
+    DXUI_RUN_TEST(TestNativeDiagramCentersWrappedLabels);
     DXUI_RUN_TEST(TestNativeDiagramLabelBackdrops);
     DXUI_RUN_TEST(TestRichSemanticDocumentHeadingMarginsAndIndentation);
     DXUI_RUN_TEST(TestRichSemanticGeometryAtomicNavigationAndCancellation);

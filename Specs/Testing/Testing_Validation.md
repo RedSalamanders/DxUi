@@ -430,6 +430,11 @@ card containment, section spans, painted labels, the axis and event stems.
 A malformed fence retains its source beside a valid Timeline. Refused direct
 models preserve the published drawing and excessive geometry publishes no cards.
 
+The Copy, Move and operation-state diagrams keep crossing, bend and size budgets with installed
+fonts, and require captions, frames and parallel strokes to stay apart. Subgraph, repeated-loop and
+over-64-item graphs run in all four directions. The corridor router's own oracles select it
+explicitly, because the layered solver would otherwise rearrange those graphs.
+
 The measured F01–F04 flowchart regression checks the authored topology and published native geometry.
 In F01, the save-declined return uses its own right-side ports, and the retry return is straight.
 Require each return to preserve its label and upward arrow, take the direct Manhattan length between

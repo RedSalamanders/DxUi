@@ -23,6 +23,7 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <wincodec.h>
 
 namespace
 {
@@ -2118,6 +2119,37 @@ void TestRichTextEditorDiagramStructureUsesContentInk()
                     "SVG contains vector outlines and inline drawing data");
             RequireSucceeded(EncodeDiagramPng(window.Host().GetDeviceContext(), drawing, png), "rasterize the same drawing to PNG");
             Require(png.size() > 33u && png.starts_with("\x89PNG\r\n\x1a\n") && png[25u] == 6, "PNG advertises 32-bit RGBA output");
+            Require(! svg.contains("<rect "), "exports stay transparent by default");
+            const auto page = D2D1::ColorF(0x203040u);
+            std::string pageSvg, pagePng;
+            RequireSucceeded(EncodeDiagramSvg(drawing, pageSvg, page), "serialize the drawing over a page color");
+            const auto backing = pageSvg.find("<rect width=\"100%\" height=\"100%\" fill=\"#203040\" fill-opacity=\"1\"/>");
+            Require(backing != std::string::npos && backing < pageSvg.find("<path "), "the SVG background is painted before every connector");
+            RequireSucceeded(EncodeDiagramPng(window.Host().GetDeviceContext(), drawing, pagePng, page), "rasterize the drawing over a page color");
+            const auto corner = [](const std::string& bytes)
+            {
+                const auto apartment = wil::CoInitializeEx(COINIT_MULTITHREADED);
+                wil::com_ptr_nothrow<IWICImagingFactory> imaging;
+                RequireSucceeded(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(imaging.put())),
+                                 "create the PNG reader");
+                wil::com_ptr_nothrow<IWICStream> stream;
+                RequireSucceeded(imaging->CreateStream(stream.put()), "create the PNG stream");
+                std::vector<BYTE> copy(bytes.begin(), bytes.end());
+                RequireSucceeded(stream->InitializeFromMemory(copy.data(), static_cast<DWORD>(copy.size())), "open the PNG bytes");
+                wil::com_ptr_nothrow<IWICBitmapDecoder> decoder;
+                RequireSucceeded(imaging->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnLoad, decoder.put()), "decode the PNG");
+                wil::com_ptr_nothrow<IWICBitmapFrameDecode> frame;
+                RequireSucceeded(decoder->GetFrame(0u, frame.put()), "read the PNG frame");
+                std::array<BYTE, 4u> pixel{};
+                const WICRect area{0, 0, 1, 1};
+                RequireSucceeded(frame->CopyPixels(&area, 4u, 4u, pixel.data()), "read the corner pixel");
+                return pixel;
+            };
+            Require(corner(png)[3u] == 0u && corner(pagePng) == std::array<BYTE, 4u>{0x40, 0x30, 0x20, 0xff},
+                    "only the requested background fills the space around the diagram");
+            const auto kept = pageSvg;
+            Require(EncodeDiagramSvg(drawing, pageSvg, {0.f, 0.f, 0.f, 2.f}) == E_INVALIDARG && pageSvg == kept,
+                    "an invalid background is refused without replacing the output");
         }
         WindowHostBitmapCapture capture;
         Require(window.Host().DebugCaptureBitmap(capture), "capture diagram structure without desktop activation");

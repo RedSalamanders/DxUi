@@ -415,6 +415,12 @@ template <typename Check> inline void RasterOracle(Check&& check)
                         DWRITE_TEXT_METRICS metrics{};
                         DWRITE_OVERHANG_METRICS ink{};
                         THROW_IF_FAILED(layout->GetMetrics(&metrics));
+                        // Wrapped box labels are centered. Class members are a list.
+                        if (metrics.lineCount > 1u && std::wstring_view(source).starts_with(L"graph"))
+                        {
+                            THROW_IF_FAILED(layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+                            THROW_IF_FAILED(layout->GetMetrics(&metrics));
+                        }
                         THROW_IF_FAILED(layout->GetOverhangMetrics(&ink));
                         const auto left = std::min(metrics.left, -ink.left), top = std::min(metrics.top, -ink.top);
                         const double labelWidth =

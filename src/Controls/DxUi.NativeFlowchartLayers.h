@@ -1,7 +1,9 @@
 #pragma once
 #include "DxUi.NativeFlowchartLayout.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -13,15 +15,26 @@ namespace DxUi::RichText::Detail
 // The shared order constrains only items whose layer intervals overlap.
 struct FlowchartLayers
 {
-    static constexpr std::size_t Limit = 64u;
+    static constexpr std::size_t Limit = 128u;
+    // A diagram wider than a reading column is scaled down to fit. Within
+    // the same crossing count, trade slack for width only above this extent.
+    static constexpr double PageWidth = 960.0;
+    static constexpr double FrameGap  = 16.0;
     struct Item
     {
         std::size_t first{}, last{};
         double left{}, right{}, x{};
+        // A node is widest on its own layer, a link where its caption sits.
+        std::size_t caption{};
+        std::uint16_t mask{};
         bool Overlaps(const Item& other) const noexcept
         {
             return first <= other.last && other.first <= last;
         }
+    };
+    struct Frame
+    {
+        std::size_t first{std::numeric_limits<std::size_t>::max()}, last{}, members{};
     };
     struct Link
     {
@@ -34,7 +47,12 @@ struct FlowchartLayers
     std::array<Item, Limit> items{};
     std::array<Link, Limit> links{};
     Order order{}, position{}, best{};
-    std::size_t nodes{}, count{}, edgeCount{}, sweep{};
+    std::array<Frame, 16u> frames{};
+    std::size_t nodes{}, count{}, edgeCount{}, sweep{}, frameCount{};
+    bool staggered{};
+    // The distance each pair needs by who stands on the left, or a negative
+    // value for items that never share a layer. Used while narrowing.
+    std::array<std::array<float, Limit>, Limit> spacing{};
     Score bestScore{Limit * Limit, 0u};
 
     // Count inversions where two tracks first coexist and where they part.
@@ -150,9 +168,126 @@ struct FlowchartLayers
                 key[link.track] = pass == 0u ? (key[link.top] + key[link.bottom]) * .5 : key[pass == 1u ? link.top : link.bottom];
         for (std::size_t i = 0u; i < count; ++i)
             order[i] = i;
-        std::ranges::sort(std::span(order).first(count), [&](auto a, auto b) { return key[a] == key[b] ? (pass == 1u ? a > b : a < b) : key[a] < key[b]; });
+        // Members of a subgraph form one run in the order, so its frame can
+        // never enclose a stranger. Compare whole subgraphs by their mean.
+        std::array<double, 16u> frameKey{};
+        for (std::size_t g = 0u; g < frameCount; ++g)
+            for (std::size_t i = 0u; i < count; ++i)
+                if (items[i].mask & (1u << g))
+                    frameKey[g] += key[i] / static_cast<double>(frames[g].members);
+        const auto unit = [&](std::size_t item, std::size_t other)
+        {
+            const auto outer = static_cast<std::uint16_t>(items[item].mask & ~items[other].mask);
+            if (! outer)
+                return std::pair{key[item], item};
+            const auto g = static_cast<std::size_t>(std::countr_zero(outer));
+            return std::pair{frameKey[g], Limit + g};
+        };
+        std::ranges::sort(std::span(order).first(count),
+                          [&](auto a, auto b)
+        {
+            const auto first = unit(a, b), second = unit(b, a);
+            return first.first == second.first ? (pass == 1u ? first.second > second.second : first.second < second.second) : first.first < second.first;
+        });
         for (std::size_t i = 0u; i < count; ++i)
             position[order[i]] = i;
+    }
+    // The moving item stands at slot zero while its neighbors are examined.
+    bool Admits(std::size_t item, std::size_t slot) const noexcept
+    {
+        if (! frameCount)
+            return true;
+        const auto left  = slot ? items[order[slot]].mask : std::uint16_t{};
+        const auto right = slot + 1u < count ? items[order[slot + 1u]].mask : std::uint16_t{};
+        std::uint16_t shared{};
+        for (std::size_t g = 0u; g < frameCount; ++g)
+            if (frames[g].members > 1u)
+                shared = static_cast<std::uint16_t>(shared | (1u << g));
+        const auto own = items[item].mask;
+        return ! (left & right & ~own) && ! (own & shared & ~(left | right));
+    }
+    // Item insertion cannot carry a whole subgraph past its neighbor.
+    // Try every admissible position of one frame as a unit.
+    void MoveFrame(std::size_t g) noexcept
+    {
+        const auto bit = 1u << g;
+        Order block{}, rest{}, candidate{};
+        std::size_t inside{}, outside{};
+        std::uint16_t parents{}, peers{};
+        for (std::size_t i = 0u; i < count; ++i)
+        {
+            const auto item = order[i];
+            if (items[item].mask & bit)
+            {
+                parents         = static_cast<std::uint16_t>(items[item].mask & (bit - 1u));
+                block[inside++] = item;
+            }
+            else
+            {
+                peers           = static_cast<std::uint16_t>(peers | items[item].mask);
+                rest[outside++] = item;
+            }
+        }
+        if (! inside || ! outside)
+            return;
+        auto chosen = order;
+        auto score  = Measure();
+        for (std::size_t slot = 0u; slot <= outside; ++slot)
+        {
+            const auto left  = slot ? items[rest[slot - 1u]].mask : std::uint16_t{};
+            const auto right = slot < outside ? items[rest[slot]].mask : std::uint16_t{};
+            if ((left & right & ~parents) || (parents & peers & ~(left | right)))
+                continue;
+            std::copy_n(rest.begin(), slot, candidate.begin());
+            std::copy_n(block.begin(), inside, candidate.begin() + static_cast<std::ptrdiff_t>(slot));
+            std::copy(rest.begin() + static_cast<std::ptrdiff_t>(slot),
+                      rest.begin() + static_cast<std::ptrdiff_t>(outside),
+                      candidate.begin() + static_cast<std::ptrdiff_t>(slot + inside));
+            Place(candidate);
+            if (const auto current = Measure(); current < score)
+            {
+                score  = current;
+                chosen = candidate;
+            }
+        }
+        Place(chosen);
+        previousCrossings = static_cast<int>(score.first);
+        if (score < bestScore)
+        {
+            bestScore = score;
+            best      = order;
+        }
+    }
+    void Place(const Order& value) noexcept
+    {
+        order = value;
+        for (std::size_t i = 0u; i < count; ++i)
+            position[order[i]] = i;
+    }
+    Score Measure() const noexcept
+    {
+        Score result{};
+        for (std::size_t i = 0u; i < edgeCount; ++i)
+        {
+            const auto& a = links[i];
+            if (! a.track)
+                continue;
+            const auto& x = items[a.track];
+            for (const auto node : {a.top, a.bottom})
+                result.second += position[node] < position[a.track] ? position[a.track] - position[node] : position[node] - position[a.track];
+            for (std::size_t j = 0u; j < i; ++j)
+            {
+                const auto& b = links[j];
+                if (! b.track || ! x.Overlaps(items[b.track]))
+                    continue;
+                const auto& y   = items[b.track];
+                const auto test = [&](std::size_t left, std::size_t right)
+                { return left != right && (position[left] < position[right]) != (position[a.track] < position[b.track]); };
+                result.first += test(x.first < y.first ? a.track : a.top, y.first < x.first ? b.track : b.top);
+                result.first += test(x.last > y.last ? a.track : a.bottom, y.last > x.last ? b.track : b.bottom);
+            }
+        }
+        return result;
     }
     void Insert(std::size_t item) noexcept
     {
@@ -180,7 +315,7 @@ struct FlowchartLayers
             crossings += changes[i];
             travel += travelChanges[i];
             const Score candidate{static_cast<std::size_t>(crossings), static_cast<std::size_t>(travel)};
-            if (candidate < score || (candidate == score && i == initial))
+            if ((candidate < score || (candidate == score && i == initial)) && Admits(item, i))
             {
                 score = candidate;
                 slot  = i;
@@ -199,18 +334,151 @@ struct FlowchartLayers
         if (step == 0u && sweep % 4u == 0u)
             Seed(sweep / 4u);
         Insert(sweep % 2u ? count - 1u - step : step);
-        if (step + 1u != count || ++sweep < 12u)
+        if (step + 1u != count)
             return false;
-        order = best;
-        for (std::size_t i = 0u; i < count; ++i)
-            position[order[i]] = i;
+        if (frameCount)
+            MoveFrame(sweep % frameCount);
+        if (++sweep < 12u)
+            return false;
+        Place(best);
+        previousCrossings = static_cast<int>(bestScore.first);
         return true;
     }
 
+    // Strangers see the whole outermost subgraph around an item, over all
+    // its ranks. Relatives see only the layers the item itself occupies.
+    std::pair<std::size_t, std::size_t> Extent(std::size_t item, std::size_t other) const noexcept
+    {
+        const auto outer = static_cast<std::uint16_t>(items[item].mask & ~items[other].mask);
+        if (! outer)
+            return {items[item].first, items[item].last};
+        const auto& frame = frames[static_cast<std::size_t>(std::countr_zero(outer))];
+        return {std::min(frame.first, items[item].first), std::max(frame.last, items[item].last)};
+    }
+    bool Meets(std::size_t a, std::size_t b) const noexcept
+    {
+        if (items[a].mask == items[b].mask)
+            return items[a].Overlaps(items[b]);
+        const auto first = Extent(a, b), second = Extent(b, a);
+        return first.first <= second.second && second.first <= first.second;
+    }
     double Separation(std::size_t a, std::size_t b) const noexcept
     {
-        const auto textGap = std::clamp((items[a].right + items[b].left) * .2, 14.0, 28.0);
-        return items[a].right + items[b].left + (a < nodes && b < nodes ? 24.0 : textGap);
+        const auto& x    = items[a];
+        const auto& y    = items[b];
+        const auto apart = [](double text) { return text + std::clamp(text * .2, 14.0, 28.0); };
+        if (x.mask != y.mask)
+        {
+            const auto borders = std::popcount(static_cast<std::uint16_t>(x.mask ^ y.mask));
+            return apart(x.right + y.left) + FrameGap * static_cast<double>(borders);
+        }
+        if (a < nodes && b < nodes)
+            return x.right + y.left + 24.0;
+        if (! staggered || x.caption == y.caption)
+            return apart(x.right + y.left);
+        // Captions on different ranks can overlap across the flow. Only a
+        // stroke passes beside each of them.
+        return std::max(y.first <= x.caption && x.caption <= y.last ? apart(x.right) : 14.0,
+                        x.first <= y.caption && y.caption <= x.last ? apart(y.left) : 14.0);
+    }
+    void Space(std::size_t item) noexcept
+    {
+        for (std::size_t other = 0u; other < count; ++other)
+        {
+            const bool meets     = Meets(item, other);
+            spacing[item][other] = meets ? static_cast<float>(Separation(item, other)) : -1.0f;
+            spacing[other][item] = meets ? static_cast<float>(Separation(other, item)) : -1.0f;
+        }
+    }
+    bool BeginNarrow() noexcept
+    {
+        for (std::size_t i = 0u; i < count; ++i)
+            Space(i);
+        if (Shape().first <= static_cast<float>(PageWidth))
+            return false;
+        staggered = true;
+        for (std::size_t i = nodes; i < count; ++i)
+            Space(i);
+        return true;
+    }
+    // The packed width of the current order, floored at one page. The sum of
+    // the offsets lets a move that frees one of two tight chains count.
+    std::pair<float, float> Shape() const noexcept
+    {
+        std::array<float, Limit> place{};
+        float width{}, sum{};
+        for (std::size_t i = 0u; i < count; ++i)
+        {
+            const auto a    = order[i];
+            auto x          = static_cast<float>(items[a].left);
+            const auto& row = spacing[a];
+            for (std::size_t j = 0u; j < i; ++j)
+            {
+                const auto b = order[j];
+                if (row[b] >= 0.0f)
+                    x = std::max(x, place[b] + spacing[b][a]);
+            }
+            place[a] = x;
+            width    = std::max(width, x + static_cast<float>(items[a].right));
+            sum += x;
+        }
+        return {std::max(width, static_cast<float>(PageWidth)), sum};
+    }
+    // One item per event: first the rank of its caption, then a nearby slot
+    // that keeps the crossing count.
+    void Narrow(std::size_t item) noexcept
+    {
+        constexpr std::size_t reach = 6u;
+        auto shape                  = Shape();
+        if (shape.first <= static_cast<float>(PageWidth))
+            return;
+        const auto improves = [&](const auto& value)
+        { return value.first < shape.first - .5f || (value.first < shape.first + .5f && value.second < shape.second - 1.0f); };
+        auto& current = items[item];
+        if (item >= nodes && current.right > 0.0 && current.first != current.last)
+        {
+            auto chosen = current.caption;
+            for (auto layer = current.first; layer <= current.last; layer += 2u)
+            {
+                current.caption = layer;
+                Space(item);
+                if (const auto value = Shape(); improves(value))
+                {
+                    shape  = value;
+                    chosen = layer;
+                }
+            }
+            current.caption = chosen;
+            Space(item);
+        }
+        const auto initial = position[item];
+        // Bring the item to slot zero, as Admits and the deltas expect.
+        auto opened = order;
+        std::rotate(opened.begin(), opened.begin() + static_cast<std::ptrdiff_t>(initial), opened.begin() + static_cast<std::ptrdiff_t>(initial + 1u));
+        Place(opened);
+        Deltas changes{};
+        CrossingDeltas(item, initial, changes);
+        const auto from = initial > reach ? initial - reach : 0u, to = std::min(count - 1u, initial + reach);
+        auto chosen = initial;
+        int crossings{}, kept = previousCrossings;
+        for (std::size_t slot = 0u; slot <= to; ++slot)
+        {
+            crossings += changes[slot];
+            if (slot < from || slot == initial || crossings > previousCrossings || ! Admits(item, slot))
+                continue;
+            std::rotate(order.begin(), order.begin() + 1, order.begin() + static_cast<std::ptrdiff_t>(slot + 1u));
+            const auto value = Shape();
+            order            = opened;
+            if (improves(value))
+            {
+                shape  = value;
+                chosen = slot;
+                kept   = crossings;
+            }
+        }
+        std::rotate(opened.begin(), opened.begin() + 1, opened.begin() + static_cast<std::ptrdiff_t>(chosen + 1u));
+        Place(opened);
+        previousCrossings = kept;
     }
     // Compact from both boundaries. Their average satisfies every minimum
     // separation and centers ranks with slack instead of left-aligning them.
@@ -225,9 +493,9 @@ struct FlowchartLayers
             for (std::size_t j = 0u; j < i; ++j)
             {
                 const auto l = order[j], r = order[count - 1u - j];
-                if (items[a].Overlaps(items[l]))
+                if (Meets(a, l))
                     items[a].x = std::max(items[a].x, items[l].x + Separation(l, a));
-                if (items[b].Overlaps(items[r]))
+                if (Meets(b, r))
                     reverse[b] = std::max(reverse[b], reverse[r] + Separation(b, r));
             }
         }
@@ -241,7 +509,7 @@ struct FlowchartLayers
         auto& current = items[id];
         double low = -std::numeric_limits<double>::max(), high = -low;
         for (std::size_t i = 0u; i < count; ++i)
-            if (i != id && current.Overlaps(items[i]))
+            if (i != id && Meets(id, i))
             {
                 if (position[i] < position[id])
                     low = std::max(low, items[i].x + Separation(i, id));

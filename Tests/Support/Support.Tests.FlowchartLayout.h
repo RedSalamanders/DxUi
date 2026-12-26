@@ -33,7 +33,10 @@ template <typename Check> inline std::shared_ptr<const FlowchartLayoutPlan> Comp
     return layout.Published();
 }
 template <typename Check>
-inline std::shared_ptr<const FlowchartLayoutPlan> Place(std::shared_ptr<const FlowchartModel> graph, Check&& check, std::size_t budget = 1u)
+inline std::shared_ptr<const FlowchartLayoutPlan> Place(std::shared_ptr<const FlowchartModel> graph,
+                                                        Check&& check,
+                                                        std::size_t budget         = 1u,
+                                                        FlowchartStrategy strategy = FlowchartStrategy::Best)
 {
     const std::vector<FlowchartSize> nodes(graph->nodes.size(), {16.0, 12.0});
     std::vector<FlowchartSize> edges(graph->edges.size(), FlowchartSize{});
@@ -45,7 +48,7 @@ inline std::shared_ptr<const FlowchartLayoutPlan> Place(std::shared_ptr<const Fl
         if (! graph->edges[index].label.empty())
             edges[index] = {20.0, 12.0};
     NativeFlowchartLayout layout;
-    layout.Begin(std::move(graph), nodes, edges, endpointLabels, endpointLabels, groups);
+    layout.Begin(std::move(graph), nodes, edges, endpointLabels, endpointLabels, groups, {}, strategy);
     return Complete(layout, check, budget);
 }
 inline bool Near(double a, double b) noexcept
@@ -53,6 +56,7 @@ inline bool Near(double a, double b) noexcept
     return std::abs(a - b) < 0.000001;
 }
 template <typename Check> inline void Invariants(const FlowchartLayoutPlan& plan, Check&& check);
+inline std::size_t ProperRouteCrossings(std::span<const FlowchartPlacedEdge> edges) noexcept;
 
 template <typename Check> inline void ReadableFeedbackRoutes(Check&& check)
 {
@@ -152,7 +156,7 @@ template <typename Check> inline void Geometry(Check&& check)
     for (std::size_t index = 0u; index < std::size(expected); ++index)
         check(Near(plan->edges[0u].path[index].x, expected[index].x) && Near(plan->edges[0u].path[index].y, expected[index].y),
               "unambiguous adjacent ranks use the independent direct centerline oracle");
-    check(plan->edges[0u].hasArrow && Near(plan->edges[0u].arrow[1u].x, 24.0) && Near(plan->edges[0u].arrow[1u].y, 88.0),
+    check(plan->edges[0u].hasArrow && Near(plan->edges[0u].arrow[1u].x, 23.0) && Near(plan->edges[0u].arrow[1u].y, 86.0),
           "arrow head ends on the target shape boundary");
     for (const auto direction : {L"TB", L"BT", L"LR", L"RL"})
     {
@@ -492,7 +496,8 @@ template <typename Check> inline void Geometry(Check&& check)
     for (std::size_t index = 0u; index < dense->edges.size(); ++index)
     {
         const auto& edge = dense->edges[index];
-        check(edge.separateCrossings && std::ranges::all_of(edge.path, [left, right](auto point) { return point.x >= left && point.x <= right; }),
+        check((edge.separateCrossings || edge.bridgeCrossings) &&
+                  std::ranges::all_of(edge.path, [left, right](auto point) { return point.x >= left && point.x <= right; }),
               "every dense join stays in the rank's interior channels");
         for (std::size_t prior = 0u; prior < index; ++prior)
         {
@@ -613,7 +618,7 @@ template <typename Check> inline void Geometry(Check&& check)
     laneLabels[1u] = laneLabels[2u] = {8.0, 12.0};
     laneLabels[3u]                  = {80.0, 12.0};
     NativeFlowchartLayout laneLayout;
-    laneLayout.Begin(lanesGraph, laneNodes, laneLabels);
+    laneLayout.Begin(lanesGraph, laneNodes, laneLabels, {}, {}, {}, {}, FlowchartStrategy::Corridors);
     const auto variableLanes = Complete(laneLayout, check);
     check(variableLanes->issue == FlowchartLayoutIssue::None && variableLanes->edges.size() == 9u &&
               Near(variableLanes->edges[1u].path[2u].x - variableLanes->edges[0u].path[2u].x, 108.0) &&
@@ -632,7 +637,7 @@ template <typename Check> inline void Geometry(Check&& check)
             for (auto& dimension : labels)
                 std::swap(dimension.width, dimension.height);
         NativeFlowchartLayout variedLayout;
-        variedLayout.Begin(varied, laneNodes, labels);
+        variedLayout.Begin(varied, laneNodes, labels, {}, {}, {}, {}, FlowchartStrategy::Corridors);
         const auto bands = Complete(variedLayout, check);
         check(bands->issue == FlowchartLayoutIssue::None && bands->edges.size() == 9u, "the labeled fan survives a change of direction");
         Invariants(*bands, check);
@@ -645,7 +650,9 @@ template <typename Check> inline void Geometry(Check&& check)
                          : Near(cross(1u) - cross(0u), 108.0) && Near(cross(2u) - cross(1u), 16.0),
               "sibling tracks maintain their order and sufficient separation under reflection");
     }
-    const auto sharedLanes = Place(Graph(L"flowchart TD;A-->B;B-->C;C-->D;D-->E;E-->F;A-->C;D-->F;B-->D"), check);
+    constexpr std::wstring_view skippingLinks = L"flowchart TD;A-->B;B-->C;C-->D;D-->E;E-->F;A-->C;D-->F;B-->D";
+    check(ProperRouteCrossings(Place(Graph(skippingLinks), check)->edges) == 0u, "links over intermediate ranks take sides without crossing");
+    const auto sharedLanes = Place(Graph(skippingLinks), check, 1u, FlowchartStrategy::Corridors);
     check(sharedLanes->issue == FlowchartLayoutIssue::None && sharedLanes->edges.size() == 8u &&
               Near(sharedLanes->edges[5u].path[2u].x, sharedLanes->edges[6u].path[2u].x) &&
               ! Near(sharedLanes->edges[5u].path[2u].x, sharedLanes->edges[7u].path[2u].x),
@@ -809,8 +816,13 @@ template <typename Check> inline void CrossingReduction(Check&& check)
     // has one adjacent-rank inversion and two proper routed crossings.
     for (const auto direction : {L"TD", L"BT", L"LR", L"RL"})
     {
-        const auto graph  = Graph(std::wstring(L"graph ") + direction + L";A;B;C;X;Y;Z;A-->X;A-->Y;B-->X");
-        const auto single = Place(graph, check, 1u), batched = Place(graph, check, 113u);
+        const auto relations = std::wstring(L"graph ") + direction + L";A;B;C;X;Y;Z;A-->X;A-->Y;B-->X";
+        const auto solved    = Place(Graph(relations), check);
+        Invariants(*solved, check);
+        check(ProperRouteCrossings(solved->edges) == 0u, "reordering and separate ports remove every crossing of a planar graph");
+        const auto graph   = Graph(relations);
+        const auto single  = Place(graph, check, 1u, FlowchartStrategy::Corridors);
+        const auto batched = Place(graph, check, 113u, FlowchartStrategy::Corridors);
         Invariants(*single, check);
         const bool vertical = direction[0] == L'T' || direction[0] == L'B';
         const auto center   = [](const FlowchartLayoutPlan& plan, std::size_t node)
@@ -872,7 +884,9 @@ template <typename Check> inline void CrossingReduction(Check&& check)
     }
     // In this graph the candidate has three proper crossings versus two in
     // source order. Retain the latter even though its endpoint score is worse.
-    const auto guarded = Place(Graph(L"graph TD;A;B;C;X;Y;Z;A-->X;A-->Y;B-->Y;C-->X;C-->Y"), check, 7u);
+    constexpr std::wstring_view guardedLinks = L"graph TD;A;B;C;X;Y;Z;A-->X;A-->Y;B-->Y;C-->X;C-->Y";
+    check(ProperRouteCrossings(Place(Graph(guardedLinks), check, 7u)->edges) <= 1u, "the layered solver improves on both adjacent-rank orders");
+    const auto guarded = Place(Graph(guardedLinks), check, 7u, FlowchartStrategy::Corridors);
     Invariants(*guarded, check);
     check(guarded->nodes[0u].bounds.x < guarded->nodes[1u].bounds.x && guarded->nodes[1u].bounds.x < guarded->nodes[2u].bounds.x &&
               guarded->nodes[3u].bounds.x < guarded->nodes[4u].bounds.x,
@@ -903,6 +917,104 @@ template <typename Check> inline void CrossingReduction(Check&& check)
             check(layout.Advance(1u).workUnits == 1u, "crossing staging consumes one bounded event");
         layout.Cancel();
         check(! layout.HasPendingPreparation() && layout.Published() == prior, "cancelling ordering or route evaluation preserves the previous publication");
+    }
+}
+// Captions, frames and strokes stay apart whichever strategy placed them.
+template <typename Check> inline void SeparateContent(const FlowchartModel& graph, const FlowchartLayoutPlan& plan, Check&& check)
+{
+    const auto covers = [](FlowchartRect a, FlowchartRect b)
+    { return a.x + a.width > b.x + .5 && b.x + b.width > a.x + .5 && a.y + a.height > b.y + .5 && b.y + b.height > a.y + .5; };
+    for (std::size_t edge = 0u; edge < plan.edges.size(); ++edge)
+    {
+        const auto& path = plan.edges[edge].path;
+        const auto mask  = graph.nodes[graph.edges[edge].from].groupMask | graph.nodes[graph.edges[edge].to].groupMask;
+        for (std::size_t leg = 1u; leg < path.size(); ++leg)
+        {
+            const FlowchartRect line{std::min(path[leg - 1u].x, path[leg].x),
+                                     std::min(path[leg - 1u].y, path[leg].y),
+                                     std::abs(path[leg - 1u].x - path[leg].x),
+                                     std::abs(path[leg - 1u].y - path[leg].y)};
+            for (std::size_t other = 0u; other < plan.edges.size(); ++other)
+                check(other == edge || ! plan.edges[other].hasLabel || ! covers(line, plan.edges[other].label), "no connector runs through another caption");
+            for (std::size_t group = 0u; group < plan.groups.size(); ++group)
+            {
+                check(! covers(line, plan.groups[group].label), "no connector runs through a frame title");
+                // Ranks on both sides of a frame can only meet across it.
+                const FlowchartRect turn{path[leg].x - 1.0, path[leg].y - 1.0, 2.0, 2.0};
+                check((mask & (1u << group)) || ! covers(turn, plan.groups[group].bounds), "an unrelated connector never turns inside a frame");
+            }
+        }
+        for (std::size_t group = 0u; plan.edges[edge].hasLabel && group < plan.groups.size(); ++group)
+            check((mask & (1u << group)) || ! covers(plan.edges[edge].label, plan.groups[group].bounds), "unrelated captions stay outside a frame");
+    }
+    for (std::size_t group = 0u; group < plan.groups.size(); ++group)
+        for (std::size_t node = 0u; node < plan.nodes.size(); ++node)
+        {
+            const auto& frame = plan.groups[group].bounds;
+            const auto& shape = plan.nodes[node].bounds;
+            const bool inside =
+                frame.x <= shape.x && frame.y <= shape.y && frame.x + frame.width >= shape.x + shape.width && frame.y + frame.height >= shape.y + shape.height;
+            check((graph.nodes[node].groupMask & (1u << group)) ? inside : ! covers(frame, shape), "a frame holds its members and nothing else");
+        }
+}
+// Subgraphs, repeated self-loops and graphs over 64 items reach the layered
+// solver in every direction. The budgets come from hand-drawn arrangements.
+template <typename Check> inline void LayeredFlowcharts(Check&& check)
+{
+    constexpr std::wstring_view services = L"\nClient --> Gateway\nsubgraph Edge[Edge]\nGateway --> Auth\nAuth -->|no| Login\nend\n"
+                                           L"subgraph Core[Core]\nOrders -->|reserve| Stock\nOrders -->|charge| Pay\nStock -->|short| Orders\nend\n"
+                                           L"Auth -->|yes| Orders\nPay -->|receipt| Mail\nPay -->|declined| Login\nStock -->|pick| Ware\n"
+                                           L"Login -->|retry| Client\nClient -->|status| Mail\n";
+    constexpr std::wstring_view nested   = L"\nA --> B\nsubgraph Outer[Outer]\nB --> C\nsubgraph Inner[Inner]\nC --> D\nC --> E\nend\nD --> F\nE --> F\nend\n"
+                                           L"F --> G\nA --> G\nE -->|warn| H\nF -->|fail| A\n";
+    constexpr std::wstring_view loops    = L"\nA --> B\nB -->|again| B\nB -->|once more| B\nA --> C\nC --> D\nB --> D\nA --> D\nD --> A\n";
+    std::wstring wide                    = L"\n";
+    for (std::size_t index = 0u; index < 36u; ++index)
+        wide += L"N" + std::to_wstring(index) + L" -->|to| N" + std::to_wstring(index + 1u) + L"\n";
+    for (std::size_t index = 0u; index < 9u; ++index)
+        wide += L"N" + std::to_wstring(index * 4u) + L" --> N" + std::to_wstring(index * 4u + 3u) + L"\n";
+    for (const auto direction : {L"TD", L"BT", L"LR", L"RL"})
+        for (const auto& [body, limit] : {std::pair{services, std::size_t{2u}},
+                                          std::pair{nested, std::size_t{1u}},
+                                          std::pair{loops, std::size_t{0u}},
+                                          std::pair{std::wstring_view(wide), std::size_t{0u}}})
+        {
+            const auto graph = Graph(std::wstring(L"flowchart ") + direction + std::wstring(body));
+            const auto plan  = Place(graph, check);
+            check(plan->issue == FlowchartLayoutIssue::None && plan->edges.size() == graph->edges.size() && plan->groups.size() == graph->groups.size(),
+                  "frames, loops and longer flows keep their complete native geometry");
+            if (plan->issue != FlowchartLayoutIssue::None)
+                continue;
+            Invariants(*plan, check);
+            SeparateContent(*graph, *plan, check);
+            check(ProperRouteCrossings(plan->edges) <= limit, "frames, loops and longer flows stay within their crossing budget");
+        }
+}
+// Draft has three connectors on the face where Review has two. Their ports are
+// spaced separately, and the direct link must still run straight.
+template <typename Check> inline void StraightSharedPorts(Check&& check)
+{
+    for (const auto direction : {L"TD", L"BT", L"LR", L"RL"})
+    {
+        const auto graph = Graph(std::wstring(L"flowchart ") + direction + L"\nA[Draft]-->B[Review]\nB-->C[Ready]\nB-->A\nA-->C\nC-->D[Published]\n");
+        const auto plan  = Place(graph, check);
+        check(plan->issue == FlowchartLayoutIssue::None && plan->edges.size() == 5u, "the shared-port flow is laid out");
+        if (plan->issue != FlowchartLayoutIssue::None)
+            continue;
+        Invariants(*plan, check);
+        SeparateContent(*graph, *plan, check);
+        const bool vertical = std::wstring_view(direction) == L"TD" || std::wstring_view(direction) == L"BT";
+        for (const auto index : {0u, 1u, 2u, 4u})
+        {
+            const auto& edge = plan->edges[index];
+            const auto cross = [&](const FlowchartPoint& point) { return vertical ? point.x : point.y; };
+            check(std::ranges::all_of(edge.path, [&](const auto& point) { return std::abs(cross(point) - cross(edge.path.front())) < .001; }),
+                  "a link between adjacent aligned boxes runs straight when both faces are shared");
+            check(std::abs(cross(edge.arrow.front()) - cross(edge.path.back())) < .001, "the arrowhead follows its straightened connector");
+        }
+        check(std::abs((vertical ? plan->edges[0u].path.front().x - plan->edges[2u].path.front().x
+                                 : plan->edges[0u].path.front().y - plan->edges[2u].path.front().y)) >= 10.0,
+              "the straightened link keeps its distance from the return");
     }
 }
 template <typename Check> inline void NotesAvoidRoutes(Check&& check)
