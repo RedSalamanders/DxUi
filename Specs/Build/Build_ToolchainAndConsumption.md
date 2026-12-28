@@ -344,7 +344,9 @@ WIL and the vcpkg tool revision are pinned. The consumer-facing `vcpkg-install.p
 A normal product restore in PowerShell 7 with output under DxUi's `.build` uses the pinned CI engine for
 compiler selection, complete checkout, overlay generation and manifest arguments. Source-only consumers,
 Windows PowerShell 5.1 and a consumer-supplied external output use the compatible source helpers below.
-Both paths retain the tool and platform leases.
+Both paths retain the tool and platform leases. The compatible source helper stages a new complete
+vcpkg checkout beside the managed directory, verifies the clean detached pin, and renames it into place.
+A failed clone or checkout discards its stage and leaves the managed directory available for retry.
 Restore coordinates by the canonical output root. Checkout selection and bootstrap take an exclusive tooling
 lease; each installer retains a shared tooling lease until vcpkg exits. A current checkout is verified under
 that read lease without waiting for another platform's install. Platform-private install, buildtree, package

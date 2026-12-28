@@ -109,19 +109,8 @@ if ($useSharedToolchain) {
     Initialize-CiVcpkgCheckout -ProjectRoot $repoRoot -Path $toolRoot -Repository $repository -Commit $commit
 } else {
     if (-not (Test-Path -LiteralPath (Join-Path $toolRoot '.git') -PathType Container)) {
-        if (Test-Path -LiteralPath $toolRoot) {
-            throw "The managed vcpkg path exists but is not a Git checkout: $toolRoot"
-        }
-
         Write-Host "Cloning pinned vcpkg tooling into $toolRoot" -ForegroundColor Cyan
-        # A complete clone: vcpkg extracts each versioned port with git read-tree and checkout-index in an environment
-        # that holds only GIT_INDEX_FILE. Without SystemRoot that git resolves no host, so it cannot fetch an object a
-        # partial clone left on the server ("Could not resolve host: github.com" for a promisor object).
-        # Set only this managed checkout: relocated consumers may exceed traditional Win32 path limits.
-        & git.exe clone -c core.longpaths=true $repository $toolRoot
-        if ($LASTEXITCODE -ne 0) {
-            throw "git clone failed with exit code $LASTEXITCODE."
-        }
+        Initialize-DxUiVcpkgToolSource -BuildRoot $buildRoot -Repository $repository -Commit $commit
     }
 
     $origin = & git.exe -C $toolRoot remote get-url origin

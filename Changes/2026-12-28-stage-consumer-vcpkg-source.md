@@ -1,0 +1,1 @@
+- Stage the exact vcpkg checkout for source-only consumers before publishing it, so a failed clone or checkout can be retried under the existing tool lease.
