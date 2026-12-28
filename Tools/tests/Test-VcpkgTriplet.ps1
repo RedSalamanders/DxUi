@@ -196,7 +196,7 @@ Invoke-TestCase 'vcpkg-install.ps1 keeps its interface, fails early and passes t
     $sharedToolsetAt = $script.IndexOf('Get-CiDefaultMsvcToolset', [StringComparison]::Ordinal)
     $legacyToolsetAt = $script.IndexOf('Get-DxUiDefaultToolset', [StringComparison]::Ordinal)
     Assert-True ($sharedToolsetAt -ge 0 -and $legacyToolsetAt -ge 0) 'both paths read the default toolset'
-    foreach ($later in @('Initialize-CiVcpkgCheckout', 'Initialize-CiVcpkgExecutable', 'git.exe clone', 'bootstrap-vcpkg.bat', '& $vcpkg @arguments')) {
+    foreach ($later in @('Initialize-CiVcpkgCheckout', 'Initialize-CiVcpkgExecutable', 'Initialize-DxUiVcpkgToolSource', 'bootstrap-vcpkg.bat', '& $vcpkg @arguments')) {
         $at = $script.IndexOf($later, [StringComparison]::Ordinal)
         Assert-True ($at -gt [Math]::Max($sharedToolsetAt, $legacyToolsetAt)) "the toolset is read before '$later', so a broken installation fails before anything is cloned or run"
     }
@@ -210,11 +210,15 @@ Invoke-TestCase 'vcpkg-install.ps1 keeps its interface, fails early and passes t
 
 Invoke-TestCase 'vcpkg-install.ps1 keeps the vcpkg checkout complete, because vcpkg reads ports with Git that cannot fetch' {
     $script = [IO.File]::ReadAllText((Join-Path $repository 'vcpkg-install.ps1'))
-    $clones = @($script -split "`n" | Where-Object { $_ -match '^\s*&\s*git\.exe\s+clone\s' })
+    $module = [IO.File]::ReadAllText((Join-Path $repository 'Tools/VcpkgRestore.psm1'))
+    $source = $script + [Environment]::NewLine + $module
+    $clones = @($source -split '\r?\n' | Where-Object { $_ -match '^\s*&\s*git\.exe\s+(?:-c\s+core\.longpaths=true\s+)?clone\s' })
     Assert-Equal 1 $clones.Count 'one clone'
     Assert-True (-not $clones[0].Contains('--filter')) "the clone fetches every object: $($clones[0].Trim())"
-    Assert-True (-not ($script -match '\bfetch\s+--depth\b')) 'the pinned commit is never fetched shallow'
-    Assert-True $script.Contains('rev-parse --verify --quiet "$commit^{commit}"') 'the pinned commit is fetched only when it is missing'
+    Assert-True (-not ($source -match '\bfetch\s+--depth\b')) 'the pinned commit is never fetched shallow'
+    $pinProbe = 'rev-parse --verify --quiet "$commit^{commit}"'
+    Assert-True ($script.IndexOf($pinProbe, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+        $module.IndexOf($pinProbe, [StringComparison]::OrdinalIgnoreCase) -ge 0) 'existing and staged checkouts fetch the pin only when it is missing'
     $isCurrent = $script.IndexOf('$isToolCurrent=', [StringComparison]::Ordinal)
     $initialize = $script.IndexOf('$initializeTool=', [StringComparison]::Ordinal)
     $partial = 'config --get remote.origin.partialclonefilter'
