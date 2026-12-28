@@ -22,13 +22,13 @@ function Get-DxUiNativeMSBuildHost {
     switch($Architecture){
         X64 {return 'amd64'}
         Arm64 {return 'arm64'}
-        default {throw 'SDK MSBuild requires a native x64 or ARM64 host.'}
+        default {throw 'DxUi requires a native x64 or ARM64 MSBuild host.'}
     }
 }
 
 function Get-DxUiNativeMSBuild {
     <#
-    .SYNOPSIS Selects the native SDK MSBuild executable in a discovered Visual Studio installation.
+    .SYNOPSIS Selects the native MSBuild executable in a discovered Visual Studio installation.
     .PARAMETER Installation Existing installation returned by Get-DxUiVisualStudioInstallation.
     .OUTPUTS Absolute amd64/arm64 MSBuild.exe path. Reads only; missing native hosts fail without fallback.
     #>
@@ -36,7 +36,7 @@ function Get-DxUiNativeMSBuild {
     param([Parameter(Mandatory)][string]$Installation)
     $hostFolder=Get-DxUiNativeMSBuildHost
     $path=Join-Path $Installation "MSBuild/Current/Bin/$hostFolder/MSBuild.exe"
-    if(-not [IO.File]::Exists($path)){throw 'Native SDK MSBuild is missing from the selected installation.'}
+    if(-not [IO.File]::Exists($path)){throw "Native MSBuild is missing: $path"}
     return [IO.Path]::GetFullPath($path)
 }
 

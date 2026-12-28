@@ -1,0 +1,1 @@
+- Run the ComboBox landing and Tree glide tests with explicit animation settings, and use native MSBuild for standalone builds and their build receipts.

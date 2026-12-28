@@ -6,15 +6,9 @@ $ErrorActionPreference='Stop'
 if(-not $Root){$Root=(& git -C $PSScriptRoot rev-parse --show-toplevel).Trim()}
 $Root=[IO.Path]::GetFullPath($Root)
 if(-not $IsWindows){Write-Host 'SKIP Release build-policy evaluation: Windows MSVC required; native qualification remains open.';return}
-$vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-$installation=(& $vswhere -latest -prerelease -products '*' -requires Microsoft.Component.MSBuild -property installationPath).Trim()
-$msbuild=Join-Path $installation 'MSBuild/Current/Bin/amd64/MSBuild.exe'
-$nativeToolArchitecture='Native64Bit'
-if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()-eq 'Arm64'){
-    $msbuild=Join-Path $installation 'MSBuild/Current/Bin/arm64/MSBuild.exe'
-    $nativeToolArchitecture='NativeARM64'
-}
-if(-not(Test-Path -LiteralPath $msbuild)){throw 'Install Visual Studio 2026 with MSVC 14.52 C++ tools.'}
+Import-Module (Join-Path $Root 'Tools/VisualStudio.psm1') -Force
+$msbuild=Get-DxUiNativeMSBuild -Installation (Get-DxUiVisualStudioInstallation)
+$nativeToolArchitecture=if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'){'NativeARM64'}else{'Native64Bit'}
 $scratch=Join-Path $Root ('.build/ReleaseBuildPolicy/'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
 $nativePolicyFile=Join-Path $Root 'Build/NativeBuildPolicy.targets'

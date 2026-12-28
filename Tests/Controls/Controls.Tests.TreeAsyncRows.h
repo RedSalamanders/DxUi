@@ -959,6 +959,9 @@ inline void TestTreeGlideFrameAsksOnePerRun()
 {
     using namespace DxUi;
     PendingTreeFixture fixture(100u, ModelRowState::Ready);
+    ThemePalette theme  = fixture.host.GetTheme();
+    theme.reducedMotion = false;
+    fixture.host.SetTheme(theme);
     fixture.model.rows[0].hasChildren = true;
     ExpandingPendingTreeDelegate delegate;
     delegate.fixture  = &fixture;

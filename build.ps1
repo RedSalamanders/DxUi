@@ -210,8 +210,7 @@ Import-Module (Join-Path $PSScriptRoot 'Tools/PerformancePolicy.psm1') -Force
 $discovery = Invoke-DxUiBuildPhase -Phase VisualStudioDiscovery -Body {
     Import-Module (Join-Path $PSScriptRoot 'Tools/VisualStudio.psm1') -Force
     $installation = Get-DxUiVisualStudioInstallation
-    $msbuild = Join-Path $installation 'MSBuild/Current/Bin/MSBuild.exe'
-    if (-not (Test-Path -LiteralPath $msbuild)) { throw "MSBuild is missing: $msbuild" }
+    $msbuild = Get-DxUiNativeMSBuild -Installation $installation
     @{ installation=$installation; msbuild=$msbuild }
 }
 $installation = $discovery.installation
@@ -339,7 +338,7 @@ Write-Host 'Build configuration:' -ForegroundColor Cyan
 Write-Host "  Configuration: $Configuration"
 Write-Host "  Platform:      $Platform"
 Write-Host "  Target:        $target"
-Write-Host "  Toolchain:     $installation" -ForegroundColor DarkGray
+Write-Host "  MSBuild:      $msbuild" -ForegroundColor DarkGray
 Write-Host "  Output:        $output" -ForegroundColor DarkGray
 Write-Host ''
 if ($Clean) { Write-Host 'Cleaning DxUi...' -ForegroundColor Yellow }
