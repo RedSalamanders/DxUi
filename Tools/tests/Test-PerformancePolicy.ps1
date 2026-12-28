@@ -647,7 +647,8 @@ function Get-DxUiVisualStudioInstallation { Join-Path (Split-Path -Parent $PSScr
 function Get-DxUiNativeMSBuild([string]$Installation) { Join-Path $Installation 'MSBuild/Current/Bin/amd64/MSBuild.exe' }
 Export-ModuleMember -Function Get-DxUiVisualStudioInstallation, Get-DxUiNativeMSBuild
 '@
-    foreach ($path in @('toolchain/vs/MSBuild/Current/Bin/amd64/MSBuild.exe','toolchain/vs/MSBuild/Current/Bin/amd64/Microsoft.Build.dll','toolchain/vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt',
+    $msbuildAssembly = 'toolchain/vs/MSBuild/Current/Bin/amd64/Microsoft.Build.dll'
+    foreach ($path in @('toolchain/vs/MSBuild/Current/Bin/amd64/MSBuild.exe',$msbuildAssembly,'toolchain/vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt',
             'toolchain/msvc/bin/Hostx86/x64/cl.exe','toolchain/msvc/bin/Hostx86/x64/link.exe','toolchain/msvc/bin/Hostx86/x64/lib.exe','toolchain/msvc/bin/Hostx86/x64/backend.dll',
             'toolchain/msvc/include/stl.h','toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h','toolchain/msvc/atlmfc/lib/x64/atl.lib',
             'toolchain/vs/VC/Auxiliary/VS/include/aux.h','toolchain/vs/VC/Auxiliary/VS/UnitTest/include/test.h','toolchain/vs/VC/Auxiliary/VS/lib/x64/aux.lib','toolchain/vs/VC/Auxiliary/VS/UnitTest/lib/test.lib',
@@ -770,7 +771,7 @@ Export-ModuleMember -Function Get-DxUiVisualStudioInstallation, Get-DxUiNativeMS
         }
         foreach ($path in @('toolchain/msvc/bin/Hostx86/x64/cl.exe','toolchain/msvc/bin/Hostx86/x64/backend.dll','toolchain/msvc/bin/Hostx86/x64/link.exe',
                 'toolchain/msvc/bin/Hostx86/x64/lib.exe','toolchain/sdk/bin/10.0/x86/fxc.exe','toolchain/sdk/bin/10.0/x86/d3dcompiler_47.dll','toolchain/targets/fixture-tasks.dll',
-                'toolchain/vs/MSBuild/Current/Bin/Microsoft.Build.dll','toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h',
+                $msbuildAssembly,'toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h',
                 'toolchain/sdk/Include/10.0/winrt/winrt.h','toolchain/sdk/Include/10.0/cppwinrt/winrt/base.h','toolchain/netfx/Include/um/netfx.h',
                 'toolchain/vs/VC/Auxiliary/VS/UnitTest/include/test.h','toolchain/vs/VC/Auxiliary/VS/lib/x64/aux.lib')) {
             $full = Join-Path $root $path
