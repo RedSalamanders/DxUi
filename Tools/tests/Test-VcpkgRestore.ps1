@@ -41,4 +41,26 @@ Invoke-FixtureCase 'platform installs isolate same-platform contenders and allow
     }finally{if($independent){$independent.Dispose()};if($arm){$arm.Dispose()};$x64.Dispose()}
     Assert-True (Test-Path -LiteralPath (Join-Path $root '.vcpkg-install.x64.lock')) 'A released lease removed its stable identity.'
 }
+Invoke-FixtureCase 'source-only initialization publishes a complete verified pin and permits retry after failure' {
+    param($root)
+    $origin = Join-Path $root 'origin'
+    $output = Join-Path $root 'output'
+    [void][IO.Directory]::CreateDirectory($output)
+    & git.exe init -q $origin
+    Assert-Equal 0 $LASTEXITCODE 'Initialize fixture origin'
+    [IO.File]::WriteAllText((Join-Path $origin 'port.txt'), 'fixture')
+    & git.exe -C $origin add port.txt
+    Assert-Equal 0 $LASTEXITCODE 'Stage fixture port'
+    & git.exe -C $origin -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+    Assert-Equal 0 $LASTEXITCODE 'Commit fixture port'
+    $commit = & git.exe -C $origin rev-parse HEAD
+    $destination = Join-Path $output 'vcpkg-tool'
+    Assert-Throws { Initialize-DxUiVcpkgToolSource -BuildRoot $output -Repository $origin -Commit ('0' * 40) } 'Missing pin'
+    Assert-True (-not (Test-Path -LiteralPath $destination)) 'Failed initialization published an incomplete checkout.'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $output -Force).Count 'Failed stage was not removed'
+    Initialize-DxUiVcpkgToolSource -BuildRoot $output -Repository $origin -Commit $commit
+    Assert-Equal $commit (& git.exe -C $destination rev-parse HEAD) 'Published pin'
+    Assert-Equal 'false' (& git.exe -C $destination rev-parse --is-shallow-repository) 'Published clone is complete'
+    Assert-Equal 'fixture' ([IO.File]::ReadAllText((Join-Path $destination 'port.txt'))) 'Published port contents'
+}
 Complete-TestRun 'vcpkg restore coordination'
