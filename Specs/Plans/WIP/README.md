@@ -7,6 +7,8 @@ file, and ends with an em dash and its purpose. `ACTIVE` is executable work, `HO
 unresolved product intent, and `RETIRED` a bounded tombstone that names its retirement date, reason, current
 owner, and a `git show` recovery command.
 
+- **ACTIVE**: [Native Release qualification recovery](2026-12-28_NativeReleaseQualificationRecovery.md) — restore the x64 Embedded and Tree checks and the ARM64 test-enabled build.
+
 - **ACTIVE**: [Suites owed on the merged code of part 2](FocusSuitesAfterPart2_2026-12-25.md) — a proof to take, at a time the developer names: performance and motion part 2 was merged with its nineteen suites that take no focus proven on its final code, and with `Menu`, `NativeTextInput`, the menu resource fixtures and `Gallery` proven on an older code only (the developer's decision of 25 December 2026: "test will be later"); the plan holds the commands, what each run must show, what changed since their last run and what to do when one fails.
 
 - **ACTIVE**: [Audit simplifications](AuditSimplifications_2026-12-22.md) — HIGH PRIORITY, the next plan to run once performance and motion part 2 is merged: the seven refactorings that the two red-team audits of 21 December 2026 proposed beside their findings (one set of keyed motion slots, one rows glide for the `Grid` and the `Tree`, one motion box in the public header, the Windows includes of the public headers, and three on the rich text page flow), none started.

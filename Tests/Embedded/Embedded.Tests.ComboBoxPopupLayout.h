@@ -376,7 +376,9 @@ struct FadingListScene final
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "fading list graphics");
         Hr(view.Attach(std::move(graphics), DxUi::EmbeddedCallbacks{this, &Request, &Now}), "fading list view");
-        view.Controls().SetTheme(DxUi::MakeDefaultThemePalette(false));
+        DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
+        theme.reducedMotion      = false;
+        view.Controls().SetTheme(theme);
         auto root = std::make_unique<DxUi::Panel>();
         panel     = root.get();
         combo     = root->AddChild<DxUi::ComboBox>();

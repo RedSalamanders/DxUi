@@ -865,8 +865,7 @@ function Get-PerformanceToolIdentities {
         }
         Import-Module (Join-Path $rootPath 'Tools/VisualStudio.psm1') -Force
         $installation = Get-DxUiVisualStudioInstallation
-        $msbuildPath = Join-Path $installation 'MSBuild/Current/Bin/MSBuild.exe'
-        if (-not (Test-Path -LiteralPath $msbuildPath -PathType Leaf)) { throw 'MSBuild identity is unavailable.' }
+        $msbuildPath = Get-DxUiNativeMSBuild -Installation $installation
         $buildOutputRoot = [IO.Path]::GetFullPath((Join-Path $rootPath '.build')).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
         $toolsetProps = Join-Path $installation 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
         if (-not (Test-Path -LiteralPath $toolsetProps -PathType Leaf)) { throw "Resolved toolset selection is missing: $toolsetProps" }

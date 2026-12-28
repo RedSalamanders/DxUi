@@ -282,7 +282,8 @@ Invoke-FixtureCase 'Full identity requires the harness while PlatformOnly skips 
     }
     Set-FixtureFile $root 'Tools/VisualStudio.psm1' @'
 function Get-DxUiVisualStudioInstallation { Join-Path $PSScriptRoot 'missing-visual-studio-fixture' }
-Export-ModuleMember -Function Get-DxUiVisualStudioInstallation
+function Get-DxUiNativeMSBuild([string]$Installation) { throw "Native MSBuild is missing: $Installation" }
+Export-ModuleMember -Function Get-DxUiVisualStudioInstallation, Get-DxUiNativeMSBuild
 '@
     $full = Get-PerformanceToolIdentities -Root $root -Platform x64 -Configuration Debug
     Assert-Equal 'full' $full.identityScope 'default identity scope remains full'
@@ -292,13 +293,13 @@ Export-ModuleMember -Function Get-DxUiVisualStudioInstallation
     $platform = Get-PerformanceToolIdentities -Root $root -Platform x64 -Configuration Debug -IdentityScope PlatformOnly
     Assert-Equal 'platform-only' $platform.identityScope 'the partial identity is explicitly scoped'
     Assert-Equal 'identity-unverifiable' $platform.identityStatus 'missing platform toolchain still fails closed'
-    Assert-True $platform.identityError.Contains('MSBuild identity is unavailable') 'platform-only skips only harness hashing and reaches platform verification'
+    Assert-True $platform.identityError.Contains('Native MSBuild is missing') 'platform-only skips only harness hashing and reaches platform verification'
     Assert-True (-not $platform.identityError.Contains('PerformanceAcceptancePolicy.v1.json')) 'a missing policy is not mistaken for platform drift'
 
     $build = Get-PerformanceToolIdentities -Root $root -Platform x64 -Configuration Debug -IdentityScope Build
     Assert-Equal 'build-only' $build.identityScope 'build identity has a separate limited scope'
     Assert-Equal 'identity-unverifiable' $build.identityStatus 'missing build compiler identity fails closed'
-    Assert-True $build.identityError.Contains('MSBuild identity is unavailable') 'fresh build attestation does not require a benchmark output/harness'
+    Assert-True $build.identityError.Contains('Native MSBuild is missing') 'fresh build attestation does not require a benchmark output/harness'
 }
 
 Invoke-TestCase 'expanded MSBuild project identity normalizes only roots and line endings and validates XML' {
@@ -643,9 +644,11 @@ Invoke-FixtureCase 'real tool identity hashing separates project topology from b
     }
     Set-FixtureFile $root 'Tools/VisualStudio.psm1' @'
 function Get-DxUiVisualStudioInstallation { Join-Path (Split-Path -Parent $PSScriptRoot) 'toolchain/vs' }
-Export-ModuleMember -Function Get-DxUiVisualStudioInstallation
+function Get-DxUiNativeMSBuild([string]$Installation) { Join-Path $Installation 'MSBuild/Current/Bin/amd64/MSBuild.exe' }
+Export-ModuleMember -Function Get-DxUiVisualStudioInstallation, Get-DxUiNativeMSBuild
 '@
-    foreach ($path in @('toolchain/vs/MSBuild/Current/Bin/MSBuild.exe','toolchain/vs/MSBuild/Current/Bin/Microsoft.Build.dll','toolchain/vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt',
+    $msbuildAssembly = 'toolchain/vs/MSBuild/Current/Bin/amd64/Microsoft.Build.dll'
+    foreach ($path in @('toolchain/vs/MSBuild/Current/Bin/amd64/MSBuild.exe',$msbuildAssembly,'toolchain/vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt',
             'toolchain/msvc/bin/Hostx86/x64/cl.exe','toolchain/msvc/bin/Hostx86/x64/link.exe','toolchain/msvc/bin/Hostx86/x64/lib.exe','toolchain/msvc/bin/Hostx86/x64/backend.dll',
             'toolchain/msvc/include/stl.h','toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h','toolchain/msvc/atlmfc/lib/x64/atl.lib',
             'toolchain/vs/VC/Auxiliary/VS/include/aux.h','toolchain/vs/VC/Auxiliary/VS/UnitTest/include/test.h','toolchain/vs/VC/Auxiliary/VS/lib/x64/aux.lib','toolchain/vs/VC/Auxiliary/VS/UnitTest/lib/test.lib',
@@ -768,7 +771,7 @@ Export-ModuleMember -Function Get-DxUiVisualStudioInstallation
         }
         foreach ($path in @('toolchain/msvc/bin/Hostx86/x64/cl.exe','toolchain/msvc/bin/Hostx86/x64/backend.dll','toolchain/msvc/bin/Hostx86/x64/link.exe',
                 'toolchain/msvc/bin/Hostx86/x64/lib.exe','toolchain/sdk/bin/10.0/x86/fxc.exe','toolchain/sdk/bin/10.0/x86/d3dcompiler_47.dll','toolchain/targets/fixture-tasks.dll',
-                'toolchain/vs/MSBuild/Current/Bin/Microsoft.Build.dll','toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h',
+                $msbuildAssembly,'toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h',
                 'toolchain/sdk/Include/10.0/winrt/winrt.h','toolchain/sdk/Include/10.0/cppwinrt/winrt/base.h','toolchain/netfx/Include/um/netfx.h',
                 'toolchain/vs/VC/Auxiliary/VS/UnitTest/include/test.h','toolchain/vs/VC/Auxiliary/VS/lib/x64/aux.lib')) {
             $full = Join-Path $root $path
