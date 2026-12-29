@@ -10,6 +10,13 @@ toolset location props replace an ARM64 tool preference with x86 when the MSBuil
 Use the shared native MSBuild selector for compilation and its build evidence so both resolve the tools
 through the same host.
 
+[DxUi #422](https://github.com/RedSalamanders/DxUi/pull/422) landed the initial fixture and host fixes.
+The [next Release run](https://github.com/RedSalamanders/DxUi/actions/runs/52397547076) reached native
+MSBuild on ARM64 and failed in pre-build attestation. Load the solution parser and its dependencies
+from the shared MSBuild directory and include those bytes in the build identity. The x64 job also
+found motion-dependent assertions in the Expander header repaint and Tree verifier cases. Set full
+motion in their shared fixtures and retain the explicit reduced-motion cases.
+
 - [ ] Run the Embedded and Tree suites in x64 Release, Debug and ASan Debug alongside the tooling and format checks.
 - [ ] Cross-build ARM64 Release, Debug and ASan Debug with tests enabled.
-- [ ] Verify native x64 and ARM64 Release qualification on the merged commit.
+- [ ] Verify native x64 and ARM64 Release qualification after the follow-up merges.

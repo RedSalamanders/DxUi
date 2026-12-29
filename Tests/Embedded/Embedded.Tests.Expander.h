@@ -706,6 +706,9 @@ struct SimpleView
         std::shared_ptr<DxUi::GraphicsDevice> graphics;
         Hr(DxUi::GraphicsDevice::Create(gpu.device.get(), graphics), "W5.15 simple view: graphics");
         Hr(view.Attach(std::move(graphics), StoppedTestClock()), "W5.15 simple view: attach");
+        auto theme          = view.Controls().GetTheme();
+        theme.reducedMotion = false;
+        view.Controls().SetTheme(theme);
     }
     SimpleView(const SimpleView&)            = delete;
     SimpleView& operator=(const SimpleView&) = delete;

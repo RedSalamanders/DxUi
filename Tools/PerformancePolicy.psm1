@@ -213,11 +213,21 @@ function ConvertTo-PerformanceMSBuildProperties {
     }
 }
 
+function Get-PerformanceMSBuildAssemblyDirectory {
+    param([string] $MSBuildPath)
+    $directory = Split-Path -Parent $MSBuildPath
+    # Native Visual Studio launchers bind the managed MSBuild assemblies from their shared Bin directory.
+    if ((Split-Path -Leaf $directory) -in @('amd64', 'arm64')) {
+        return Split-Path -Parent $directory
+    }
+    return $directory
+}
+
 function Get-PerformanceSolutionConfiguration {
     param([string] $MSBuildPath, [string] $SolutionPath, [string] $Configuration, [string] $Platform)
     # Use the selected engine's own solution parser/generator. The private generator is deliberately checked rather
     # than approximating its XML or executing a solution target; an unsupported engine fails attestation closed.
-    $assemblyPath = Join-Path (Split-Path -Parent $MSBuildPath) 'Microsoft.Build.dll'
+    $assemblyPath = Join-Path (Get-PerformanceMSBuildAssemblyDirectory $MSBuildPath) 'Microsoft.Build.dll'
     if (-not (Test-Path -LiteralPath $assemblyPath -PathType Leaf)) { throw 'The selected MSBuild solution parser is missing.' }
     $assemblySha = (Get-FileHash -LiteralPath $assemblyPath -Algorithm SHA256).Hash
     # The loaded assembly outlives Import-Module -Force. Keep its byte identity in the same process lifetime so a
@@ -870,7 +880,7 @@ function Get-PerformanceToolIdentities {
         $toolsetProps = Join-Path $installation 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
         if (-not (Test-Path -LiteralPath $toolsetProps -PathType Leaf)) { throw "Resolved toolset selection is missing: $toolsetProps" }
         $toolchainLines = @('dxui-performance-toolchain-v2', "MSBuild=$((Get-FileHash -LiteralPath $msbuildPath -Algorithm SHA256).Hash)",
-            "MSBuildFiles=$(& $hashTree -Paths @((Split-Path -Parent $msbuildPath)) -AllFiles)",
+            "MSBuildFiles=$(& $hashTree -Paths @((Get-PerformanceMSBuildAssemblyDirectory $msbuildPath)) -AllFiles)",
             "ToolsetSelection=$((Get-FileHash -LiteralPath $toolsetProps -Algorithm SHA256).Hash)")
         $resolvedProjects = [ordered]@{}
         $sdkProjects = [ordered]@{}

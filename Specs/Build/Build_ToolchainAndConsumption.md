@@ -234,6 +234,8 @@ property with a compatible policy pin.
 The standalone build and its performance evidence use the same native MSBuild executable. Discovery
 selects the `amd64` or `arm64` MSBuild directory of the installed Visual Studio instance according to
 the Windows host architecture, including for cross-builds. A missing native executable fails discovery.
+Solution evaluation loads the managed parser from that launcher's shared `Bin` directory, which holds
+its dependencies. Build receipts bind the native executable and the shared MSBuild file tree.
 
 The source checkout imports `Build/NativeBuildPolicy.props` through `Directory.Build.props` before
 MSVC resolves the tool executables. It defaults to the native x64 or ARM64 compiler host for either target

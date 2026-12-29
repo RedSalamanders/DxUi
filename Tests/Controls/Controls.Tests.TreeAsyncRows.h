@@ -107,6 +107,9 @@ struct PendingTreeFixture
 {
     explicit PendingTreeFixture(size_t count, DxUi::ModelRowState state = DxUi::ModelRowState::Pending) : model(count, state)
     {
+        auto theme          = host.GetTheme();
+        theme.reducedMotion = false;
+        host.SetTheme(theme);
         auto root = std::make_unique<DxUi::Panel>();
         panel     = root.get();
         tree      = root->AddChild<DxUi::Tree>();
@@ -959,9 +962,6 @@ inline void TestTreeGlideFrameAsksOnePerRun()
 {
     using namespace DxUi;
     PendingTreeFixture fixture(100u, ModelRowState::Ready);
-    ThemePalette theme  = fixture.host.GetTheme();
-    theme.reducedMotion = false;
-    fixture.host.SetTheme(theme);
     fixture.model.rows[0].hasChildren = true;
     ExpandingPendingTreeDelegate delegate;
     delegate.fixture  = &fixture;
