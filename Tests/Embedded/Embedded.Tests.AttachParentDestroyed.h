@@ -86,6 +86,10 @@ struct Scene
         callbacks.requestPreparation = &Scene::Request;
         callbacks.context            = this;
         Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "attach parent destroyed attach");
+        // The lifetime cases advance page transitions and caret blinks on the fixture's clock.
+        auto theme          = view.Controls().GetTheme();
+        theme.reducedMotion = false;
+        view.Controls().SetTheme(theme);
         auto owned = std::make_unique<DxUi::Panel>();
         root       = owned.get();
         root->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));

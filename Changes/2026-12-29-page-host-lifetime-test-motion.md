@@ -1,0 +1,1 @@
+- Select full motion in the shared Embedded lifetime scene for page transitions and caret blinking.
