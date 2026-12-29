@@ -1,0 +1,1 @@
+- Select full motion in the Embedded PageHost lifetime cases that exercise landing and interrupted transitions.
