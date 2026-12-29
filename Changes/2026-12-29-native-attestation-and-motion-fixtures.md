@@ -1,1 +1,1 @@
-- Use the native MSBuild launcher's shared solution parser assemblies for build attestation, and give the Expander repaint and Tree verifier fixtures explicit motion settings.
+- Use the native MSBuild launcher's shared solution parser assemblies for build attestation, and give the Expander repaint, tab travel and Tree verifier fixtures explicit motion settings.

@@ -17,6 +17,9 @@ from the shared MSBuild directory and include those bytes in the build identity.
 found motion-dependent assertions in the Expander header repaint and Tree verifier cases. Set full
 motion in their shared fixtures and retain the explicit reduced-motion cases.
 
+The native x64 candidate passed the Expander repaint and Tree verifier cases. The tab-travel drawing
+fixture also needs to select full motion when it applies a fresh palette. [Native candidate run](https://github.com/RedSalamanders/DxUi/actions/runs/52542493596)
+
 - [ ] Run the Embedded and Tree suites in x64 Release, Debug and ASan Debug alongside the tooling and format checks.
 - [ ] Cross-build ARM64 Release, Debug and ASan Debug with tests enabled.
 - [ ] Verify native x64 and ARM64 Release qualification after the follow-up merges.
