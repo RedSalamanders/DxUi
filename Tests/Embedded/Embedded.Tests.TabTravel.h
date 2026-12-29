@@ -245,6 +245,7 @@ inline void TravelIsDrawn(GraphicsFixture& gpu, float dpi, bool rtl, bool highCo
     using Color              = std::array<uint8_t, 3u>;
     DxUi::ThemePalette theme = DxUi::MakeDefaultThemePalette(false);
     theme.highContrast       = highContrast;
+    theme.reducedMotion      = false;
     if (highContrast)
         theme.border = D2D1::ColorF(0.0f, 1.0f, 0.0f);
     const auto dress = [&theme](TabView& v)

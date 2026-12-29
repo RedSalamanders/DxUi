@@ -647,8 +647,9 @@ function Get-DxUiVisualStudioInstallation { Join-Path (Split-Path -Parent $PSScr
 function Get-DxUiNativeMSBuild([string]$Installation) { Join-Path $Installation 'MSBuild/Current/Bin/amd64/MSBuild.exe' }
 Export-ModuleMember -Function Get-DxUiVisualStudioInstallation, Get-DxUiNativeMSBuild
 '@
-    $msbuildAssembly = 'toolchain/vs/MSBuild/Current/Bin/amd64/Microsoft.Build.dll'
-    foreach ($path in @('toolchain/vs/MSBuild/Current/Bin/amd64/MSBuild.exe',$msbuildAssembly,'toolchain/vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt',
+    $msbuildAssembly = 'toolchain/vs/MSBuild/Current/Bin/Microsoft.Build.dll'
+    $msbuildFramework = 'toolchain/vs/MSBuild/Current/Bin/Microsoft.Build.Framework.dll'
+    foreach ($path in @('toolchain/vs/MSBuild/Current/Bin/amd64/MSBuild.exe',$msbuildAssembly,$msbuildFramework,'toolchain/vs/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt',
             'toolchain/msvc/bin/Hostx86/x64/cl.exe','toolchain/msvc/bin/Hostx86/x64/link.exe','toolchain/msvc/bin/Hostx86/x64/lib.exe','toolchain/msvc/bin/Hostx86/x64/backend.dll',
             'toolchain/msvc/include/stl.h','toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h','toolchain/msvc/atlmfc/lib/x64/atl.lib',
             'toolchain/vs/VC/Auxiliary/VS/include/aux.h','toolchain/vs/VC/Auxiliary/VS/UnitTest/include/test.h','toolchain/vs/VC/Auxiliary/VS/lib/x64/aux.lib','toolchain/vs/VC/Auxiliary/VS/UnitTest/lib/test.lib',
@@ -771,7 +772,7 @@ Export-ModuleMember -Function Get-DxUiVisualStudioInstallation, Get-DxUiNativeMS
         }
         foreach ($path in @('toolchain/msvc/bin/Hostx86/x64/cl.exe','toolchain/msvc/bin/Hostx86/x64/backend.dll','toolchain/msvc/bin/Hostx86/x64/link.exe',
                 'toolchain/msvc/bin/Hostx86/x64/lib.exe','toolchain/sdk/bin/10.0/x86/fxc.exe','toolchain/sdk/bin/10.0/x86/d3dcompiler_47.dll','toolchain/targets/fixture-tasks.dll',
-                $msbuildAssembly,'toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h',
+                $msbuildAssembly,$msbuildFramework,'toolchain/msvc/include/vector','toolchain/msvc/atlmfc/include/atl.h',
                 'toolchain/sdk/Include/10.0/winrt/winrt.h','toolchain/sdk/Include/10.0/cppwinrt/winrt/base.h','toolchain/netfx/Include/um/netfx.h',
                 'toolchain/vs/VC/Auxiliary/VS/UnitTest/include/test.h','toolchain/vs/VC/Auxiliary/VS/lib/x64/aux.lib')) {
             $full = Join-Path $root $path
@@ -994,11 +995,13 @@ Invoke-FixtureCase 'project evaluation uses the attested checkout context and re
     }
 }
 
-Invoke-FixtureCase 'a module reload cannot forget the byte identity of its already loaded MSBuild parser' {
+Invoke-FixtureCase 'a native MSBuild launcher binds the shared parser across module reloads' {
     param($root)
     $key = 'DxUi.Performance.MSBuildAssembly.v2'
     $prior = [AppDomain]::CurrentDomain.GetData($key)
     try {
+        Set-FixtureFile $root 'engine/arm64/MSBuild.exe' 'native launcher'
+        Set-FixtureFile $root 'engine/arm64/Microsoft.Build.dll' 'parser without its adjacent dependencies'
         Set-FixtureFile $root 'engine/Microsoft.Build.dll' 'previously loaded parser bytes'
         $path = Join-Path $root 'engine/Microsoft.Build.dll'
         [AppDomain]::CurrentDomain.SetData($key, @{ path=$path; sha=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash; assembly=$null })
@@ -1006,7 +1009,7 @@ Invoke-FixtureCase 'a module reload cannot forget the byte identity of its alrea
 Import-Module (Join-Path $PSScriptRoot '../DxUiBuildEvidence.psm1') -Force
         Set-FixtureFile $root 'engine/Microsoft.Build.dll' 'replacement parser bytes'
         $message = ''
-        try { & (Get-Module PerformancePolicy) { param($Root) Get-PerformanceSolutionConfiguration (Join-Path $Root 'engine/MSBuild.exe') (Join-Path $Root 'DxUi.sln') Release x64 } $root }
+        try { & (Get-Module PerformancePolicy) { param($Root) Get-PerformanceSolutionConfiguration (Join-Path $Root 'engine/arm64/MSBuild.exe') (Join-Path $Root 'DxUi.sln') Release ARM64 } $root }
         catch { $message = $_.Exception.Message }
         Assert-True $message.Contains('loaded MSBuild parser changed') 'replacement bytes were incorrectly treated as the previously loaded parser after module reload'
     } finally { [AppDomain]::CurrentDomain.SetData($key, $prior) }
