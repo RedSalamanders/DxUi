@@ -22,7 +22,8 @@ fixture also needs to select full motion when it applies a fresh palette. [Nativ
 
 ARM64 regression passed at `577021ed`. The x64 Embedded suite stopped when
 `TestLandedPageDestroysThePageHost` expected an active transition from its default Windows theme.
-Select full motion for the PageHost landing and interrupted-transition lifetime cases.
+Select full motion in the shared Embedded lifetime scene for page landing, interruption and host
+handoff, and for the caret-blink assertions that use the same scene.
 [Native Release run](https://github.com/RedSalamanders/DxUi/actions/runs/52570844820)
 
 - [ ] Run the Embedded and Tree suites in x64 Release, Debug and ASan Debug alongside the tooling and format checks.

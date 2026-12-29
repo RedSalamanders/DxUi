@@ -86,6 +86,10 @@ struct Scene
         callbacks.requestPreparation = &Scene::Request;
         callbacks.context            = this;
         Hr(view.Attach(std::move(graphics), StoppedTestClock(callbacks)), "attach parent destroyed attach");
+        // The lifetime cases advance page transitions and caret blinks on the fixture's clock.
+        auto theme          = view.Controls().GetTheme();
+        theme.reducedMotion = false;
+        view.Controls().SetTheme(theme);
         auto owned = std::make_unique<DxUi::Panel>();
         root       = owned.get();
         root->SetBounds(D2D1::RectF(0.0f, 0.0f, 320.0f, 200.0f));
@@ -514,12 +518,6 @@ inline void TestExpanderContentDestroyedByItsArrange(GraphicsFixture& gpu)
 // ---- 6. A page that leaves destroys its PageHost ------------------------------------------------------------------------------
 // The page that leaves is no longer among the PageHost's own and outlives it; its walk goes on to the hook's sibling. What is
 // proven is seen under the sanitizer.
-inline void UseFullMotion(Scene& scene)
-{
-    auto theme          = scene.view.Controls().GetTheme();
-    theme.reducedMotion = false;
-    scene.view.Controls().SetTheme(theme);
-}
 inline void AdvanceView(Scene& scene, uint64_t& now, uint64_t byMs)
 {
     scene.preparing = true; // a request made by the advance is not answered inside it
@@ -529,7 +527,6 @@ inline void AdvanceView(Scene& scene, uint64_t& now, uint64_t byMs)
 inline void TestLandedPageDestroysThePageHost(GraphicsFixture& gpu)
 {
     Scene scene(gpu);
-    UseFullMotion(scene);
     auto* const pages = scene.Branch<DxUi::PageHost>();
     pages->SetPage(std::make_unique<LeavingFamily>([&scene] { scene.Drop(); }));
     scene.Settle();
@@ -551,7 +548,6 @@ inline void TestRetiredPageDestroysThePageHost(GraphicsFixture& gpu)
     DxUi::Detail::SetPageSnapshotBudgetForTest(320ull * 200ull);
     const auto restore = wil::scope_exit([]() noexcept { DxUi::Detail::SetPageSnapshotBudgetForTest(std::nullopt); });
     Scene scene(gpu);
-    UseFullMotion(scene);
     auto* const pages = scene.Branch<DxUi::PageHost>();
     pages->SetPage(std::make_unique<LeavingFamily>([&scene] { scene.Drop(); }));
     scene.Settle();
